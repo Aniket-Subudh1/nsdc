@@ -60,7 +60,6 @@ export type PortalOptions = {
 
 export const PORTAL_OPTIONS_KEY = "/api/v1/reference-data/portal-options";
 
-/** Shared SWR cache for masters/reference options used across portal pages. */
 export function usePortalOptions() {
   const { data, error, isLoading, isValidating, mutate } = useApiSWR<PortalOptions>(PORTAL_OPTIONS_KEY, {
     revalidateIfStale: true,

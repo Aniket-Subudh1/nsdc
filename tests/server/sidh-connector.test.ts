@@ -266,6 +266,32 @@ describe("SIDH connector", () => {
     });
   });
 
+  it("forwards every candidate ID in an enrollment payload without truncating it", async () => {
+    const candidateIds = Array.from({ length: 30 }, (_, index) => `CAN_${String(index + 1).padStart(3, "0")}`);
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { headers: { "x-csrf-token": "csrf-token" }, status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { headers: { "x-csrf-token": "login-csrf-token" }, status: 200 }))
+      .mockResolvedValueOnce(createJsonResponse({ publicKey: "test-public-key", secretKey: "test-secret" }))
+      .mockResolvedValueOnce(createJsonResponse({ accessToken: "access-token" }))
+      .mockResolvedValueOnce(createJsonResponse({ candidateBatchId: "ENROLL_REMOTE_030" }, { status: 201 }));
+
+    const connector = createSidhConnector({ env, fetchImpl });
+    await connector.enrollCandidate({
+      attemptId: "enatt_030",
+      payload: {
+        batchId: 2237653,
+        candidateIds,
+      },
+      syncJobId: "enjob_030",
+    });
+
+    expect(JSON.parse(String(fetchImpl.mock.calls[4]?.[1]?.body))).toEqual({
+      batchId: 2237653,
+      candidateIds,
+    });
+  });
+
   it("submits training and assessment data against the UAT SIDH endpoint", async () => {
     const fetchImpl = vi
       .fn<typeof fetch>()

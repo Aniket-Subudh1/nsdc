@@ -20,6 +20,7 @@
     "check:sidh:uat": "tsx scripts/check-sidh-uat-environment.ts",
     "check:sidh:auth": "tsx scripts/check-sidh-auth.ts",
     "check:sidh:batch-permission": "tsx scripts/check-sidh-batch-permission.ts",
+    "check:sidh:enrollment-chunks": "tsx scripts/verify-sidh-enrollment-chunks.ts",
     "push:candidate": "tsx scripts/push-candidate-to-sidh.ts",
     "sidh:env": "tsx scripts/sidh-env.ts",
     "sidh:env:uat": "tsx scripts/sidh-env.ts uat",

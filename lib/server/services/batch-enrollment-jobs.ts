@@ -1,3 +1,8 @@
+import {
+  buildBatchEnrollmentWorkbook,
+  parseBatchEnrollmentWorkbook,
+  type ParsedBatchEnrollmentRow,
+} from "@/lib/batch-enrollment-workbook";
 import { ApiError } from "@/lib/server/http";
 import { createPrefixedId } from "@/lib/server/ids";
 import { connectToDatabase } from "@/lib/server/mongodb";
@@ -9,6 +14,7 @@ import { CandidateModel } from "@/lib/server/models/candidate";
 import { CourseModel } from "@/lib/server/models/course";
 import { canAccessCenters, canManageBatches, getPermissionsForRoles } from "@/lib/server/rbac";
 import { writeAuditLog } from "@/lib/server/services/audit";
+import { readWorkbookSheetsFromArrayBuffer } from "@/lib/spreadsheet/node";
 import {
   addCandidatesToBatch,
   evaluateCandidateBatchAssignment,
@@ -21,8 +27,11 @@ const UNASSIGNED_CENTER_ID = "unassigned";
 
 type BatchAssignmentContext = {
   allowCandidateOverlap?: boolean;
+  batchCode: string;
   batchId: string;
+  batchName?: string | null;
   batchSize?: number;
+  candidateCount?: number;
   centerId: string;
   courseId: string;
   endDate: Date;
@@ -32,6 +41,7 @@ type BatchAssignmentContext = {
 type ServiceCandidate = {
   candidateId: string;
   centerId: string;
+  centerName?: string | null;
   dateOfBirth: Date | string;
   fullName: string;
   mobileNumber: string;
@@ -86,7 +96,7 @@ async function getBatchOrThrow(batchId: string) {
     throw new ApiError(404, "BATCH_NOT_FOUND", "Batch not found");
   }
 
-  return batch as BatchAssignmentContext & { batchName?: string | null; sidhBatchId?: string | null };
+  return batch as BatchAssignmentContext & { sidhBatchId?: string | null };
 }
 
 async function loadBatchWithScope(actor: AuthSession, batchId: string) {
@@ -227,23 +237,27 @@ export async function applyBatchEnrollmentEligibilityFilters(
   return { batch, course };
 }
 
-export async function createBatchEnrollmentJob(
+type EnrollmentInputRow = ParsedBatchEnrollmentRow;
+
+async function stageBatchEnrollmentRows(
   actor: AuthSession,
   batchId: string,
-  input: CreateBatchEnrollmentJobInput,
+  inputRows: EnrollmentInputRow[],
   requestId?: string,
+  source: { fileName?: string; type: "manual" | "workbook" } = { type: "manual" },
 ) {
   await connectToDatabase();
   ensureCanWriteBatches(actor);
 
   const batch = await loadBatchWithScope(actor, batchId);
   const course = await ensureCourse(batch.courseId);
-  const uniqueCandidateIds = [...new Set(input.candidateIds.map((candidateId) => normalizeString(candidateId)).filter(Boolean))];
 
-  if (uniqueCandidateIds.length === 0) {
+  if (inputRows.length === 0) {
     throw new ApiError(400, "CANDIDATE_REQUIRED", "Select at least one learner to stage enrollment");
   }
 
+  const candidateIds = inputRows.map((row) => normalizeString(row.candidateId)).filter(Boolean);
+  const uniqueCandidateIds = [...new Set(candidateIds)];
   const existingBatchCandidates = (await BatchCandidateModel.find({ batchId: batch.batchId }).select({ candidateId: 1 })) as Array<{ candidateId: string }>;
   const existingIds = new Set(existingBatchCandidates.map((item) => item.candidateId));
   const batchCapacity = Math.min(batch.batchSize ?? 80, 80);
@@ -272,11 +286,42 @@ export async function createBatchEnrollmentJob(
   let invalidRows = 0;
   let duplicateRows = 0;
   let stagedValidCount = 0;
+  const seenCandidateIds = new Set<string>();
 
-  uniqueCandidateIds.forEach((candidateId, index) => {
+  inputRows.forEach((inputRow) => {
     const rowId = createPrefixedId("benr");
-    const rowNumber = index + 1;
+    const rowNumber = inputRow.rowNumber;
+    const candidateId = normalizeString(inputRow.candidateId);
     const candidate = candidateMap.get(candidateId);
+
+    if (inputRow.errors.length > 0) {
+      invalidRows += 1;
+      rows.push({
+        rowId,
+        rowNumber,
+        candidateId,
+        candidateName: candidate?.fullName ?? null,
+        candidateMobileNumber: candidate?.mobileNumber ?? null,
+        status: "invalid",
+        validationErrors: inputRow.errors,
+      });
+      return;
+    }
+
+    if (seenCandidateIds.has(candidateId)) {
+      duplicateRows += 1;
+      rows.push({
+        rowId,
+        rowNumber,
+        candidateId,
+        candidateName: candidate?.fullName ?? null,
+        candidateMobileNumber: candidate?.mobileNumber ?? null,
+        status: "duplicate",
+        validationErrors: [{ field: "candidateId", message: "Learner appears more than once in the uploaded selection" }],
+      });
+      return;
+    }
+    seenCandidateIds.add(candidateId);
 
     if (!candidate) {
       invalidRows += 1;
@@ -354,7 +399,7 @@ export async function createBatchEnrollmentJob(
     enrollmentJobId,
     batchId: batch.batchId,
     status: "staged",
-    totalRows: uniqueCandidateIds.length,
+    totalRows: inputRows.length,
     validRows,
     invalidRows,
     duplicateRows,
@@ -376,15 +421,138 @@ export async function createBatchEnrollmentJob(
     entityType: "batch_enrollment_job",
     metadata: {
       batchId: batch.batchId,
-      totalRows: uniqueCandidateIds.length,
+      totalRows: inputRows.length,
       validRows,
       invalidRows,
       duplicateRows,
+      source: source.type,
+      fileName: source.fileName ?? null,
     },
     requestId,
   });
 
   return serializeEnrollmentJob(job);
+}
+
+export async function createBatchEnrollmentJob(
+  actor: AuthSession,
+  batchId: string,
+  input: CreateBatchEnrollmentJobInput,
+  requestId?: string,
+) {
+  return stageBatchEnrollmentRows(
+    actor,
+    batchId,
+    input.candidateIds.map((candidateId, index) => ({
+      candidateId,
+      errors: [],
+      rowNumber: index + 1,
+    })),
+    requestId,
+  );
+}
+
+const BATCH_ENROLLMENT_EXPORT_MAX_ROWS = 50_000;
+
+export async function buildBatchEnrollmentTemplate(actor: AuthSession, batchId: string) {
+  await connectToDatabase();
+  ensureCanWriteBatches(actor);
+
+  const filter: Record<string, unknown> = {};
+  const andConditions: Array<Record<string, unknown>> = [];
+  const { batch, course } = await applyBatchEnrollmentEligibilityFilters(actor, batchId, filter, andConditions);
+  if (andConditions.length > 0) {
+    filter.$and = andConditions;
+  }
+
+  const total = await CandidateModel.countDocuments(filter);
+  if (total > BATCH_ENROLLMENT_EXPORT_MAX_ROWS) {
+    throw new ApiError(
+      400,
+      "BATCH_ENROLLMENT_EXPORT_TOO_LARGE",
+      `Eligible learner export is limited to ${BATCH_ENROLLMENT_EXPORT_MAX_ROWS.toLocaleString()} rows`,
+    );
+  }
+
+  const candidates = (await CandidateModel.find(filter)
+    .sort({ fullName: 1, candidateId: 1 })
+    .limit(BATCH_ENROLLMENT_EXPORT_MAX_ROWS)
+    .lean()) as ServiceCandidate[];
+  const batchName = normalizeString(batch.batchName) || batch.batchCode;
+  const buffer = await buildBatchEnrollmentWorkbook(
+    {
+      batchCode: batch.batchCode,
+      batchId: batch.batchId,
+      batchName,
+      courseId: batch.courseId,
+      courseName: course.courseName,
+    },
+    candidates.map((candidate) => ({
+      candidateId: candidate.candidateId,
+      centerName: candidate.centerName,
+      fullName: candidate.fullName,
+      mobileNumber: candidate.mobileNumber,
+      sidhCandidateId: candidate.sidhCandidateId,
+    })),
+  );
+
+  return {
+    buffer,
+    fileName: `batch_enrollment_${batch.batchCode.replace(/[^A-Za-z0-9_-]/g, "_")}.xlsx`,
+    total,
+  };
+}
+
+export async function createBatchEnrollmentJobFromWorkbook(
+  actor: AuthSession,
+  batchId: string,
+  fileName: string,
+  workbookBuffer: ArrayBuffer,
+  requestId?: string,
+) {
+  await connectToDatabase();
+  ensureCanWriteBatches(actor);
+  const batch = await loadBatchWithScope(actor, batchId);
+
+  let workbookSheets: Awaited<ReturnType<typeof readWorkbookSheetsFromArrayBuffer>>;
+  try {
+    workbookSheets = await readWorkbookSheetsFromArrayBuffer(workbookBuffer, { defaultValue: "" });
+  } catch (error) {
+    throw new ApiError(
+      400,
+      "BATCH_ENROLLMENT_WORKBOOK_UNREADABLE",
+      error instanceof Error
+        ? `Unable to read the Excel file. Download a fresh learner list and try again. (${error.message})`
+        : "Unable to read the Excel file. Download a fresh learner list and try again.",
+    );
+  }
+
+  const parsed = parseBatchEnrollmentWorkbook(workbookSheets);
+  if (!parsed.hasLearnerSheet || !parsed.hasMetadataSheet) {
+    throw new ApiError(
+      400,
+      "BATCH_ENROLLMENT_WORKBOOK_INVALID",
+      'The workbook must contain the original "Learners" and "Metadata" sheets',
+    );
+  }
+  if (parsed.metadata.batchId !== batch.batchId || parsed.metadata.courseId !== batch.courseId) {
+    throw new ApiError(
+      400,
+      "BATCH_ENROLLMENT_WORKBOOK_MISMATCH",
+      "This learner list was downloaded for a different batch or course. Download a fresh list for the selected batch.",
+    );
+  }
+  if (parsed.selectedRows.length === 0) {
+    throw new ApiError(400, "BATCH_ENROLLMENT_SELECTION_REQUIRED", 'Mark at least one learner as "Yes" in the Enroll? column');
+  }
+
+  return stageBatchEnrollmentRows(
+    actor,
+    batchId,
+    parsed.selectedRows,
+    requestId,
+    { fileName, type: "workbook" },
+  );
 }
 
 export async function getBatchEnrollmentJob(actor: AuthSession, batchId: string, enrollmentJobId: string) {

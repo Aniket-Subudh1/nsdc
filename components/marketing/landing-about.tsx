@@ -49,10 +49,9 @@ export function LandingAbout() {
               <Image
                 src={NSDC_LOGO.src}
                 alt={NSDC_LOGO.alt}
-                width={200}
+                width={80}
                 height={80}
-                className="h-16 object-contain sm:h-20"
-                style={{ width: "auto" }}
+                className="h-16 w-16 object-contain sm:h-20 sm:w-20"
               />
             </div>
             <p className="mx-auto mt-5 max-w-md text-[12px] leading-relaxed text-[#4b6485] sm:text-[13px]">

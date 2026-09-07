@@ -1318,7 +1318,11 @@ export function getOpenApiDocument() {
             status: { type: "string", enum: ["draft", "ready", "active", "completed", "cancelled"] },
             syncEnabled: { type: "boolean" },
             allowAssessmentBeforeBatchEnd: { type: "boolean" },
-            allowCandidateOverlap: { type: "boolean" },
+            allowCandidateOverlap: {
+              type: "boolean",
+              deprecated: true,
+              description: "Retained for API compatibility. Concurrent batch enrollment is always blocked until the learner's current batch ends.",
+            },
             assessmentEligibilityThreshold: { type: "integer", minimum: 0, maximum: 100 },
             candidateCount: { type: "integer", minimum: 0, maximum: 80 },
             sidhBatchId: { type: "string", nullable: true },
@@ -2862,6 +2866,65 @@ export function getOpenApiDocument() {
           responses: {
             201: successResponse("Batch enrollment staged successfully", ref("BatchEnrollmentJob")),
             400: errorResponse("Validation failed"),
+            401: errorResponse("Authentication required"),
+            403: errorResponse("Forbidden"),
+            404: errorResponse("Batch not found"),
+          },
+        },
+      },
+      "/batches/{batchId}/enrollment-jobs/template": {
+        get: {
+          tags: ["Batches"],
+          summary: "Download eligible learners for bulk batch enrollment",
+          description:
+            'Returns an Excel workbook for the selected batch. Set "Enroll?" to Yes for learners to stage.',
+          security: [{ cookieAuth: [] }],
+          parameters: [{ $ref: "#/components/parameters/BatchId" }],
+          responses: {
+            200: {
+              description: "Batch enrollment workbook",
+              content: {
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+                  schema: { type: "string", format: "binary" },
+                },
+              },
+            },
+            400: errorResponse("Eligible learner export is too large"),
+            401: errorResponse("Authentication required"),
+            403: errorResponse("Forbidden"),
+            404: errorResponse("Batch not found"),
+          },
+        },
+      },
+      "/batches/{batchId}/enrollment-jobs/import": {
+        post: {
+          tags: ["Batches"],
+          summary: "Upload and stage a bulk batch enrollment workbook",
+          description:
+            "Validates workbook metadata and stages selected learners through the same eligibility checks as manual enrollment.",
+          security: [{ cookieAuth: [] }],
+          parameters: [{ $ref: "#/components/parameters/BatchId" }],
+          requestBody: {
+            required: true,
+            content: {
+              "multipart/form-data": {
+                schema: {
+                  type: "object",
+                  required: ["file"],
+                  properties: {
+                    file: {
+                      type: "string",
+                      format: "binary",
+                      description: "Completed .xlsx workbook downloaded for this batch (maximum 10 MB)",
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            201: successResponse("Batch enrollment workbook staged successfully", ref("BatchEnrollmentJob")),
+            400: errorResponse("Workbook validation failed"),
             401: errorResponse("Authentication required"),
             403: errorResponse("Forbidden"),
             404: errorResponse("Batch not found"),

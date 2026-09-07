@@ -88,10 +88,9 @@ export function LoginBrandPanel() {
             <Image
               src={NSDC_LOGO.src}
               alt={NSDC_LOGO.alt}
-              width={72}
-              height={36}
-              className="h-8 object-contain"
-              style={{ width: "auto" }}
+              width={32}
+              height={32}
+              className="h-8 w-8 object-contain"
             />
           </div>
         </div>

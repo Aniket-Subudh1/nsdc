@@ -1,13 +1,15 @@
 "use client";
 
-import { startTransition, useEffect, useMemo, useState } from "react";
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   IconCalendar,
   IconCircleCheck,
   IconCloudUpload,
+  IconDownload,
   IconEdit,
   IconEye,
+  IconFileSpreadsheet,
   IconFilter,
   IconLink,
   IconLoader2,
@@ -26,6 +28,13 @@ import { toast } from "sonner";
 import { apiFetch, ClientApiError } from "@/lib/client/api";
 import { useApiSWR, usePortalMutate } from "@/lib/client/use-api-swr";
 import { PORTAL_OPTIONS_KEY, usePortalOptions } from "@/lib/client/use-portal-options";
+import {
+  BATCH_ENROLLMENT_CANDIDATE_PAGE_SIZE,
+  buildBatchEnrollmentCandidateQuery,
+  EMPTY_BATCH_ENROLLMENT_CANDIDATE_FILTERS,
+  type BatchEnrollmentCandidateFilters,
+  updateCandidatePageSelection,
+} from "@/lib/batch-enrollment-candidate-list";
 import { formatSidhLifecycleLabel } from "@/lib/assessment-excel";
 import { formatUserDateTime } from "@/lib/format-datetime";
 import { cn } from "@/lib/utils";
@@ -44,7 +53,7 @@ import { getSidhBatchFieldDefault, resolveSidhBatchFieldOptions } from "@/lib/si
 import { formatDisplayDate, formatDisplayDateTime, formatDisplayTime } from "@/lib/sidh-display";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { CANDIDATE_GENDER_OPTIONS } from "@/lib/candidate-field-options";
+import { CANDIDATE_GENDER_OPTIONS, CANDIDATE_PROGRAM_OPTIONS } from "@/lib/candidate-field-options";
 import { CANDIDATE_STATE_OPTIONS, listCandidateDistrictsForState } from "@/lib/candidate-location-options";
 
 type BatchesManagerProps = {
@@ -169,20 +178,6 @@ type CandidateOption = {
   } | null;
 };
 
-type AssignCandidateFilters = {
-  centerId: string;
-  district: string;
-  gender: string;
-  programId: string;
-  referenceCourseId: string;
-  referenceSectorName: string;
-  registeredFrom: string;
-  registeredTo: string;
-  registrationMode: string;
-  state: string;
-  syncStatus: string;
-};
-
 type EnrollmentJobRecord = {
   batchId: string;
   committedAt: string | null;
@@ -212,26 +207,12 @@ type PagedEnrollmentRows = {
   total: number;
 };
 
-const initialAssignCandidateFilters: AssignCandidateFilters = {
-  centerId: "",
-  district: "",
-  gender: "",
-  programId: "",
-  referenceCourseId: "",
-  referenceSectorName: "",
-  registeredFrom: "",
-  registeredTo: "",
-  registrationMode: "",
-  state: "",
-  syncStatus: "",
-};
-
-const assignSyncStatusOptions = ["not_queued", "queued", "processing", "synced", "failed", "manual_review", "linked"];
+const assignSyncStatusOptions = ["linked", "synced"];
 
 const assignInputClassName =
   "h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 outline-none transition focus:border-sky-300 focus:bg-white focus:ring-2 focus:ring-sky-100 disabled:cursor-not-allowed disabled:opacity-60";
 
-function countActiveAssignFilters(filters: AssignCandidateFilters) {
+function countActiveAssignFilters(filters: BatchEnrollmentCandidateFilters) {
   return Object.values(filters).filter(Boolean).length;
 }
 
@@ -908,12 +889,24 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
   const [syncingEnrollmentBatchId, setSyncingEnrollmentBatchId] = useState<string | null>(null);
   const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
   const [assignBatchId, setAssignBatchId] = useState("");
+  const [enrollmentMode, setEnrollmentMode] = useState<"manual" | "bulk">("manual");
+  const [bulkCourseId, setBulkCourseId] = useState("");
+  const [bulkEnrollmentFile, setBulkEnrollmentFile] = useState<File | null>(null);
+  const [isDownloadingEnrollmentWorkbook, setIsDownloadingEnrollmentWorkbook] = useState(false);
+  const [isUploadingEnrollmentWorkbook, setIsUploadingEnrollmentWorkbook] = useState(false);
+  const [isDraggingEnrollmentWorkbook, setIsDraggingEnrollmentWorkbook] = useState(false);
   const [assignCandidates, setAssignCandidates] = useState<CandidateOption[]>([]);
   const [assignSearch, setAssignSearch] = useState("");
-  const [assignFilters, setAssignFilters] = useState(initialAssignCandidateFilters);
+  const [assignFilters, setAssignFilters] = useState(EMPTY_BATCH_ENROLLMENT_CANDIDATE_FILTERS);
+  const [assignCandidatePagination, setAssignCandidatePagination] = useState({
+    page: 1,
+    pageSize: BATCH_ENROLLMENT_CANDIDATE_PAGE_SIZE,
+    total: 0,
+  });
   const [showAdvancedAssignFilters, setShowAdvancedAssignFilters] = useState(false);
   const [selectedCandidateIds, setSelectedCandidateIds] = useState<string[]>([]);
   const [isLoadingCandidates, setIsLoadingCandidates] = useState(false);
+  const assignCandidateRequestId = useRef(0);
   const [isAssigningCandidates, setIsAssigningCandidates] = useState(false);
   const [currentEnrollmentJob, setCurrentEnrollmentJob] = useState<EnrollmentJobRecord | null>(null);
   const [enrollmentRows, setEnrollmentRows] = useState<EnrollmentRowRecord[]>([]);
@@ -1018,8 +1011,16 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       tcId: selectedCenter?.sidhTcId,
     });
   }, [batchForm, referenceData?.sidhBatchContext?.tpId, selectedCenter?.sidhTcId, selectedCourse, selectedProgram, selectedScheme]);
-  const assignBatch = batches.find((batch) => batch.batchId === assignBatchId);
   const sortedAssignCourses = useMemo(() => getSortedCourseOptions(referenceData?.courses ?? []), [referenceData?.courses]);
+  const assignBatch = batches.find((batch) => batch.batchId === assignBatchId);
+  const bulkCourseOptions = useMemo(() => {
+    const courseIdsWithBatches = new Set(batches.map((batch) => batch.courseId));
+    return sortedAssignCourses.filter((course) => courseIdsWithBatches.has(course.courseId));
+  }, [batches, sortedAssignCourses]);
+  const bulkCourseBatches = useMemo(
+    () => batches.filter((batch) => !bulkCourseId || batch.courseId === bulkCourseId),
+    [batches, bulkCourseId],
+  );
   const sortedAssignSectors = useMemo(
     () => [...(referenceData?.sectors ?? [])].sort((left, right) => left.name.localeCompare(right.name)),
     [referenceData?.sectors],
@@ -1062,8 +1063,12 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     () => assignCandidates.filter((candidate) => !assignedCandidateIds.has(candidate.candidateId)),
     [assignCandidates, assignedCandidateIds],
   );
-  const activeSelectedCandidateIds = selectedCandidateIds.filter((candidateId) => assignableCandidates.some((candidate) => candidate.candidateId === candidateId));
+  const activeSelectedCandidateIds = selectedCandidateIds.filter((candidateId) => !assignedCandidateIds.has(candidateId));
   const allAssignableSelected = assignableCandidates.length > 0 && assignableCandidates.every((candidate) => activeSelectedCandidateIds.includes(candidate.candidateId));
+  const assignCandidatePageCount = Math.max(
+    1,
+    Math.ceil(assignCandidatePagination.total / assignCandidatePagination.pageSize),
+  );
 
   const batchStats = useMemo(
     () => ({
@@ -1203,23 +1208,32 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
   }
 
   function openAssignModal(batchId = "") {
+    const initialBatch = batches.find((batch) => batch.batchId === batchId);
     setAssignBatchId(batchId);
+    setEnrollmentMode("manual");
+    setBulkCourseId(initialBatch?.courseId ?? "");
+    setBulkEnrollmentFile(null);
+    setIsDraggingEnrollmentWorkbook(false);
     setSelectedCandidateIds([]);
     setAssignCandidates([]);
     setAssignSearch("");
-    setAssignFilters(initialAssignCandidateFilters);
+    setAssignFilters(EMPTY_BATCH_ENROLLMENT_CANDIDATE_FILTERS);
+    setAssignCandidatePagination({
+      page: 1,
+      pageSize: BATCH_ENROLLMENT_CANDIDATE_PAGE_SIZE,
+      total: 0,
+    });
     setShowAdvancedAssignFilters(false);
     setCurrentEnrollmentJob(null);
     setEnrollmentRows([]);
     setEnrollmentRowStatusFilter("");
     setEnrollmentPagination({ page: 1, pageSize: 25, total: 0 });
     setShowAssignModal(true);
-    if (batchId) {
-      void loadAssignableCandidates(batchId);
-    }
   }
 
-  function updateAssignFilters(patch: Partial<AssignCandidateFilters>) {
+  function updateAssignFilters(patch: Partial<BatchEnrollmentCandidateFilters>) {
+    setSelectedCandidateIds([]);
+    setAssignCandidatePagination((current) => ({ ...current, page: 1 }));
     setAssignFilters((current) => {
       const next = { ...current, ...patch };
       if (next.registeredFrom && next.registeredTo && next.registeredFrom > next.registeredTo) {
@@ -1230,73 +1244,116 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     });
   }
 
-  function clearAssignFilters() {
-    setAssignFilters(initialAssignCandidateFilters);
+  function updateAssignSearch(search: string) {
+    setAssignSearch(search);
+    setSelectedCandidateIds([]);
+    setAssignCandidatePagination((current) => ({ ...current, page: 1 }));
   }
 
-  async function loadAssignableCandidates(batchId: string, search = assignSearch, filters = assignFilters) {
+  function clearAssignFilters() {
+    setAssignSearch("");
+    setAssignFilters(EMPTY_BATCH_ENROLLMENT_CANDIDATE_FILTERS);
+    setSelectedCandidateIds([]);
+    setAssignCandidatePagination((current) => ({ ...current, page: 1 }));
+  }
+
+  const loadAssignableCandidates = useCallback(async (
+    batchId: string,
+    options: {
+      clearSelection?: boolean;
+      filters?: BatchEnrollmentCandidateFilters;
+      page?: number;
+      search?: string;
+    } = {},
+  ) => {
     const batch = batches.find((item) => item.batchId === batchId);
 
     if (!batch) {
       setAssignCandidates([]);
+      setAssignCandidatePagination((current) => ({ ...current, page: 1, total: 0 }));
       return;
     }
 
+    const requestId = assignCandidateRequestId.current + 1;
+    assignCandidateRequestId.current = requestId;
+    if (options.clearSelection) {
+      setSelectedCandidateIds([]);
+    }
     setIsLoadingCandidates(true);
 
     try {
-      const params = new URLSearchParams({ page: "1", pageSize: "200", eligibleForBatchId: batchId });
-      if (search.trim()) {
-        params.set("search", search.trim());
-      }
-      if (filters.state) {
-        params.set("state", filters.state);
-      }
-      if (filters.district) {
-        params.set("district", filters.district);
-      }
-      if (filters.centerId) {
-        params.set("centerId", filters.centerId);
-      } else if (batch.centerId && batch.centerId !== "unassigned") {
-        params.set("centerId", batch.centerId);
-      }
-      if (filters.referenceCourseId) {
-        params.set("referenceCourseId", filters.referenceCourseId);
-      }
-      if (filters.referenceSectorName) {
-        params.set("referenceSectorName", filters.referenceSectorName);
-      }
-      if (filters.gender) {
-        params.set("gender", filters.gender);
-      }
-      if (filters.registrationMode) {
-        params.set("registrationMode", filters.registrationMode);
-      }
-      if (filters.programId) {
-        params.set("programId", filters.programId);
-      }
-      if (filters.syncStatus) {
-        params.set("syncStatus", filters.syncStatus);
-      }
-      if (filters.registeredFrom) {
-        params.set("registeredFrom", filters.registeredFrom);
-      }
-      if (filters.registeredTo) {
-        params.set("registeredTo", filters.registeredTo);
-      }
+      const params = buildBatchEnrollmentCandidateQuery({
+        batchId,
+        filters: options.filters ?? EMPTY_BATCH_ENROLLMENT_CANDIDATE_FILTERS,
+        page: options.page ?? 1,
+        pageSize: BATCH_ENROLLMENT_CANDIDATE_PAGE_SIZE,
+        search: options.search ?? "",
+      });
+      const candidatePage = await apiFetch<PagedCandidates>(`/api/v1/candidates?${params.toString()}`);
 
-      const [candidatePage] = await Promise.all([
-        apiFetch<PagedCandidates>(`/api/v1/candidates?${params.toString()}`),
-        handleViewBatch(batchId, false),
-      ]);
-
+      if (requestId !== assignCandidateRequestId.current) {
+        return;
+      }
       setAssignCandidates(candidatePage.items);
-      setSelectedCandidateIds([]);
+      setAssignCandidatePagination({
+        page: candidatePage.page,
+        pageSize: candidatePage.pageSize,
+        total: candidatePage.total,
+      });
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to load eligible learners");
+      if (requestId === assignCandidateRequestId.current) {
+        toast.error(error instanceof ClientApiError ? error.message : "Unable to load eligible learners");
+      }
     } finally {
-      setIsLoadingCandidates(false);
+      if (requestId === assignCandidateRequestId.current) {
+        setIsLoadingCandidates(false);
+      }
     }
+  }, [batches]);
+
+  useEffect(() => {
+    if (
+      !showAssignModal ||
+      enrollmentMode !== "manual" ||
+      !assignBatchId ||
+      currentEnrollmentJob
+    ) {
+      return;
+    }
+
+    const timeoutId = window.setTimeout(() => {
+      void loadAssignableCandidates(assignBatchId, {
+        clearSelection: true,
+        filters: assignFilters,
+        page: 1,
+        search: assignSearch,
+      });
+    }, 250);
+
+    return () => {
+      window.clearTimeout(timeoutId);
+      assignCandidateRequestId.current += 1;
+    };
+  }, [
+    assignBatchId,
+    assignFilters,
+    assignSearch,
+    currentEnrollmentJob,
+    enrollmentMode,
+    loadAssignableCandidates,
+    showAssignModal,
+  ]);
+
+  function loadAssignableCandidatePage(page: number) {
+    if (!assignBatchId || page < 1 || page > assignCandidatePageCount) {
+      return;
+    }
+
+    void loadAssignableCandidates(assignBatchId, {
+      filters: assignFilters,
+      page,
+      search: assignSearch,
+    });
   }
 
   async function loadEnrollmentRows(
@@ -1326,6 +1383,144 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       toast.error(error instanceof ClientApiError ? error.message : "Unable to load staged enrollment rows");
     } finally {
       setIsLoadingEnrollmentRows(false);
+    }
+  }
+
+  function resetStagedEnrollment() {
+    setCurrentEnrollmentJob(null);
+    setEnrollmentRows([]);
+    setEnrollmentRowStatusFilter("");
+    setEnrollmentPagination((current) => ({ ...current, page: 1, total: 0 }));
+  }
+
+  function selectEnrollmentMode(mode: "manual" | "bulk") {
+    setEnrollmentMode(mode);
+    setBulkEnrollmentFile(null);
+    setSelectedCandidateIds([]);
+    resetStagedEnrollment();
+
+    if (mode === "bulk" && assignBatch) {
+      setBulkCourseId(assignBatch.courseId);
+    }
+  }
+
+  function selectEnrollmentBatch(batchId: string) {
+    setAssignBatchId(batchId);
+    setSelectedCandidateIds([]);
+    setAssignCandidates([]);
+    setAssignSearch("");
+    setAssignFilters(EMPTY_BATCH_ENROLLMENT_CANDIDATE_FILTERS);
+    setAssignCandidatePagination((current) => ({ ...current, page: 1, total: 0 }));
+    setBulkEnrollmentFile(null);
+    resetStagedEnrollment();
+
+    if (!batchId) {
+      return;
+    }
+
+    if (enrollmentMode === "bulk") {
+      void handleViewBatch(batchId, false);
+    }
+  }
+
+  async function parseEnrollmentFileError(response: Response, fallback: string) {
+    const payload = (await response.json().catch(() => null)) as
+      | { errors?: Array<{ message?: string }>; message?: string }
+      | null;
+    const details = payload?.errors?.map((error) => error.message).filter(Boolean).join("; ");
+    return [payload?.message ?? fallback, details].filter(Boolean).join(" — ");
+  }
+
+  async function handleDownloadEnrollmentWorkbook() {
+    if (!assignBatchId) {
+      toast.error("Select a course and batch first");
+      return;
+    }
+
+    setIsDownloadingEnrollmentWorkbook(true);
+    try {
+      const response = await fetch(`/api/v1/batches/${assignBatchId}/enrollment-jobs/template`, {
+        credentials: "include",
+      });
+      if (!response.ok) {
+        throw new ClientApiError(
+          await parseEnrollmentFileError(response, "Unable to download the learner list"),
+          response.status,
+        );
+      }
+
+      const blob = await response.blob();
+      const fileName =
+        response.headers.get("content-disposition")?.match(/filename="([^"]+)"/)?.[1] ??
+        `batch_enrollment_${assignBatchId}.xlsx`;
+      const eligibleCount = Number(response.headers.get("x-eligible-learner-count") ?? 0);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      toast.success(`Downloaded ${eligibleCount} eligible learner${eligibleCount === 1 ? "" : "s"}`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Unable to download the learner list");
+    } finally {
+      setIsDownloadingEnrollmentWorkbook(false);
+    }
+  }
+
+  function selectBulkEnrollmentFile(file: File | null) {
+    if (!file) {
+      setBulkEnrollmentFile(null);
+      return;
+    }
+    if (!file.name.toLowerCase().endsWith(".xlsx")) {
+      toast.error("Upload the .xlsx learner list downloaded for this batch");
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      toast.error("Enrollment workbook must not exceed 10 MB");
+      return;
+    }
+
+    resetStagedEnrollment();
+    setBulkEnrollmentFile(file);
+  }
+
+  async function handleUploadEnrollmentWorkbook() {
+    if (!assignBatchId || !bulkEnrollmentFile) {
+      toast.error("Select a batch and completed learner list");
+      return;
+    }
+
+    setIsUploadingEnrollmentWorkbook(true);
+    try {
+      const formData = new FormData();
+      formData.set("file", bulkEnrollmentFile);
+      const response = await fetch(`/api/v1/batches/${assignBatchId}/enrollment-jobs/import`, {
+        body: formData,
+        credentials: "include",
+        method: "POST",
+      });
+      if (!response.ok) {
+        throw new ClientApiError(
+          await parseEnrollmentFileError(response, "Unable to stage the uploaded learner list"),
+          response.status,
+        );
+      }
+
+      const payload = (await response.json()) as { data: EnrollmentJobRecord };
+      const job = payload.data;
+      setCurrentEnrollmentJob(job);
+      setEnrollmentRowStatusFilter("");
+      setEnrollmentPagination((current) => ({ ...current, page: 1 }));
+      await loadEnrollmentRows(assignBatchId, job.enrollmentJobId, 1, enrollmentPagination.pageSize, "");
+      toast.success(`${job.validRows} of ${job.totalRows} selected learners are ready to enroll`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Unable to stage the uploaded learner list");
+    } finally {
+      setIsUploadingEnrollmentWorkbook(false);
     }
   }
 
@@ -1711,7 +1906,12 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       await refreshBatches();
       await handleViewBatch(batchId, false);
       if (assignBatchId === batchId) {
-        await loadAssignableCandidates(batchId);
+        await loadAssignableCandidates(batchId, {
+          clearSelection: true,
+          filters: assignFilters,
+          page: 1,
+          search: assignSearch,
+        });
       }
     } catch (error) {
       toast.error(error instanceof ClientApiError ? error.message : "Unable to queue enrollment retry");
@@ -1768,7 +1968,14 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       setSelectedBatch(updatedBatch);
       setBatches((current) => upsertBatchListItem(current, updatedBatch));
       toast.success(`${committedJob.committedRows} learner${committedJob.committedRows === 1 ? "" : "s"} enrolled and queued for SIDH sync`);
-      await loadAssignableCandidates(assignBatchId);
+      if (enrollmentMode === "manual") {
+        await loadAssignableCandidates(assignBatchId, {
+          clearSelection: true,
+          filters: assignFilters,
+          page: 1,
+          search: assignSearch,
+        });
+      }
       await loadEnrollmentRows(
         assignBatchId,
         committedJob.enrollmentJobId,
@@ -2738,43 +2945,87 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
           icon={<IconUsers className="h-5 w-5 text-sky-600" />}
           iconBg="bg-sky-50"
           title="Enroll learners"
-          subtitle="Select a batch, filter registered learners, stage enrollment, then commit eligible learners to the batch."
+          subtitle="Choose learners manually or use an Excel list for convenient bulk enrollment."
           onClose={() => setShowAssignModal(false)}
           wide
         >
           <div className="space-y-4">
-            <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-end">
+            <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1">
+              {(
+                [
+                  { label: "Manual selection", mode: "manual" },
+                  { label: "Bulk upload", mode: "bulk" },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.mode}
+                  type="button"
+                  onClick={() => selectEnrollmentMode(item.mode)}
+                  className={cn(
+                    "rounded-lg px-4 py-2 text-sm font-semibold transition",
+                    enrollmentMode === item.mode
+                      ? "bg-white text-slate-900 shadow-sm"
+                      : "text-slate-500 hover:text-slate-800",
+                  )}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+
+            <div className={cn("grid gap-3 sm:items-end", enrollmentMode === "bulk" ? "sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]" : "sm:grid-cols-[minmax(0,1fr)_auto_auto]")}>
+              {enrollmentMode === "bulk" ? (
+                <div className="space-y-2">
+                  <Label htmlFor="bulkCourseId">Course</Label>
+                  <FieldSelect
+                    id="bulkCourseId"
+                    value={bulkCourseId}
+                    onChange={(value) => {
+                      setBulkCourseId(value);
+                      setAssignBatchId("");
+                      setBulkEnrollmentFile(null);
+                      setSelectedCandidateIds([]);
+                      setAssignCandidates([]);
+                      resetStagedEnrollment();
+                    }}
+                  >
+                    <option value="">Select course</option>
+                    {bulkCourseOptions.map((course) => (
+                      <option key={course.courseId} value={course.courseId}>
+                        {formatCourseOptionLabel(course)}
+                      </option>
+                    ))}
+                  </FieldSelect>
+                </div>
+              ) : null}
+
               <div className="space-y-2">
                 <Label htmlFor="assignBatchId">Batch</Label>
                 <FieldSelect
                   id="assignBatchId"
                   value={assignBatchId}
-                  onChange={(value) => {
-                    setAssignBatchId(value);
-                    setSelectedCandidateIds([]);
-                    setAssignCandidates([]);
-                    setCurrentEnrollmentJob(null);
-                    setEnrollmentRows([]);
-                    if (value) {
-                      void loadAssignableCandidates(value);
-                    }
-                  }}
+                  onChange={selectEnrollmentBatch}
+                  disabled={enrollmentMode === "bulk" && !bulkCourseId}
                 >
-                  <option value="">Select batch</option>
-                  {batches.map((batch) => (
-                    <option key={batch.batchId} value={batch.batchId}>{batch.batchName ?? batch.batchCode}</option>
+                  <option value="">{enrollmentMode === "bulk" && !bulkCourseId ? "Select course first" : "Select batch"}</option>
+                  {(enrollmentMode === "bulk" ? bulkCourseBatches : batches).map((batch) => (
+                    <option key={batch.batchId} value={batch.batchId}>
+                      {batch.batchName ?? batch.batchCode} · {batch.candidateCount}/{batch.batchSize}
+                    </option>
                   ))}
                 </FieldSelect>
               </div>
-              <button
-                type="button"
-                disabled={!assignBatchId || activeSelectedCandidateIds.length === 0 || isAssigningCandidates || currentEnrollmentJob?.status === "committed"}
-                onClick={() => void handleStageEnrollment()}
-                className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 text-sm font-semibold text-white disabled:opacity-60 sm:w-auto"
-              >
-                {isAssigningCandidates ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconUserPlus className="h-4 w-4" />}
-                Stage {activeSelectedCandidateIds.length > 0 ? activeSelectedCandidateIds.length : ""} selected
-              </button>
+              {enrollmentMode === "manual" ? (
+                <button
+                  type="button"
+                  disabled={!assignBatchId || activeSelectedCandidateIds.length === 0 || isAssigningCandidates || currentEnrollmentJob?.status === "committed"}
+                  onClick={() => void handleStageEnrollment()}
+                  className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 text-sm font-semibold text-white disabled:opacity-60 sm:w-auto"
+                >
+                  {isAssigningCandidates ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconUserPlus className="h-4 w-4" />}
+                  Stage {activeSelectedCandidateIds.length > 0 ? activeSelectedCandidateIds.length : ""} selected
+                </button>
+              ) : null}
               {currentEnrollmentJob ? (
                 <button
                   type="button"
@@ -2788,6 +3039,29 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
               ) : null}
             </div>
 
+            {enrollmentMode === "bulk" && assignBatch ? (
+              <div className="grid gap-2 rounded-2xl border border-sky-100 bg-sky-50/60 p-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
+                <div>
+                  <p className="text-xs font-medium text-slate-500">Course</p>
+                  <p className="mt-0.5 font-semibold text-slate-900">{courseMap.get(assignBatch.courseId)?.courseName ?? assignBatch.courseId}</p>
+                </div>
+                <div>
+                  <p className="text-xs font-medium text-slate-500">Training center</p>
+                  <p className="mt-0.5 font-semibold text-slate-900">{centerMap.get(assignBatch.centerId)?.centerName ?? assignBatch.centerId}</p>
+                </div>
+                <div>
+                  <p className="text-xs font-medium text-slate-500">Schedule</p>
+                  <p className="mt-0.5 font-semibold text-slate-900">{formatDate(assignBatch.startDate)} – {formatDate(assignBatch.endDate)}</p>
+                </div>
+                <div>
+                  <p className="text-xs font-medium text-slate-500">Remaining capacity</p>
+                  <p className="mt-0.5 font-semibold text-slate-900">{Math.max(assignBatch.batchSize - assignBatch.candidateCount, 0)} of {assignBatch.batchSize}</p>
+                </div>
+              </div>
+            ) : null}
+
+            {enrollmentMode === "manual" ? (
+              <>
             <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
               <div className="relative flex-1">
                 <IconSearch className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -2795,10 +3069,15 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                   className="h-10 pl-9"
                   placeholder="Search learners…"
                   value={assignSearch}
-                  onChange={(event) => setAssignSearch(event.target.value)}
+                  onChange={(event) => updateAssignSearch(event.target.value)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" && assignBatchId) {
-                      void loadAssignableCandidates(assignBatchId, assignSearch);
+                      void loadAssignableCandidates(assignBatchId, {
+                        clearSelection: true,
+                        filters: assignFilters,
+                        page: 1,
+                        search: assignSearch,
+                      });
                     }
                   }}
                 />
@@ -2822,7 +3101,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     </span>
                   ) : null}
                 </button>
-                {activeAssignFilterCount > 0 ? (
+                {activeAssignFilterCount > 0 || assignSearch ? (
                   <button
                     type="button"
                     onClick={clearAssignFilters}
@@ -2835,7 +3114,12 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                 <button
                   type="button"
                   disabled={!assignBatchId || isLoadingCandidates}
-                  onClick={() => void loadAssignableCandidates(assignBatchId, assignSearch)}
+                  onClick={() => void loadAssignableCandidates(assignBatchId, {
+                    clearSelection: true,
+                    filters: assignFilters,
+                    page: 1,
+                    search: assignSearch,
+                  })}
                   className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 px-3 text-sm font-medium text-slate-700"
                 >
                   {isLoadingCandidates ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconRefresh className="h-4 w-4" />}
@@ -2846,6 +3130,11 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
 
             {showAdvancedAssignFilters ? (
               <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+                <p className="mb-3 text-xs text-slate-500">
+                  Training center eligibility is fixed by the selected batch
+                  {assignBatch ? ` (${centerMap.get(assignBatch.centerId)?.centerName ?? assignBatch.centerId})` : ""}.
+                  Direct-registration learners remain included.
+                </p>
                 <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
                   <div className="space-y-2">
                     <Label>State</Label>
@@ -2853,6 +3142,8 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                       value={assignFilters.state}
                       onChange={(event) => {
                         const nextState = event.target.value;
+                        setSelectedCandidateIds([]);
+                        setAssignCandidatePagination((current) => ({ ...current, page: 1 }));
                         setAssignFilters((current) => {
                           const nextDistricts = listCandidateDistrictsForState(nextState);
                           return {
@@ -2882,20 +3173,6 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                       <option value="">{assignFilters.state ? "All districts" : "Select state first"}</option>
                       {assignFilterDistrictOptions.map((district) => (
                         <option key={district} value={district}>{district}</option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="space-y-2">
-                    <Label>Training center</Label>
-                    <select
-                      value={assignFilters.centerId}
-                      onChange={(event) => updateAssignFilters({ centerId: event.target.value })}
-                      className={assignInputClassName}
-                    >
-                      <option value="">All training centers</option>
-                      {(referenceData?.trainingCenters ?? []).map((center) => (
-                        <option key={center.centerId} value={center.centerId}>{center.centerName}</option>
                       ))}
                     </select>
                   </div>
@@ -2976,9 +3253,18 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                       className={assignInputClassName}
                     >
                       <option value="">All programs</option>
-                      {(referenceData?.programs ?? []).map((program) => (
-                        <option key={program.programId} value={program.programId}>{program.name}</option>
-                      ))}
+                      <optgroup label="Registration programs">
+                        {CANDIDATE_PROGRAM_OPTIONS.map((program) => (
+                          <option key={program} value={program}>{program}</option>
+                        ))}
+                      </optgroup>
+                      {(referenceData?.programs.length ?? 0) > 0 ? (
+                        <optgroup label="Linked SIDH programs">
+                          {(referenceData?.programs ?? []).map((program) => (
+                            <option key={program.programId} value={program.programId}>{program.name}</option>
+                          ))}
+                        </optgroup>
+                      ) : null}
                     </select>
                   </div>
 
@@ -2989,7 +3275,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                       onChange={(event) => updateAssignFilters({ syncStatus: event.target.value })}
                       className={assignInputClassName}
                     >
-                      <option value="">All sync statuses</option>
+                      <option value="">All eligible sync statuses</option>
                       {assignSyncStatusOptions.map((status) => (
                         <option key={status} value={status}>{formatStatusLabel(status)}</option>
                       ))}
@@ -3016,6 +3302,99 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                       className={assignInputClassName}
                     />
                   </div>
+                </div>
+              </div>
+            ) : null}
+              </>
+            ) : !currentEnrollmentJob ? (
+              <div className="grid gap-4 lg:grid-cols-2">
+                <div className="rounded-2xl border border-slate-200 bg-white p-5">
+                  <div className="flex items-start gap-3">
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sky-50 text-sky-600">
+                      <IconDownload className="h-5 w-5" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-900">1. Download eligible learners</p>
+                      <p className="mt-1 text-sm text-slate-500">
+                        The workbook includes all learners eligible for the selected batch, independent of the manual filters. Set Enroll? to Yes for the learners you want.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!bulkCourseId || !assignBatchId || isDownloadingEnrollmentWorkbook}
+                    onClick={() => void handleDownloadEnrollmentWorkbook()}
+                    className="mt-4 inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-4 text-sm font-semibold text-sky-700 transition hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {isDownloadingEnrollmentWorkbook ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconDownload className="h-4 w-4" />}
+                    Download learner list
+                  </button>
+                </div>
+
+                <div className="rounded-2xl border border-slate-200 bg-white p-5">
+                  <div className="flex items-start gap-3">
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
+                      <IconCloudUpload className="h-5 w-5" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-900">2. Upload completed list</p>
+                      <p className="mt-1 text-sm text-slate-500">Upload the same workbook after marking learners. You will review all validation before enrollment.</p>
+                    </div>
+                  </div>
+
+                  <label
+                    className={cn(
+                      "mt-4 flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-4 py-5 text-center transition",
+                      isDraggingEnrollmentWorkbook
+                        ? "border-emerald-400 bg-emerald-50"
+                        : bulkEnrollmentFile
+                          ? "border-emerald-200 bg-emerald-50/60"
+                          : "border-slate-200 bg-slate-50 hover:border-sky-300",
+                      (!bulkCourseId || !assignBatchId) && "pointer-events-none opacity-50",
+                    )}
+                    onDragEnter={(event) => {
+                      event.preventDefault();
+                      setIsDraggingEnrollmentWorkbook(true);
+                    }}
+                    onDragOver={(event) => event.preventDefault()}
+                    onDragLeave={(event) => {
+                      event.preventDefault();
+                      setIsDraggingEnrollmentWorkbook(false);
+                    }}
+                    onDrop={(event) => {
+                      event.preventDefault();
+                      setIsDraggingEnrollmentWorkbook(false);
+                      selectBulkEnrollmentFile(event.dataTransfer.files[0] ?? null);
+                    }}
+                  >
+                    <IconFileSpreadsheet className="h-7 w-7 text-slate-400" />
+                    <span className="mt-2 text-sm font-semibold text-slate-700">
+                      {bulkEnrollmentFile?.name ?? "Drop .xlsx here or browse"}
+                    </span>
+                    <span className="mt-1 text-xs text-slate-400">
+                      {bulkEnrollmentFile ? `${(bulkEnrollmentFile.size / 1024).toFixed(1)} KB` : "Maximum file size 10 MB"}
+                    </span>
+                    <input
+                      type="file"
+                      accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                      className="sr-only"
+                      disabled={!bulkCourseId || !assignBatchId}
+                      onChange={(event) => {
+                        selectBulkEnrollmentFile(event.target.files?.[0] ?? null);
+                        event.currentTarget.value = "";
+                      }}
+                    />
+                  </label>
+
+                  <button
+                    type="button"
+                    disabled={!assignBatchId || !bulkEnrollmentFile || isUploadingEnrollmentWorkbook}
+                    onClick={() => void handleUploadEnrollmentWorkbook()}
+                    className="mt-3 inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {isUploadingEnrollmentWorkbook ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconCloudUpload className="h-4 w-4" />}
+                    Upload and validate
+                  </button>
                 </div>
               </div>
             ) : null}
@@ -3046,13 +3425,13 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
               </div>
             ) : null}
 
-            {!assignBatchId ? (
+            {enrollmentMode === "bulk" && !currentEnrollmentJob ? null : !assignBatchId ? (
               <p className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">Select a batch to load learners.</p>
             ) : isLoadingCandidates && !currentEnrollmentJob ? (
               <div className="flex justify-center py-10 text-slate-400"><IconLoader2 className="h-6 w-6 animate-spin" /></div>
             ) : !currentEnrollmentJob && assignableCandidates.length === 0 ? (
               <p className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">
-                No eligible learners found. Learners must be synced to SIDH and not already enrolled in this or an overlapping batch.
+                No eligible learners found. Learners must be synced to SIDH and not enrolled in another batch that has not ended.
               </p>
             ) : !currentEnrollmentJob ? (
               <div className="overflow-hidden rounded-xl border border-slate-200">
@@ -3065,7 +3444,13 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                           checked={allAssignableSelected}
                           disabled={assignableCandidates.length === 0}
                           onChange={(event) =>
-                            setSelectedCandidateIds(event.target.checked ? assignableCandidates.map((c) => c.candidateId) : [])
+                            setSelectedCandidateIds((current) =>
+                              updateCandidatePageSelection(
+                                current,
+                                assignableCandidates.map((candidate) => candidate.candidateId),
+                                event.target.checked,
+                              ),
+                            )
                           }
                         />
                       </th>
@@ -3101,6 +3486,37 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     ))}
                   </tbody>
                 </table>
+                <div className="flex flex-col gap-2 border-t border-slate-100 bg-slate-50 px-3 py-2.5 text-xs text-slate-600 sm:flex-row sm:items-center sm:justify-between">
+                  <span>
+                    Showing {(assignCandidatePagination.page - 1) * assignCandidatePagination.pageSize + 1}–
+                    {Math.min(
+                      assignCandidatePagination.page * assignCandidatePagination.pageSize,
+                      assignCandidatePagination.total,
+                    )} of {assignCandidatePagination.total} eligible learners
+                    {activeSelectedCandidateIds.length > 0 ? ` · ${activeSelectedCandidateIds.length} selected` : ""}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={assignCandidatePagination.page <= 1 || isLoadingCandidates}
+                      onClick={() => loadAssignableCandidatePage(assignCandidatePagination.page - 1)}
+                      className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 disabled:opacity-50"
+                    >
+                      Previous
+                    </button>
+                    <span className="font-medium text-slate-700">
+                      Page {assignCandidatePagination.page} of {assignCandidatePageCount}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={assignCandidatePagination.page >= assignCandidatePageCount || isLoadingCandidates}
+                      onClick={() => loadAssignableCandidatePage(assignCandidatePagination.page + 1)}
+                      className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 disabled:opacity-50"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
               </div>
             ) : (
               <div className="space-y-3">

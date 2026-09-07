@@ -1040,6 +1040,16 @@ export const createBatchEnrollmentJobSchema = z.object({
   candidateIds: batchCandidateIdsSchema.min(1),
 });
 
+export const batchEnrollmentImportFileSchema = z.object({
+  fileName: z
+    .string()
+    .trim()
+    .min(1)
+    .max(180)
+    .regex(/\.xlsx$/i, "Upload an .xlsx learner list downloaded for this batch"),
+  fileSize: z.coerce.number().int().positive().max(10 * 1024 * 1024, "Enrollment workbook must not exceed 10 MB"),
+});
+
 export const batchSyncRequestSchema = z.object({
   forceResync: z.boolean().default(false),
 });

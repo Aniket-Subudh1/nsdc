@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { writeWorkbookToArrayBuffer } from "@/lib/spreadsheet/node";
 
@@ -155,6 +155,7 @@ import {
   createBatch,
   evaluateCandidateBatchAssignment,
   getBatchAttendanceSummary,
+  listConflictingCandidateIdsForBatch,
   markBatchAssessedOnSidh,
   refreshBatchSidhLifecycleStatus,
   linkBatchToSidh,
@@ -832,6 +833,65 @@ describe("batch services", () => {
   });
 });
 
+describe("listConflictingCandidateIdsForBatch", () => {
+  const targetBatch = {
+    allowCandidateOverlap: true,
+    batchId: "bat_target",
+    batchSize: 80,
+    centerId: "tc_001",
+    courseId: "course_001",
+    endDate: new Date("2027-02-01T00:00:00.000Z"),
+    startDate: new Date("2027-01-01T00:00:00.000Z"),
+  };
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-09-07T18:30:00.000Z"));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("blocks unique learners in every other batch that has not ended, even when overlap was allowed", async () => {
+    mocks.batchFind.mockReturnValue(createSelectQuery([
+      { batchId: "bat_current" },
+      { batchId: "bat_future" },
+    ]));
+    mocks.batchCandidateFind.mockReturnValue(createSelectQuery([
+      { candidateId: "cand_001" },
+      { candidateId: "cand_001" },
+      { candidateId: "cand_002" },
+    ]));
+
+    await expect(listConflictingCandidateIdsForBatch(targetBatch)).resolves.toEqual(["cand_001", "cand_002"]);
+
+    expect(mocks.batchFind).toHaveBeenCalledWith({
+      batchId: { $ne: "bat_target" },
+      endDate: { $gte: new Date("2026-09-07T00:00:00.000Z") },
+      status: { $ne: "cancelled" },
+    });
+    expect(mocks.batchCandidateFind).toHaveBeenCalledWith({
+      batchId: { $in: ["bat_current", "bat_future"] },
+      enrollmentStatus: { $ne: "cancelled" },
+    });
+  });
+
+  it("allows learners when no non-cancelled batch remains on or after today", async () => {
+    mocks.batchFind.mockReturnValue(createSelectQuery([]));
+
+    await expect(listConflictingCandidateIdsForBatch(targetBatch)).resolves.toEqual([]);
+
+    expect(mocks.batchFind).toHaveBeenCalledWith({
+      batchId: { $ne: "bat_target" },
+      endDate: { $gte: new Date("2026-09-07T00:00:00.000Z") },
+      status: { $ne: "cancelled" },
+    });
+    expect(mocks.batchCandidateFind).not.toHaveBeenCalled();
+  });
+});
+
 describe("evaluateCandidateBatchAssignment", () => {
   const batch = {
     allowCandidateOverlap: false,
@@ -911,6 +971,36 @@ describe("evaluateCandidateBatchAssignment", () => {
 
     expect(mismatched.status).toBe("invalid");
     expect(mismatched.errors[0]?.field).toBe("programId");
+  });
+
+  it("rejects learners enrolled in another batch that has not ended", () => {
+    const result = evaluateCandidateBatchAssignment(
+      batch,
+      course,
+      {
+        candidateId: "cand_current",
+        centerId: "tc_001",
+        dateOfBirth: new Date("2000-01-01T00:00:00.000Z"),
+        fullName: "Current Learner",
+        mobileNumber: "9876543213",
+        programId: "prg_001",
+        registrationMode: "internal_registration",
+        sidhCandidateId: "CAN_004",
+        syncState: { status: "synced" },
+      },
+      {
+        ...context,
+        conflictingCandidateIds: new Set(["cand_current"]),
+      },
+    );
+
+    expect(result).toEqual({
+      status: "invalid",
+      errors: [{
+        field: "candidateId",
+        message: "Learner is already enrolled in a batch that has not ended",
+      }],
+    });
   });
 });
 

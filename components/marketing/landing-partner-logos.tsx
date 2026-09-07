@@ -8,10 +8,9 @@ export function LandingPartnerLogos() {
       <Image
         src={NSDC_LOGO.src}
         alt={NSDC_LOGO.alt}
-        width={600}
-        height={600}
-        className="h-14 object-contain sm:h-16"
-        style={{ width: "auto" }}
+        width={64}
+        height={64}
+        className="h-14 w-14 object-contain sm:h-16 sm:w-16"
       />
       <div className="h-12 w-px shrink-0 bg-[#b0b8c4] sm:h-14" aria-hidden />
       <Image

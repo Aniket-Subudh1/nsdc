@@ -298,7 +298,6 @@ const DEFAULT_CONCURRENCY = 5;
 const FALLBACK_RATE_LIMITER_PER_SEC = 10;
 const FALLBACK_CIRCUIT_BREAKER_OPTIONS = { cooldownMs: 30_000, failureThreshold: 0.5, minSamples: 10 };
 
-const ACTIVE_BATCH_STATUSES = ["draft", "ready", "active"];
 const UNASSIGNED_CENTER_ID = "unassigned";
 
 /** Registration-only center IDs used before a learner is attached to a real TC. */
@@ -747,7 +746,7 @@ async function refreshBatchCandidateCount(batchId: string) {
   return candidateCount;
 }
 
-type BatchAssignmentContext = Pick<ServiceBatch, "allowCandidateOverlap" | "batchId" | "batchSize" | "centerId" | "courseId" | "endDate" | "startDate">;
+type BatchAssignmentContext = Pick<ServiceBatch, "batchId" | "batchSize" | "centerId" | "courseId" | "endDate" | "startDate">;
 
 type BatchAssignmentCourse = Awaited<ReturnType<typeof ensureCourse>>;
 
@@ -762,24 +761,23 @@ export type BatchAssignmentEvaluation = {
 };
 
 export async function listConflictingCandidateIdsForBatch(batch: BatchAssignmentContext) {
-  if (batch.allowCandidateOverlap) {
-    return [];
-  }
+  const currentUtcDay = new Date();
+  currentUtcDay.setUTCHours(0, 0, 0, 0);
 
-  const overlappingBatches = (await BatchModel.find({
+  const currentBatches = (await BatchModel.find({
     batchId: { $ne: batch.batchId },
-    status: { $in: ACTIVE_BATCH_STATUSES },
-    startDate: { $lte: batch.endDate },
-    endDate: { $gte: batch.startDate },
+    endDate: { $gte: currentUtcDay },
+    status: { $ne: "cancelled" },
   }).select({ batchId: 1 })) as Array<{ batchId: string }>;
 
-  if (overlappingBatches.length === 0) {
+  if (currentBatches.length === 0) {
     return [];
   }
 
-  const overlappingBatchIds = overlappingBatches.map((item) => item.batchId);
+  const currentBatchIds = currentBatches.map((item) => item.batchId);
   const memberships = (await BatchCandidateModel.find({
-    batchId: { $in: overlappingBatchIds },
+    batchId: { $in: currentBatchIds },
+    enrollmentStatus: { $ne: "cancelled" },
   }).select({ candidateId: 1 })) as Array<{ candidateId: string }>;
 
   return [...new Set(memberships.map((membership) => membership.candidateId))];
@@ -850,7 +848,7 @@ export function evaluateCandidateBatchAssignment(
   if (context.conflictingCandidateIds.has(candidate.candidateId)) {
     errors.push({
       field: "candidateId",
-      message: "Learner already belongs to a conflicting active batch",
+      message: "Learner is already enrolled in a batch that has not ended",
     });
   }
 
@@ -1212,7 +1210,6 @@ export async function createBatch(actor: AuthSession, input: CreateBatchInput, r
   const validatedCandidates = input.candidateIds.length
     ? await validateCandidateAssignments(
         {
-          allowCandidateOverlap: input.allowCandidateOverlap,
           batchId,
           batchSize: input.batchSize,
           centerId,

@@ -23,8 +23,33 @@ import {
 
 const FIRST_STATE_DISTRICT_COLUMN = 7;
 const PROGRAM_DEFINED_NAME = "CandidatePrograms";
+export const CANDIDATE_DOB_EXCEL_FORMAT = "dd/mm/yyyy";
 
-export type CandidateExcelRow = Partial<Record<(typeof CANDIDATE_IMPORT_TEMPLATE_HEADERS)[number], string | null>>;
+export type CandidateExcelRow = Partial<
+  Record<(typeof CANDIDATE_IMPORT_TEMPLATE_HEADERS)[number], Date | string | null>
+>;
+
+function parseSlashDateToUtc(value: string) {
+  const slashMatch = value.trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (!slashMatch) {
+    return null;
+  }
+
+  const day = Number(slashMatch[1]);
+  const month = Number(slashMatch[2]);
+  const year = Number(slashMatch[3]);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  if (
+    Number.isNaN(parsed.getTime()) ||
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCMonth() !== month - 1 ||
+    parsed.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  return parsed;
+}
 
 type CandidateListSources = {
   centerSource: string | null;
@@ -44,8 +69,28 @@ function mapCandidateExcelRowToArray(row: CandidateExcelRow) {
       return null;
     }
 
+    if (header === "DOB") {
+      if (value instanceof Date) {
+        return value;
+      }
+
+      return parseSlashDateToUtc(String(value)) ?? String(value);
+    }
+
     return String(value);
   });
+}
+
+function applyDobColumnFormat(sheet: Worksheet) {
+  const dobColumnIndex = CANDIDATE_IMPORT_TEMPLATE_HEADERS.indexOf("DOB") + 1;
+  if (dobColumnIndex < 1) {
+    return;
+  }
+
+  sheet.getColumn(dobColumnIndex).numFmt = CANDIDATE_DOB_EXCEL_FORMAT;
+  for (let rowNumber = 2; rowNumber <= Math.max(sheet.rowCount, 2); rowNumber += 1) {
+    sheet.getCell(rowNumber, dobColumnIndex).numFmt = CANDIDATE_DOB_EXCEL_FORMAT;
+  }
 }
 
 function setupCandidateListSources(
@@ -202,6 +247,7 @@ export function buildCandidateExcelWorkbook(
   }
 
   applyCandidateSheetValidations(sheet, sources);
+  applyDobColumnFormat(sheet);
 
   return workbook;
 }

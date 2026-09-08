@@ -1613,6 +1613,8 @@ export async function addCandidatesToBatch(actor: AuthSession, batchId: string, 
     if (effectiveSidhBatchId) {
       await queueEnrollmentSync(actor, batch.batchId, { forceResync: false }, requestId);
     }
+
+    await bustDashboardCaches();
   }
 
   return getBatch(actor, batch.batchId);
@@ -3114,6 +3116,7 @@ async function claimAndProcessNextEnrollmentSync(
       });
       await circuitBreaker.recordSuccess();
       await markEnrollmentMembershipsSynced(roster, now(), result.remoteEnrollmentId);
+      await bustDashboardCaches();
 
       state.lastAttemptAt = now();
       state.lastFailureCode = null;
@@ -3202,6 +3205,7 @@ async function claimAndProcessNextEnrollmentSync(
 
       if (connectorError.code === "SIDH_CONFLICT") {
         await markEnrollmentMembershipsSynced(roster, now());
+        await bustDashboardCaches();
         state.lastAttemptAt = now();
         state.lastFailureCode = null;
         state.lastFailureMessage = null;

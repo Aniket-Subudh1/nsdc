@@ -612,6 +612,15 @@ describe("candidate services", () => {
     expect(headers).toContain("Course (reference only)");
     expect(headers.indexOf("Sector (reference only)")).toBeLessThan(headers.indexOf("Course (reference only)"));
 
+    const dobCell = sheet?.getCell("D2");
+    expect(dobCell?.numFmt?.toLowerCase()).toBe("dd/mm/yyyy");
+    expect(sheet?.getColumn(4).numFmt?.toLowerCase()).toBe("dd/mm/yyyy");
+    const dobValue = dobCell?.value;
+    const dobDate = dobValue instanceof Date ? dobValue : null;
+    expect(dobDate?.getUTCFullYear()).toBe(2005);
+    expect(dobDate?.getUTCMonth()).toBe(5);
+    expect(dobDate?.getUTCDate()).toBe(10);
+
     const courseValidation = sheet?.dataValidations?.model?.O2;
     expect(courseValidation?.formulae?.[0] ?? "").toContain("VLOOKUP($N2");
     expect(courseValidation?.formulae?.[0] ?? "").toContain('IF($N2=""');

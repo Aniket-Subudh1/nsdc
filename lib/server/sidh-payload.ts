@@ -1,3 +1,16 @@
+import { excelSerialToDate } from "@/lib/spreadsheet/shared";
+
+function toUtcCalendarDate(value: Date) {
+  if (Number.isNaN(value.getTime())) {
+    return "";
+  }
+
+  const year = value.getUTCFullYear();
+  const month = String(value.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(value.getUTCDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 function toIsoDate(value?: Date | string | null) {
   if (!value) {
     return null;
@@ -13,7 +26,12 @@ export function parseUserDateInput(value: unknown) {
   }
 
   if (value instanceof Date) {
-    return Number.isNaN(value.getTime()) ? "" : value.toISOString().slice(0, 10);
+    return toUtcCalendarDate(value);
+  }
+
+  if (typeof value === "number" && Number.isFinite(value)) {
+    const fromSerial = excelSerialToDate(value);
+    return fromSerial ? toUtcCalendarDate(fromSerial) : "";
   }
 
   const normalized = String(value).trim();
@@ -32,7 +50,7 @@ export function parseUserDateInput(value: unknown) {
   }
 
   const parsed = new Date(normalized);
-  return Number.isNaN(parsed.getTime()) ? "" : parsed.toISOString().slice(0, 10);
+  return parsed ? toUtcCalendarDate(parsed) : "";
 }
 
 export function formatUserDate(value: unknown) {

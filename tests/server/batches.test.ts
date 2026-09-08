@@ -39,10 +39,15 @@ const mocks = vi.hoisted(() => ({
   trainingCenterFindOne: vi.fn(),
   writeAuditLog: vi.fn(),
   sidhTxnFindOne: vi.fn(),
+  bustDashboardCaches: vi.fn(),
 }));
 
 vi.mock("@/lib/server/mongodb", () => ({
   connectToDatabase: mocks.connectToDatabase,
+}));
+
+vi.mock("@/lib/server/cache/invalidation", () => ({
+  bustDashboardCaches: mocks.bustDashboardCaches,
 }));
 
 vi.mock("@/lib/server/services/audit", () => ({
@@ -1128,6 +1133,7 @@ describe("enrollment sync worker", () => {
     expect(result.jobs[0]?.status).toBe("succeeded");
     expect(memberships.every((membership) => membership.enrollmentStatus === "synced")).toBe(true);
     expect(claimedState.enrollmentSync.status).toBe("synced");
+    expect(mocks.bustDashboardCaches).toHaveBeenCalled();
   });
 
   it("enrolls a 500-learner batch in one SIDH request", async () => {

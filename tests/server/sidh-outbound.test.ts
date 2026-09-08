@@ -19,6 +19,9 @@ describe("user date parsing", () => {
     expect(parseUserDateInput("2005-06-10")).toBe("2005-06-10");
     expect(parseUserDateInput("2005-06-10T00:00:00Z")).toBe("2005-06-10");
     expect(parseUserDateInput(new Date("2005-06-10T00:00:00.000Z"))).toBe("2005-06-10");
+    expect(parseUserDateInput(new Date(Date.UTC(2005, 5, 10)))).toBe("2005-06-10");
+    // Excel serial for 10 June 2005 (1900 date system, leap-year bug adjusted)
+    expect(parseUserDateInput(38513)).toBe("2005-06-10");
   });
 });
 

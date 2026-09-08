@@ -16,6 +16,7 @@ import {
 
 import { ClientApiError } from "@/lib/client/api";
 import { swrKey, useApiSWR } from "@/lib/client/use-api-swr";
+import { formatSyncedSidhSub } from "@/lib/enrollment-analytics-format";
 import { formatUserDate, formatUserDateTime } from "@/lib/format-datetime";
 import { cn } from "@/lib/utils";
 
@@ -355,7 +356,7 @@ export default function EnrollmentAnalyticsPanel() {
         <SummaryCard
           label="Synced to SIDH"
           value={loading ? null : data?.totalSynced ?? 0}
-          sub={loading || !data ? "" : pct(data.totalSynced, data.totalEnrolled) + " sync rate"}
+          sub={loading || !data ? "" : formatSyncedSidhSub(data.totalSynced, data.totalEnrolled)}
           color="emerald"
           icon={<IconChartBar className="h-5 w-5" />}
         />

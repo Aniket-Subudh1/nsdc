@@ -150,9 +150,9 @@ vi.mock("@/lib/server/models/sidh-api-transaction", () => ({
 }));
 
 import {
-  chunkSidhEnrollmentItems,
   createAttendanceImport,
   createBatch,
+  describeEnrollmentRosterWait,
   evaluateCandidateBatchAssignment,
   getBatchAttendanceSummary,
   listConflictingCandidateIdsForBatch,
@@ -163,7 +163,6 @@ import {
   processQueuedEnrollmentSyncJobs,
   queueBatchSync,
   queueEnrollmentSync,
-  SIDH_ENROLLMENT_CHUNK_SIZE,
 } from "@/lib/server/services/batches";
 import { SidhConnectorError } from "@/lib/server/services/sidh-connector";
 
@@ -726,7 +725,7 @@ describe("batch services", () => {
   });
 
   it("allows enrollment sync only for sync-eligible batches and candidates", async () => {
-    const batch = createBatchDocument();
+    const batch = createBatchDocument({ batchSize: 1, candidateCount: 1 });
     const syncState = createSyncState();
 
     mocks.batchFindOne.mockResolvedValueOnce(batch).mockResolvedValueOnce(batch);
@@ -1027,7 +1026,7 @@ describe("enrollment sync worker", () => {
   });
 
   it("handles remote 406 cancelled batch responses", async () => {
-    const batch = createBatchDocument();
+    const batch = createBatchDocument({ batchSize: 1, candidateCount: 1 });
     const claimedState = createSyncState({
       enrollmentSync: {
         attempts: [],
@@ -1066,7 +1065,168 @@ describe("enrollment sync worker", () => {
     expect(mocks.batchCandidateUpdateMany).toHaveBeenCalledTimes(1);
   });
 
-  it("splits a 30-learner enrollment into 12 + 12 + 6 SIDH requests", async () => {
+  it("enrolls a 120-learner batch in one SIDH request", async () => {
+    const batch = createBatchDocument({ batchSize: 120, candidateCount: 120 });
+    const claimedState = createSyncState({
+      enrollmentSync: {
+        attempts: [],
+        lastJobId: "enjob_120",
+        retryCount: 0,
+        status: "processing",
+      },
+    });
+    const memberships = Array.from({ length: 120 }, (_, index) => createQueuedMembership(index + 1));
+    const candidates = memberships.map((_, index) => createEligibleCandidate(index + 1));
+
+    mocks.batchSyncStateFindOneAndUpdate.mockResolvedValueOnce(claimedState).mockResolvedValueOnce(null);
+    mocks.batchFindOne.mockResolvedValue(batch);
+    mocks.batchSyncStateFindOne.mockResolvedValue(claimedState);
+    mocks.batchCandidateFind.mockResolvedValue(memberships);
+    mocks.candidateFind.mockReturnValue(createSelectQuery(candidates));
+
+    const connector = {
+      enrollCandidate: vi.fn().mockResolvedValue({ remoteEnrollmentId: "ENROLL_REMOTE_120", responseBody: {}, responseStatus: 201 }),
+    };
+
+    const result = await processQueuedEnrollmentSyncJobs(actor as never, { limit: 1 }, { connector: connector as never, now: () => new Date("2026-01-15T00:00:00.000Z") });
+
+    expect(connector.enrollCandidate).toHaveBeenCalledTimes(1);
+    expect(connector.enrollCandidate.mock.calls[0]?.[0].payload.candidateIds).toHaveLength(120);
+    expect(result.jobs[0]?.succeededCount).toBe(120);
+    expect(result.jobs[0]?.status).toBe("succeeded");
+    expect(memberships.every((membership) => membership.enrollmentStatus === "synced")).toBe(true);
+  });
+
+  it("enrolls an 80-learner batch in one SIDH request", async () => {
+    const batch = createBatchDocument({ batchSize: 80, candidateCount: 80 });
+    const claimedState = createSyncState({
+      enrollmentSync: {
+        attempts: [],
+        lastJobId: "enjob_080",
+        retryCount: 0,
+        status: "processing",
+      },
+    });
+    const memberships = Array.from({ length: 80 }, (_, index) => createQueuedMembership(index + 1));
+    const candidates = memberships.map((_, index) => createEligibleCandidate(index + 1));
+
+    mocks.batchSyncStateFindOneAndUpdate.mockResolvedValueOnce(claimedState).mockResolvedValueOnce(null);
+    mocks.batchFindOne.mockResolvedValue(batch);
+    mocks.batchSyncStateFindOne.mockResolvedValue(claimedState);
+    mocks.batchCandidateFind.mockResolvedValue(memberships);
+    mocks.candidateFind.mockReturnValue(createSelectQuery(candidates));
+
+    const connector = {
+      enrollCandidate: vi.fn().mockResolvedValue({ remoteEnrollmentId: "ENROLL_REMOTE_080", responseBody: {}, responseStatus: 201 }),
+    };
+
+    const result = await processQueuedEnrollmentSyncJobs(actor as never, { limit: 1 }, { connector: connector as never, now: () => new Date("2026-01-15T00:00:00.000Z") });
+
+    expect(connector.enrollCandidate).toHaveBeenCalledTimes(1);
+    expect(connector.enrollCandidate.mock.calls[0]?.[0].payload.candidateIds).toEqual(candidates.map((candidate) => candidate.sidhCandidateId));
+    expect(result.jobs[0]?.succeededCount).toBe(80);
+    expect(result.jobs[0]?.status).toBe("succeeded");
+    expect(memberships.every((membership) => membership.enrollmentStatus === "synced")).toBe(true);
+    expect(claimedState.enrollmentSync.status).toBe("synced");
+  });
+
+  it("enrolls a 500-learner batch in one SIDH request", async () => {
+    const batch = createBatchDocument({ batchSize: 500, candidateCount: 500 });
+    const claimedState = createSyncState({
+      enrollmentSync: {
+        attempts: [],
+        lastJobId: "enjob_500",
+        retryCount: 0,
+        status: "processing",
+      },
+    });
+    const memberships = Array.from({ length: 500 }, (_, index) => createQueuedMembership(index + 1));
+    const candidates = memberships.map((_, index) => createEligibleCandidate(index + 1));
+
+    mocks.batchSyncStateFindOneAndUpdate.mockResolvedValueOnce(claimedState).mockResolvedValueOnce(null);
+    mocks.batchFindOne.mockResolvedValue(batch);
+    mocks.batchSyncStateFindOne.mockResolvedValue(claimedState);
+    mocks.batchCandidateFind.mockResolvedValue(memberships);
+    mocks.candidateFind.mockReturnValue(createSelectQuery(candidates));
+
+    const connector = {
+      enrollCandidate: vi.fn().mockResolvedValue({ remoteEnrollmentId: "ENROLL_REMOTE_500", responseBody: {}, responseStatus: 201 }),
+    };
+
+    const result = await processQueuedEnrollmentSyncJobs(actor as never, { limit: 1 }, { connector: connector as never, now: () => new Date("2026-01-15T00:00:00.000Z") });
+
+    expect(connector.enrollCandidate).toHaveBeenCalledTimes(1);
+    expect(connector.enrollCandidate.mock.calls[0]?.[0].payload.candidateIds).toHaveLength(500);
+    expect(result.jobs[0]?.succeededCount).toBe(500);
+    expect(result.jobs[0]?.status).toBe("succeeded");
+    expect(memberships.every((membership) => membership.enrollmentStatus === "synced")).toBe(true);
+  });
+
+  it("enrolls a 1-learner batch in one SIDH request", async () => {
+    const batch = createBatchDocument({ batchSize: 1, candidateCount: 1 });
+    const claimedState = createSyncState({
+      enrollmentSync: {
+        attempts: [],
+        lastJobId: "enjob_001",
+        retryCount: 0,
+        status: "processing",
+      },
+    });
+    const memberships = [createQueuedMembership(1)];
+    const candidates = [createEligibleCandidate(1)];
+
+    mocks.batchSyncStateFindOneAndUpdate.mockResolvedValueOnce(claimedState).mockResolvedValueOnce(null);
+    mocks.batchFindOne.mockResolvedValue(batch);
+    mocks.batchSyncStateFindOne.mockResolvedValue(claimedState);
+    mocks.batchCandidateFind.mockResolvedValue(memberships);
+    mocks.candidateFind.mockReturnValue(createSelectQuery(candidates));
+
+    const connector = {
+      enrollCandidate: vi.fn().mockResolvedValue({ remoteEnrollmentId: "ENROLL_REMOTE_001", responseBody: {}, responseStatus: 201 }),
+    };
+
+    const result = await processQueuedEnrollmentSyncJobs(actor as never, { limit: 1 }, { connector: connector as never, now: () => new Date("2026-01-15T00:00:00.000Z") });
+
+    expect(connector.enrollCandidate).toHaveBeenCalledTimes(1);
+    expect(connector.enrollCandidate.mock.calls[0]?.[0].payload.candidateIds).toEqual(["CAN_001"]);
+    expect(result.jobs[0]?.succeededCount).toBe(1);
+    expect(result.jobs[0]?.status).toBe("succeeded");
+  });
+
+  it("waits when a size-80 batch only has 30 learners", async () => {
+    const batch = createBatchDocument({ batchSize: 80, candidateCount: 30 });
+    const claimedState = createSyncState({
+      enrollmentSync: {
+        attempts: [],
+        lastJobId: "enjob_wait",
+        retryCount: 0,
+        status: "processing",
+      },
+    });
+    const memberships = Array.from({ length: 30 }, (_, index) => createQueuedMembership(index + 1));
+    const candidates = memberships.map((_, index) => createEligibleCandidate(index + 1));
+
+    mocks.batchSyncStateFindOneAndUpdate.mockResolvedValueOnce(claimedState).mockResolvedValueOnce(null);
+    mocks.batchFindOne.mockResolvedValue(batch);
+    mocks.batchSyncStateFindOne.mockResolvedValue(claimedState);
+    mocks.batchCandidateFind.mockResolvedValue(memberships);
+    mocks.candidateFind.mockReturnValue(createSelectQuery(candidates));
+
+    const connector = {
+      enrollCandidate: vi.fn(),
+    };
+
+    const result = await processQueuedEnrollmentSyncJobs(actor as never, { limit: 1 }, { connector: connector as never, now: () => new Date("2026-01-15T00:00:00.000Z") });
+
+    expect(connector.enrollCandidate).not.toHaveBeenCalled();
+    expect(result.jobs[0]?.status).toBe("not_synced");
+    expect(result.jobs[0]?.message).toBe(describeEnrollmentRosterWait(80, 30));
+    expect(memberships.every((membership) => membership.enrollmentStatus === "queued")).toBe(true);
+    expect(claimedState.enrollmentSync.status).toBe("not_synced");
+    expect(claimedState.enrollmentSync.lastFailureMessage).toBe(describeEnrollmentRosterWait(80, 30));
+  });
+
+  it("enrolls a 30-learner batch in one SIDH request when the batch size is 30", async () => {
     const batch = createBatchDocument({ batchSize: 30, candidateCount: 30 });
     const claimedState = createSyncState({
       enrollmentSync: {
@@ -1084,32 +1244,27 @@ describe("enrollment sync worker", () => {
     mocks.batchSyncStateFindOne.mockResolvedValue(claimedState);
     mocks.batchCandidateFind.mockResolvedValue(memberships);
     mocks.candidateFind.mockReturnValue(createSelectQuery(candidates));
-    mocks.batchCandidateCountDocuments.mockResolvedValue(0);
 
     const connector = {
-      enrollCandidate: vi.fn().mockResolvedValue({ remoteEnrollmentId: "ENROLL_REMOTE_001", responseBody: {}, responseStatus: 201 }),
+      enrollCandidate: vi.fn().mockResolvedValue({ remoteEnrollmentId: "ENROLL_REMOTE_030", responseBody: {}, responseStatus: 201 }),
     };
 
     const result = await processQueuedEnrollmentSyncJobs(actor as never, { limit: 1 }, { connector: connector as never, now: () => new Date("2026-01-15T00:00:00.000Z") });
 
-    expect(connector.enrollCandidate).toHaveBeenCalledTimes(3);
-    expect(connector.enrollCandidate.mock.calls.map((call) => call[0].payload.candidateIds)).toEqual([
-      candidates.slice(0, 12).map((candidate) => candidate.sidhCandidateId),
-      candidates.slice(12, 24).map((candidate) => candidate.sidhCandidateId),
-      candidates.slice(24).map((candidate) => candidate.sidhCandidateId),
-    ]);
+    expect(connector.enrollCandidate).toHaveBeenCalledTimes(1);
+    expect(connector.enrollCandidate.mock.calls[0]?.[0].payload.candidateIds).toEqual(candidates.map((candidate) => candidate.sidhCandidateId));
     expect(result.jobs[0]?.succeededCount).toBe(30);
     expect(result.jobs[0]?.status).toBe("succeeded");
     expect(memberships.every((membership) => membership.enrollmentStatus === "synced")).toBe(true);
     expect(claimedState.enrollmentSync.status).toBe("synced");
   });
 
-  it("keeps only the failed chunk queued when a later SIDH request is retryable", async () => {
+  it("keeps the full roster queued when SIDH enrollment is retryable", async () => {
     const batch = createBatchDocument({ batchSize: 30, candidateCount: 30 });
     const claimedState = createSyncState({
       enrollmentSync: {
         attempts: [],
-        lastJobId: "enjob_partial",
+        lastJobId: "enjob_retry",
         retryCount: 0,
         status: "processing",
       },
@@ -1122,37 +1277,29 @@ describe("enrollment sync worker", () => {
     mocks.batchSyncStateFindOne.mockResolvedValue(claimedState);
     mocks.batchCandidateFind.mockResolvedValue(memberships);
     mocks.candidateFind.mockReturnValue(createSelectQuery(candidates));
-    mocks.batchCandidateCountDocuments.mockResolvedValue(12);
 
     const connector = {
-      enrollCandidate: vi
-        .fn()
-        .mockResolvedValueOnce({ remoteEnrollmentId: "ENROLL_OK_1", responseBody: {}, responseStatus: 201 })
-        .mockRejectedValueOnce(
-          new SidhConnectorError({
-            code: "SIDH_TIMEOUT",
-            message: "SIDH enrollment timed out",
-            retryable: true,
-            status: 504,
-          }),
-        )
-        .mockResolvedValueOnce({ remoteEnrollmentId: "ENROLL_OK_3", responseBody: {}, responseStatus: 201 }),
+      enrollCandidate: vi.fn().mockRejectedValue(
+        new SidhConnectorError({
+          code: "SIDH_TIMEOUT",
+          message: "SIDH enrollment timed out",
+          retryable: true,
+          status: 504,
+        }),
+      ),
     };
 
     const result = await processQueuedEnrollmentSyncJobs(actor as never, { limit: 1 }, { connector: connector as never, now: () => new Date("2026-01-15T00:00:00.000Z") });
 
-    expect(connector.enrollCandidate).toHaveBeenCalledTimes(3);
-    expect(memberships.slice(0, 12).every((membership) => membership.enrollmentStatus === "synced")).toBe(true);
-    expect(memberships.slice(12, 24).every((membership) => membership.enrollmentStatus === "queued")).toBe(true);
-    expect(memberships.slice(24).every((membership) => membership.enrollmentStatus === "synced")).toBe(true);
-    expect(result.jobs[0]?.succeededCount).toBe(18);
-    expect(result.jobs[0]?.queuedCount).toBe(12);
+    expect(connector.enrollCandidate).toHaveBeenCalledTimes(1);
+    expect(memberships.every((membership) => membership.enrollmentStatus === "queued")).toBe(true);
+    expect(result.jobs[0]?.queuedCount).toBe(30);
     expect(result.jobs[0]?.status).toBe("queued");
     expect(claimedState.enrollmentSync.status).toBe("queued");
     expect(claimedState.enrollmentSync.retryCount).toBe(1);
   });
 
-  it("marks only the failed chunk for manual review and continues remaining chunks", async () => {
+  it("marks the full roster for manual review when SIDH rejects enrollment", async () => {
     const batch = createBatchDocument({ batchSize: 30, candidateCount: 30 });
     const claimedState = createSyncState({
       enrollmentSync: {
@@ -1170,41 +1317,30 @@ describe("enrollment sync worker", () => {
     mocks.batchSyncStateFindOne.mockResolvedValue(claimedState);
     mocks.batchCandidateFind.mockResolvedValue(memberships);
     mocks.candidateFind.mockReturnValue(createSelectQuery(candidates));
-    mocks.batchCandidateCountDocuments.mockResolvedValue(0);
 
     const connector = {
-      enrollCandidate: vi
-        .fn()
-        .mockResolvedValueOnce({ remoteEnrollmentId: "ENROLL_OK_1", responseBody: {}, responseStatus: 201 })
-        .mockRejectedValueOnce(
-          new SidhConnectorError({
-            code: "SIDH_ENROLLMENT_REJECTED",
-            message: "SIDH rejected this enrollment chunk",
-            retryable: false,
-            status: 400,
-          }),
-        )
-        .mockResolvedValueOnce({ remoteEnrollmentId: "ENROLL_OK_3", responseBody: {}, responseStatus: 201 }),
+      enrollCandidate: vi.fn().mockRejectedValue(
+        new SidhConnectorError({
+          code: "SIDH_REQUEST_REJECTED",
+          message: "The number of candidates (12) is not equal to the batch size (80)",
+          retryable: false,
+          status: 400,
+        }),
+      ),
     };
 
     const result = await processQueuedEnrollmentSyncJobs(actor as never, { limit: 1 }, { connector: connector as never, now: () => new Date("2026-01-15T00:00:00.000Z") });
 
-    expect(memberships.slice(0, 12).every((membership) => membership.enrollmentStatus === "synced")).toBe(true);
-    expect(memberships.slice(12, 24).every((membership) => membership.enrollmentStatus === "manual_review")).toBe(true);
-    expect(memberships.slice(24).every((membership) => membership.enrollmentStatus === "synced")).toBe(true);
-    expect(result.jobs[0]?.succeededCount).toBe(18);
-    expect(result.jobs[0]?.failedCount).toBe(12);
+    expect(memberships.every((membership) => membership.enrollmentStatus === "manual_review")).toBe(true);
+    expect(result.jobs[0]?.failedCount).toBe(30);
     expect(result.jobs[0]?.status).toBe("manual_review");
     expect(claimedState.enrollmentSync.status).toBe("manual_review");
   });
 });
 
-describe("chunkSidhEnrollmentItems", () => {
-  it("splits 30 learners into 12 + 12 + 6", () => {
-    const items = Array.from({ length: 30 }, (_, index) => index + 1);
-
-    expect(SIDH_ENROLLMENT_CHUNK_SIZE).toBe(12);
-    expect(chunkSidhEnrollmentItems(items).map((chunk) => chunk.length)).toEqual([12, 12, 6]);
+describe("describeEnrollmentRosterWait", () => {
+  it("explains a short roster without marking SIDH IDs missing", () => {
+    expect(describeEnrollmentRosterWait(80, 30)).toBe("SIDH requires exactly 80 learners in one enrollment. This batch has 30.");
   });
 });
 

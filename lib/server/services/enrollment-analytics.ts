@@ -1,3 +1,10 @@
+import {
+  MARKET_LED_DASHBOARD_CATEGORY,
+  courseMatchesDashboardProgram,
+  resolveCourseDashboardCategories,
+  resolveDashboardProgramCategory,
+  type DashboardProgramSource,
+} from "@/lib/dashboard-program-category";
 import { buildCacheKey, buildCacheScope, cachedJson, resolveCacheTtlSeconds } from "@/lib/server/cache/redis-cache";
 import { connectToDatabase } from "@/lib/server/mongodb";
 import { BatchCandidateModel } from "@/lib/server/models/batch-candidate";
@@ -124,7 +131,7 @@ export async function getDashboardEnrollmentAnalytics(
   );
 }
 
-async function computeDashboardEnrollmentAnalytics(
+export async function computeDashboardEnrollmentAnalytics(
   actor: AuthSession,
   filters: EnrollmentAnalyticsFilters,
 ): Promise<EnrollmentAnalyticsData> {
@@ -190,13 +197,15 @@ async function computeDashboardEnrollmentAnalytics(
       : Promise.resolve([]),
     allProgramIds.length > 0
       ? ProgramModel.find({ programId: { $in: allProgramIds } })
-          .select({ programId: 1, name: 1, code: 1 })
+          .select({ programId: 1, name: 1, code: 1, skillingCategoryId: 1, skillingCategoryName: 1 })
           .lean()
       : Promise.resolve([]),
   ]);
 
   const sectorById = new Map(allSectors.map((s) => [s.sectorId, s]));
-  const programById = new Map(allPrograms.map((p) => [p.programId, p]));
+  const programById = new Map<string, DashboardProgramSource>(
+    allPrograms.map((p) => [p.programId, p]),
+  );
 
   // Build available filter options
   const availableDistricts = [
@@ -205,9 +214,31 @@ async function computeDashboardEnrollmentAnalytics(
   const availableSectors = allSectors
     .map((s) => ({ sectorId: s.sectorId, sectorName: s.name }))
     .sort((a, b) => a.sectorName.localeCompare(b.sectorName));
-  const availablePrograms = allPrograms
-    .map((p) => ({ programId: p.programId, programName: p.name }))
-    .sort((a, b) => a.programName.localeCompare(b.programName));
+  const availableProgramMap = new Map<string, { programId: string; programName: string }>();
+  if (allBatches.length > 0) {
+    availableProgramMap.set(MARKET_LED_DASHBOARD_CATEGORY.programId, {
+      programId: MARKET_LED_DASHBOARD_CATEGORY.programId,
+      programName: MARKET_LED_DASHBOARD_CATEGORY.programName,
+    });
+  }
+  for (const program of allPrograms) {
+    const category = resolveDashboardProgramCategory(program);
+    availableProgramMap.set(category.programId, {
+      programId: category.programId,
+      programName: category.programName,
+    });
+  }
+  for (const course of allCourses) {
+    for (const category of resolveCourseDashboardCategories(course.programIds, programById)) {
+      availableProgramMap.set(category.programId, {
+        programId: category.programId,
+        programName: category.programName,
+      });
+    }
+  }
+  const availablePrograms = [...availableProgramMap.values()].sort((a, b) =>
+    a.programName.localeCompare(b.programName),
+  );
 
   // Apply filters to get filtered batch set
   let filteredBatches = allBatches;
@@ -242,14 +273,12 @@ async function computeDashboardEnrollmentAnalytics(
     filteredBatches = filteredBatches.filter((b) => centersInDistrict.has(b.centerId));
   }
 
-  // Program filter
+  // Program filter (SIDH skilling category)
   if (filters.programId) {
-    const coursesInProgram = new Set(
-      allCourses
-        .filter((c) => (c.programIds ?? []).includes(filters.programId!))
-        .map((c) => c.courseId),
-    );
-    filteredBatches = filteredBatches.filter((b) => coursesInProgram.has(b.courseId));
+    filteredBatches = filteredBatches.filter((b) => {
+      const course = courseById.get(b.courseId);
+      return courseMatchesDashboardProgram(course?.programIds, programById, filters.programId!);
+    });
   }
 
   if (filteredBatches.length === 0) {
@@ -365,7 +394,9 @@ async function computeDashboardEnrollmentAnalytics(
         }
         if (filters.programId) {
           const course = courseById.get(b.courseId);
-          if (!(course?.programIds ?? []).includes(filters.programId!)) return false;
+          if (!courseMatchesDashboardProgram(course?.programIds, programById, filters.programId!)) {
+            return false;
+          }
         }
         return true;
       })
@@ -492,20 +523,20 @@ async function computeDashboardEnrollmentAnalytics(
     .map(([centerId, stats]) => ({ centerId, ...stats }))
     .sort((a, b) => b.enrolled - a.enrolled);
 
-  // --- Program-wise (via course.programIds) ---
+  // --- Program-wise (SIDH skilling category; all GT programs roll up to Market Led) ---
   const programMap = new Map<
     string,
     { programName: string; programCode: string; enrolled: number; synced: number; batchSize: number; batches: number }
   >();
   for (const batch of filteredBatches) {
     const course = courseById.get(batch.courseId);
-    const programIds: string[] = course?.programIds ?? [];
+    const categories = resolveCourseDashboardCategories(course?.programIds, programById);
     const enrollment = enrollmentByBatch.get(batch.batchId) ?? { enrolled: 0, synced: 0 };
 
-    if (programIds.length === 0) {
-      const existing = programMap.get("__unassigned__") ?? {
-        programName: "Unassigned",
-        programCode: "—",
+    for (const category of categories) {
+      const existing = programMap.get(category.programId) ?? {
+        programName: category.programName,
+        programCode: category.programCode,
         enrolled: 0,
         synced: 0,
         batchSize: 0,
@@ -515,25 +546,7 @@ async function computeDashboardEnrollmentAnalytics(
       existing.synced += enrollment.synced;
       existing.batchSize += batch.batchSize ?? 0;
       existing.batches += 1;
-      programMap.set("__unassigned__", existing);
-    } else {
-      for (const pid of programIds) {
-        const program = programById.get(pid);
-        if (!program) continue;
-        const existing = programMap.get(pid) ?? {
-          programName: program.name,
-          programCode: program.code,
-          enrolled: 0,
-          synced: 0,
-          batchSize: 0,
-          batches: 0,
-        };
-        existing.enrolled += enrollment.enrolled;
-        existing.synced += enrollment.synced;
-        existing.batchSize += batch.batchSize ?? 0;
-        existing.batches += 1;
-        programMap.set(pid, existing);
-      }
+      programMap.set(category.programId, existing);
     }
   }
   const programwise: ProgramwiseRow[] = [...programMap.entries()]

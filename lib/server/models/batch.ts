@@ -1,5 +1,7 @@
 import mongoose, { type InferSchemaType, type Model } from "mongoose";
 
+import { DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE } from "@/lib/batch-size";
+
 const batchSchema = new mongoose.Schema(
   {
     batchId: {
@@ -22,9 +24,9 @@ const batchSchema = new mongoose.Schema(
     },
     batchSize: {
       type: Number,
-      default: 80,
+      default: DEFAULT_BATCH_SIZE,
       min: 1,
-      max: 80,
+      max: MAX_BATCH_SIZE,
     },
     courseId: {
       type: String,

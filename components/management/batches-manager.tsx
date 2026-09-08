@@ -37,6 +37,7 @@ import {
 } from "@/lib/batch-enrollment-candidate-list";
 import { formatSidhLifecycleLabel } from "@/lib/assessment-excel";
 import { formatUserDateTime } from "@/lib/format-datetime";
+import { DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE } from "@/lib/batch-size";
 import { cn } from "@/lib/utils";
 import {
   BATCH_FEE_MIN_ERROR,
@@ -144,7 +145,7 @@ type BatchListItem = {
       remoteStatus?: string | null;
       status: string;
     };
-    enrollmentSync: { status: string };
+    enrollmentSync: { lastFailureMessage?: string | null; status: string };
   };
   trainingHoursPerDay: number;
 };
@@ -273,6 +274,10 @@ type BatchSyncStatus = {
     lastFailureMessage?: string | null;
     status: string;
   };
+  enrollmentSync: {
+    lastFailureMessage?: string | null;
+    status: string;
+  };
   sidhBatchId: string | null;
 };
 
@@ -386,6 +391,27 @@ function canRemoveCandidate(batch: Pick<BatchListItem, "sidhBatchId">, enrollmen
   return !batch.sidhBatchId || enrollmentStatus !== "synced";
 }
 
+function canPushEnrollments(batch: Pick<BatchDetail, "sidhBatchId" | "candidates">) {
+  return Boolean(batch.sidhBatchId) && batch.candidates.some((candidate) => candidate.enrollmentStatus !== "synced");
+}
+
+function resolveFormBatchSize(size: string) {
+  const parsed = Number(size);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_BATCH_SIZE;
+}
+
+function getEnrollmentPushBlockReason(batch: Pick<BatchDetail, "batchSize" | "candidateCount" | "candidates">) {
+  if (batch.candidateCount !== batch.batchSize) {
+    return `SIDH requires exactly ${batch.batchSize} learners in one enrollment. This batch has ${batch.candidateCount}.`;
+  }
+
+  if (batch.candidates.some((candidate) => !candidate.sidhCandidateId)) {
+    return "Every learner needs a SIDH candidate ID before enrollment can be pushed.";
+  }
+
+  return null;
+}
+
 function detailToForm(detail: BatchDetail, enums?: ReferenceData["enums"]): BatchFormState {
   return {
     assessmentDate: detail.endDate ? resolveAssessmentDate(detail.endDate, detail.assessmentDate) : detail.assessmentDate ?? "",
@@ -400,7 +426,7 @@ function detailToForm(detail: BatchDetail, enums?: ReferenceData["enums"]): Batc
     endTime: detail.endTime,
     fee: String(detail.fee ?? 0),
     feePaidBy: getSidhBatchFieldDefault("feePaidBy", enums, detail.sidhFeePaidBy),
-    size: String(detail.batchSize ?? 80),
+    size: String(detail.batchSize ?? DEFAULT_BATCH_SIZE),
     startDate: detail.startDate ?? "",
     startTime: detail.startTime,
     tpId: detail.sidhTpId ?? "",
@@ -498,7 +524,7 @@ function applyCourseDefaults(course: CourseOption, startDate: string, current: B
     endDate,
     assessmentDate: resolveAssessmentDate(endDate, current.assessmentDate),
     fee: current.fee || String(course.price ?? 0),
-    size: current.size || "80",
+    size: current.size || String(DEFAULT_BATCH_SIZE),
     trainingHoursPerDay: current.trainingHoursPerDay || String(course.trainingPerDayHours || 8),
   };
 }
@@ -971,7 +997,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     return buildSidhBatchPayload({
       assessmentDate: resolveAssessmentDate(batchForm.endDate, batchForm.assessmentDate),
       batchName: batchForm.batchName || `${selectedCourse.courseName} ${batchForm.startDate}`,
-      batchSize: Number(batchForm.size || 80),
+      batchSize: resolveFormBatchSize(batchForm.size),
       configuredTpId: referenceData?.sidhBatchContext?.tpId,
       course: {
         sidhCourseId,
@@ -1545,7 +1571,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
           assessmentMode: batchForm.assessmentMode,
           batchCode,
           batchName,
-          batchSize: Number(batchForm.size || 80),
+          batchSize: resolveFormBatchSize(batchForm.size),
           batchType: batchForm.batchType,
           categoryType: batchForm.categoryType,
           centerId: batchForm.centerId,
@@ -1685,7 +1711,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
           assessmentDate: resolveAssessmentDate(batchForm.endDate, batchForm.assessmentDate),
           assessmentMode: batchForm.assessmentMode,
           batchName: batchForm.batchName.trim() || `${selectedCourse?.courseName} ${batchForm.startDate}`,
-          batchSize: Number(batchForm.size || 80),
+          batchSize: resolveFormBatchSize(batchForm.size),
           batchType: batchForm.batchType,
           categoryType: batchForm.categoryType,
           centerId: batchForm.centerId,
@@ -1744,6 +1770,34 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     }
 
     toast.message("Batch push is still processing. Refresh the page to check the latest status.");
+    await refreshBatches();
+  }
+
+  async function pollEnrollmentSyncStatus(batchId: string, attempts = 15) {
+    for (let index = 0; index < attempts; index += 1) {
+      await new Promise((resolve) => window.setTimeout(resolve, 2000));
+      const status = await apiFetch<BatchSyncStatus>(`/api/v1/batches/${batchId}/status`);
+
+      if (status.enrollmentSync.status === "synced") {
+        toast.success("Learners enrolled on SIDH");
+        await refreshBatches();
+        if (selectedBatch?.batchId === batchId) {
+          await handleViewBatch(batchId, false);
+        }
+        return;
+      }
+
+      if (["failed", "manual_review", "cancelled", "not_synced"].includes(status.enrollmentSync.status)) {
+        toast.error(status.enrollmentSync.lastFailureMessage ?? "Enrollment push to SIDH did not complete");
+        await refreshBatches();
+        if (selectedBatch?.batchId === batchId) {
+          await handleViewBatch(batchId, false);
+        }
+        return;
+      }
+    }
+
+    toast.message("Enrollment push is still processing. Refresh the page to check the latest status.");
     await refreshBatches();
   }
 
@@ -1815,7 +1869,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
           assessmentDate: resolveAssessmentDate(batchForm.endDate, batchForm.assessmentDate),
           assessmentMode: batchForm.assessmentMode,
           batchName: batchForm.batchName.trim() || `${selectedCourse?.courseName} ${batchForm.startDate}`,
-          batchSize: Number(batchForm.size || 80),
+          batchSize: resolveFormBatchSize(batchForm.size),
           batchType: batchForm.batchType,
           categoryType: batchForm.categoryType,
           centerId: batchForm.centerId,
@@ -1894,17 +1948,27 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     }
   }
 
-  async function handleRetryEnrollment(batchId: string, candidateIds?: string[]) {
+  async function handleRetryEnrollment(batchId: string) {
+    const batch = selectedBatch?.batchId === batchId ? selectedBatch : null;
+    const blockReason = batch ? getEnrollmentPushBlockReason(batch) : null;
+    if (blockReason) {
+      toast.error(blockReason);
+      return;
+    }
+
     setSyncingEnrollmentBatchId(batchId);
 
     try {
-      await apiFetch(`/api/v1/batches/${batchId}/enrollment-sync`, {
-        body: JSON.stringify({ candidateIds, forceResync: true }),
+      await apiFetch(`/api/v1/batches/${batchId}/enrollment-sync?immediate=true`, {
+        body: JSON.stringify({ forceResync: true }),
         method: "POST",
       });
-      toast.success("Enrollment retry queued");
+      toast.success("Enrollment push to SIDH started");
       await refreshBatches();
-      await handleViewBatch(batchId, false);
+      await pollEnrollmentSyncStatus(batchId);
+      if (selectedBatch?.batchId === batchId) {
+        await handleViewBatch(batchId, false);
+      }
       if (assignBatchId === batchId) {
         await loadAssignableCandidates(batchId, {
           clearSelection: true,
@@ -1914,7 +1978,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
         });
       }
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to queue enrollment retry");
+      toast.error(error instanceof ClientApiError ? error.message : "Unable to push enrollments to SIDH");
     } finally {
       setSyncingEnrollmentBatchId(null);
     }
@@ -2279,7 +2343,18 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
         </div>
         <div className="space-y-2">
           <Label htmlFor="size">Batch size</Label>
-          <Input id="size" min={1} max={80} type="number" value={batchForm.size} onChange={(event) => updateBatchForm({ size: event.target.value })} placeholder="80" />
+          <Input
+            id="size"
+            min={1}
+            max={MAX_BATCH_SIZE}
+            type="number"
+            value={batchForm.size}
+            onChange={(event) => updateBatchForm({ size: event.target.value })}
+            placeholder={String(DEFAULT_BATCH_SIZE)}
+          />
+          <p className="text-xs text-slate-500">
+            Upload exactly this many learners (1–{MAX_BATCH_SIZE}). SIDH enrolls all of them in one request.
+          </p>
         </div>
         <div className="space-y-2">
           <Label htmlFor="assessmentDate">Assessment date</Label>
@@ -2834,6 +2909,15 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     tone="primary"
                   />
                 ) : null}
+                {canPushEnrollments(selectedBatch) ? (
+                  <BatchActionButton
+                    disabled={syncingEnrollmentBatchId === selectedBatch.batchId}
+                    icon={syncingEnrollmentBatchId === selectedBatch.batchId ? <IconLoader2 className="h-3.5 w-3.5 animate-spin" /> : <IconCloudUpload className="h-3.5 w-3.5" />}
+                    label="Push enrollments to SIDH"
+                    onClick={() => void handleRetryEnrollment(selectedBatch.batchId)}
+                    tone="primary"
+                  />
+                ) : null}
                 {selectedBatch.sidhBatchId ? (
                   <BatchActionButton
                     disabled={refreshingStatusBatchId === selectedBatch.batchId}
@@ -2875,6 +2959,11 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
               {selectedBatch.syncState.batchSync.lastFailureMessage}
             </p>
           ) : null}
+          {selectedBatch.syncState.enrollmentSync.lastFailureMessage ? (
+            <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+              {selectedBatch.syncState.enrollmentSync.lastFailureMessage}
+            </p>
+          ) : null}
           {selectedBatch.candidates.length === 0 ? (
             <p className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">No learners enrolled yet.</p>
           ) : (
@@ -2910,10 +2999,15 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                         <td className="px-3 py-2.5 text-slate-600">{candidate.candidateMobileNumber ?? "—"}</td>
                         <td className="px-3 py-2.5 text-slate-600">{candidate.sidhCandidateId ?? "—"}</td>
                         <td className="px-3 py-2.5">
-                          <StatusBadge
-                            tone={candidate.enrollmentStatus === "synced" ? "emerald" : candidate.enrollmentStatus === "failed" ? "rose" : "amber"}
-                            value={candidate.enrollmentStatus}
-                          />
+                          <div className="flex flex-col gap-1">
+                            <StatusBadge
+                              tone={candidate.enrollmentStatus === "synced" ? "emerald" : candidate.enrollmentStatus === "failed" ? "rose" : "amber"}
+                              value={candidate.enrollmentStatus}
+                            />
+                            {candidate.lastEnrollmentFailureMessage && candidate.enrollmentStatus !== "synced" ? (
+                              <p className="max-w-[220px] text-xs text-amber-700">{candidate.lastEnrollmentFailureMessage}</p>
+                            ) : null}
+                          </div>
                         </td>
                         <td className="px-3 py-2.5">
                           {canRemoveCandidate(selectedBatch, candidate.enrollmentStatus) ? (

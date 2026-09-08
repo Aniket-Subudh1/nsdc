@@ -1,3 +1,5 @@
+import { DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE } from "@/lib/batch-size";
+
 const jsonContent = (schema: Record<string, unknown>) => ({
   "application/json": {
     schema,
@@ -1304,7 +1306,7 @@ export function getOpenApiDocument() {
             batchId: { type: "string" },
             batchCode: { type: "string" },
             batchName: { type: "string", nullable: true },
-            batchSize: { type: "integer", minimum: 1, maximum: 80 },
+            batchSize: { type: "integer", minimum: 1, maximum: MAX_BATCH_SIZE },
             courseId: { type: "string" },
             schemeId: { type: "string" },
             centerId: { type: "string" },
@@ -1324,7 +1326,7 @@ export function getOpenApiDocument() {
               description: "Retained for API compatibility. Concurrent batch enrollment is always blocked until the learner's current batch ends.",
             },
             assessmentEligibilityThreshold: { type: "integer", minimum: 0, maximum: 100 },
-            candidateCount: { type: "integer", minimum: 0, maximum: 80 },
+            candidateCount: { type: "integer", minimum: 0, maximum: MAX_BATCH_SIZE },
             sidhBatchId: { type: "string", nullable: true },
             syncState: {
               type: "object",
@@ -1353,7 +1355,7 @@ export function getOpenApiDocument() {
           properties: {
             batchCode: { type: "string" },
             batchName: { type: "string" },
-            batchSize: { type: "integer", minimum: 1, maximum: 80, default: 80 },
+            batchSize: { type: "integer", minimum: 1, maximum: MAX_BATCH_SIZE, default: DEFAULT_BATCH_SIZE },
             courseId: { type: "string" },
             schemeId: { type: "string" },
             centerId: { type: "string" },
@@ -1365,7 +1367,7 @@ export function getOpenApiDocument() {
             trainingHoursPerDay: { type: "integer", minimum: 1, maximum: 24, default: 8 },
             fee: { type: "number", exclusiveMinimum: 0 },
             assessmentEligibilityThreshold: { type: "integer", minimum: 0, maximum: 100, default: 70 },
-            candidateIds: { type: "array", items: { type: "string" }, maxItems: 80 },
+            candidateIds: { type: "array", items: { type: "string" }, maxItems: MAX_BATCH_SIZE },
             syncEnabled: { type: "boolean", default: true },
             status: { type: "string", enum: ["draft", "ready", "active", "completed", "cancelled"] },
           },
@@ -1375,7 +1377,7 @@ export function getOpenApiDocument() {
           properties: {
             batchCode: { type: "string" },
             batchName: { type: "string" },
-            batchSize: { type: "integer", minimum: 1, maximum: 80 },
+            batchSize: { type: "integer", minimum: 1, maximum: MAX_BATCH_SIZE },
             courseId: { type: "string" },
             schemeId: { type: "string" },
             centerId: { type: "string" },
@@ -1395,7 +1397,7 @@ export function getOpenApiDocument() {
           type: "object",
           required: ["candidateIds"],
           properties: {
-            candidateIds: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 80 },
+            candidateIds: { type: "array", items: { type: "string" }, minItems: 1, maxItems: MAX_BATCH_SIZE },
           },
         },
         BatchSyncRequest: {
@@ -1415,7 +1417,7 @@ export function getOpenApiDocument() {
           type: "object",
           required: ["candidateIds"],
           properties: {
-            candidateIds: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 80 },
+            candidateIds: { type: "array", items: { type: "string" }, minItems: 1, maxItems: MAX_BATCH_SIZE },
           },
         },
         BatchEnrollmentJob: {
@@ -1543,7 +1545,7 @@ export function getOpenApiDocument() {
           properties: {
             batchId: { type: "string" },
             batchCode: { type: "string" },
-            candidateCount: { type: "integer", minimum: 0, maximum: 80 },
+            candidateCount: { type: "integer", minimum: 0, maximum: MAX_BATCH_SIZE },
             sidhBatchId: { type: "string", nullable: true },
             batchSync: ref("BatchSyncStateView"),
             enrollmentSync: ref("BatchSyncStateView"),

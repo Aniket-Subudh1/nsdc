@@ -1,17 +1,18 @@
 import { loadEnvConfig } from "@next/env";
 import mongoose from "mongoose";
 
+loadEnvConfig(process.cwd());
+
 import { getEnv } from "@/lib/server/env";
 import { connectToDatabase } from "@/lib/server/mongodb";
+import { BatchModel } from "@/lib/server/models/batch";
 import { SidhApiTransactionModel } from "@/lib/server/models/sidh-api-transaction";
-import { chunkSidhEnrollmentItems, SIDH_ENROLLMENT_CHUNK_SIZE } from "@/lib/server/services/batches";
-
-loadEnvConfig(process.cwd());
+import { describeEnrollmentRosterWait } from "@/lib/server/services/batches";
 
 type EnrollmentTransaction = {
   attemptId?: string | null;
   createdAt?: Date;
-  requestPayload?: { candidateIds?: unknown };
+  requestPayload?: { batchId?: unknown; candidateIds?: unknown };
   responsePayload?: unknown;
   responseStatus?: number | null;
   success?: boolean;
@@ -36,18 +37,33 @@ async function inspectRecentEnrollmentTransactions(limit: number) {
     .limit(limit)
     .lean()) as EnrollmentTransaction[];
 
-  const oversized = transactions.filter((transaction) => readCandidateIds(transaction.requestPayload).length > SIDH_ENROLLMENT_CHUNK_SIZE);
+  const sidhBatchIds = [...new Set(transactions.map((transaction) => String(transaction.requestPayload?.batchId ?? "")).filter(Boolean))];
+  const batches = sidhBatchIds.length
+    ? ((await BatchModel.find({ sidhBatchId: { $in: sidhBatchIds } }).select({ batchSize: 1, sidhBatchId: 1 }).lean()) as Array<{
+        batchSize?: number;
+        sidhBatchId?: string | null;
+      }>)
+    : [];
+  const batchSizeBySidhId = new Map(batches.map((batch) => [String(batch.sidhBatchId), batch.batchSize ?? 80]));
+
+  const mismatched = transactions.filter((transaction) => {
+    const candidateCount = readCandidateIds(transaction.requestPayload).length;
+    const expectedSize = batchSizeBySidhId.get(String(transaction.requestPayload?.batchId ?? ""));
+    return expectedSize != null && candidateCount !== expectedSize;
+  });
 
   return {
-    oversizedCount: oversized.length,
-    oversizedTransactionIds: oversized.map((transaction) => transaction.transactionId).filter(Boolean),
+    mismatchedCount: mismatched.length,
+    mismatchedTransactionIds: mismatched.map((transaction) => transaction.transactionId).filter(Boolean),
     recent: transactions.map((transaction) => {
       const candidateIds = readCandidateIds(transaction.requestPayload);
+      const expectedSize = batchSizeBySidhId.get(String(transaction.requestPayload?.batchId ?? "")) ?? null;
       return {
         attemptId: transaction.attemptId ?? null,
         candidateCount: candidateIds.length,
         createdAt: transaction.createdAt ?? null,
-        exceedsChunkLimit: candidateIds.length > SIDH_ENROLLMENT_CHUNK_SIZE,
+        expectedSize,
+        matchesBatchSize: expectedSize == null ? null : candidateIds.length === expectedSize,
         responsePayload: transaction.responsePayload ?? null,
         responseStatus: transaction.responseStatus ?? null,
         success: Boolean(transaction.success),
@@ -62,21 +78,17 @@ async function inspectRecentEnrollmentTransactions(limit: number) {
 async function main() {
   const offline = process.argv.includes("--offline");
   const limit = parseLimit(process.argv.find((argument) => argument.startsWith("--limit="))?.split("=")[1], 50);
-  const sampleIds = Array.from({ length: 30 }, (_, index) => `CAN_${String(index + 1).padStart(3, "0")}`);
-  const chunkSizes = chunkSidhEnrollmentItems(sampleIds).map((chunk) => chunk.length);
-
-  if (chunkSizes.join(",") !== "12,12,6") {
-    throw new Error(`Expected 12+12+6 enrollment chunks, received ${chunkSizes.join("+")}`);
-  }
 
   const report: Record<string, unknown> = {
-    chunkPlan: chunkSizes,
-    chunkSize: SIDH_ENROLLMENT_CHUNK_SIZE,
+    enrollmentRule: "one request matching batch size",
     mode: offline ? "offline" : "database",
-    sampleSize: sampleIds.length,
+    sampleWaitMessage: describeEnrollmentRosterWait(80, 30),
   };
 
   if (offline) {
+    if (report.sampleWaitMessage !== "SIDH requires exactly 80 learners in one enrollment. This batch has 30.") {
+      throw new Error(`Unexpected wait message: ${String(report.sampleWaitMessage)}`);
+    }
     console.log(JSON.stringify(report, null, 2));
     return;
   }
@@ -87,8 +99,8 @@ async function main() {
 
   report.sidhEnv = env.SIDH_ENV;
   report.transactions = transactions;
-  if (transactions.oversizedCount > 0) {
-    report.warning = `Found ${transactions.oversizedCount} historical enrollment request(s) larger than ${SIDH_ENROLLMENT_CHUNK_SIZE} candidate IDs. New pushes must stay at or below that limit.`;
+  if (transactions.mismatchedCount > 0) {
+    report.warning = `Found ${transactions.mismatchedCount} enrollment request(s) whose candidate count does not match the SIDH batch size. New pushes must send the full roster in one request.`;
   }
 
   console.log(JSON.stringify(report, null, 2));

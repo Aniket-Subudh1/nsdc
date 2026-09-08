@@ -9,7 +9,58 @@ import {
 } from "@/lib/server/validation";
 
 describe("batch validation", () => {
-  it("rejects batch size over 80", () => {
+  it("accepts a batch size of 1", () => {
+    expect(
+      createBatchSchema.parse({
+        batchCode: "B-001",
+        batchName: "January Retail Batch",
+        batchSize: 1,
+        centerId: "tc_001",
+        courseId: "course_001",
+        schemeId: "scheme_001",
+        startDate: "2026-01-01",
+        endDate: "2026-02-01",
+        assessmentDate: "2026-02-08",
+        fee: 500,
+      }),
+    ).toMatchObject({ batchSize: 1 });
+  });
+
+  it("accepts the 500-learner ceiling", () => {
+    expect(
+      createBatchSchema.parse({
+        batchCode: "B-001",
+        batchName: "January Retail Batch",
+        batchSize: 500,
+        centerId: "tc_001",
+        courseId: "course_001",
+        schemeId: "scheme_001",
+        startDate: "2026-01-01",
+        endDate: "2026-02-01",
+        assessmentDate: "2026-02-08",
+        fee: 500,
+      }),
+    ).toMatchObject({ batchSize: 500 });
+  });
+
+  it("accepts batch sizes above 80", () => {
+    expect(
+      createBatchSchema.parse({
+        batchCode: "B-001",
+        batchName: "January Retail Batch",
+        batchSize: 120,
+        centerId: "tc_001",
+        courseId: "course_001",
+        schemeId: "scheme_001",
+        startDate: "2026-01-01",
+        endDate: "2026-02-01",
+        assessmentDate: "2026-02-08",
+        fee: 500,
+      }),
+    ).toMatchObject({ batchSize: 120 });
+  });
+
+  it("rejects batch size over the safety ceiling", () => {
     expect(() =>
       createBatchSchema.parse({
         batchCode: "B-001",
@@ -20,10 +71,10 @@ describe("batch validation", () => {
         startDate: "2026-01-01",
         endDate: "2026-02-01",
         assessmentDate: "2026-02-08",
-        candidateIds: Array.from({ length: 81 }, (_, index) => `cand_${index + 1}`),
+        candidateIds: Array.from({ length: 501 }, (_, index) => `cand_${index + 1}`),
         fee: 500,
       }),
-    ).toThrow("Batch size must never exceed 80 candidates");
+    ).toThrow("Batch size must never exceed 500 candidates");
   });
 
   it("rejects assessment dates on the batch end date", () => {

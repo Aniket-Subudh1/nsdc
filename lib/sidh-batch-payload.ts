@@ -1,3 +1,4 @@
+import { resolveBatchSize } from "@/lib/batch-size";
 import { SIDH_BATCH_DEFAULTS } from "@/lib/server/sidh-defaults";
 import { formatSidhInstant, formatSidhMidnight } from "@/lib/server/sidh-payload";
 import {
@@ -149,7 +150,7 @@ export function buildSidhBatchPayload(source: SidhBatchPayloadSource) {
 
   return {
     batchName: source.batchName,
-    size: Math.min(source.batchSize, 80),
+    size: resolveBatchSize(source.batchSize),
     batchStartDate,
     batchEndDate,
     courseId: source.course.sidhCourseId,

@@ -292,6 +292,32 @@ describe("SIDH connector", () => {
     });
   });
 
+  it("rejects enrollment when SIDH returns HTTP 200 with success false", async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { headers: { "x-csrf-token": "csrf-token" }, status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { headers: { "x-csrf-token": "login-csrf-token" }, status: 200 }))
+      .mockResolvedValueOnce(createJsonResponse({ publicKey: "test-public-key", secretKey: "test-secret" }))
+      .mockResolvedValueOnce(createJsonResponse({ accessToken: "access-token" }))
+      .mockResolvedValueOnce(createJsonResponse({ success: false, message: "The number of candidates (12) is not equal to the batch size (80)" }, { status: 200 }));
+
+    const connector = createSidhConnector({ env, fetchImpl });
+
+    await expect(
+      connector.enrollCandidate({
+        attemptId: "enatt_fail",
+        payload: {
+          batchId: 3939108,
+          candidateIds: Array.from({ length: 12 }, (_, index) => `CAN_${String(index + 1).padStart(3, "0")}`),
+        },
+        syncJobId: "enjob_fail",
+      }),
+    ).rejects.toMatchObject({
+      code: "SIDH_REQUEST_REJECTED",
+      message: "The number of candidates (12) is not equal to the batch size (80)",
+    });
+  });
+
   it("submits training and assessment data against the UAT SIDH endpoint", async () => {
     const fetchImpl = vi
       .fn<typeof fetch>()

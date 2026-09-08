@@ -17,6 +17,7 @@ import {
   resolveCandidateDistrict,
   resolveCandidateState,
 } from "@/lib/candidate-location-options";
+import { DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE } from "@/lib/batch-size";
 import { BATCH_FEE_MIN_ERROR, calculateMinimumAssessmentDate, MIN_ASSESSMENT_DATE_ERROR } from "@/lib/sidh-batch-payload";
 import { z } from "zod";
 
@@ -901,7 +902,7 @@ export const replaySyncJobsSchema = z.object({
 
 const batchCandidateIdsSchema = z
   .array(z.string().trim().min(1))
-  .max(80, "Batch size must never exceed 80 candidates")
+  .max(MAX_BATCH_SIZE, `Batch size must never exceed ${MAX_BATCH_SIZE} candidates`)
   .superRefine((value, ctx) => {
     const seen = new Set<string>();
 
@@ -924,7 +925,7 @@ export const createBatchSchema = z
   .object({
     batchCode: z.string().trim().min(2).max(80),
     batchName: z.string().trim().min(2).max(160).optional().or(z.literal("")),
-    batchSize: z.coerce.number().int().min(1).max(80).default(80),
+    batchSize: z.coerce.number().int().min(1).max(MAX_BATCH_SIZE).default(DEFAULT_BATCH_SIZE),
     courseId: z.string().trim().min(1),
     schemeId: z.string().trim().min(1),
     centerId: z.string().trim().min(1).optional(),
@@ -978,7 +979,7 @@ export const updateBatchSchema = z
   .object({
     batchCode: z.string().trim().min(2).max(80).optional(),
     batchName: z.string().trim().min(2).max(160).optional().or(z.literal("")),
-    batchSize: z.coerce.number().int().min(1).max(80).optional(),
+    batchSize: z.coerce.number().int().min(1).max(MAX_BATCH_SIZE).optional(),
     courseId: z.string().trim().min(1).optional(),
     schemeId: z.string().trim().min(1).optional(),
     centerId: z.string().trim().min(1).optional(),

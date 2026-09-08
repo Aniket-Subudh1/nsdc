@@ -3,6 +3,7 @@ import {
   parseBatchEnrollmentWorkbook,
   type ParsedBatchEnrollmentRow,
 } from "@/lib/batch-enrollment-workbook";
+import { resolveBatchSize } from "@/lib/batch-size";
 import { ApiError } from "@/lib/server/http";
 import { createPrefixedId } from "@/lib/server/ids";
 import { connectToDatabase } from "@/lib/server/mongodb";
@@ -260,7 +261,7 @@ async function stageBatchEnrollmentRows(
   const uniqueCandidateIds = [...new Set(candidateIds)];
   const existingBatchCandidates = (await BatchCandidateModel.find({ batchId: batch.batchId }).select({ candidateId: 1 })) as Array<{ candidateId: string }>;
   const existingIds = new Set(existingBatchCandidates.map((item) => item.candidateId));
-  const batchCapacity = Math.min(batch.batchSize ?? 80, 80);
+  const batchCapacity = resolveBatchSize(batch.batchSize);
   const remainingCapacity = Math.max(batchCapacity - existingIds.size, 0);
   const conflictingCandidateIds = new Set(await listConflictingCandidateIdsForBatch(batch));
   const evaluationContext = {

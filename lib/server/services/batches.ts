@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { resolveBatchSize } from "@/lib/batch-size";
 import { buildCertificateFileName, uniqueCertificateFileName } from "@/lib/certificate-file-name";
 import { bustDashboardCaches } from "@/lib/server/cache/invalidation";
 import { getEnv, getSidhBatchContext } from "@/lib/server/env";
@@ -288,8 +289,6 @@ type ProcessDependencies = {
 
 export const BATCH_SYNC_QUEUE = "batch-sync";
 export const ENROLLMENT_SYNC_QUEUE = "enrollment-sync";
-/** SIDH enroll/Candidate accepts at most 12 candidate IDs per request. */
-export const SIDH_ENROLLMENT_CHUNK_SIZE = 12;
 
 const DEFAULT_MAX_ATTEMPTS = 6;
 const DEFAULT_BATCH_LIMIT = 5;
@@ -464,7 +463,7 @@ function serializeBatch(batch: ServiceBatch, syncState?: ServiceBatchSyncState |
     batchId: batch.batchId,
     batchCode: batch.batchCode,
     batchName: batch.batchName ?? null,
-    batchSize: batch.batchSize ?? 80,
+    batchSize: resolveBatchSize(batch.batchSize),
     courseId: batch.courseId,
     schemeId: batch.schemeId,
     centerId: batch.centerId,
@@ -871,7 +870,7 @@ async function validateCandidateAssignments(batch: BatchAssignmentContext, candi
   const existingIds = new Set(existingBatchCandidates.map((item) => item.candidateId));
   const incomingIds = uniqueCandidateIds.filter((candidateId) => !existingIds.has(candidateId));
 
-  const batchCapacity = Math.min(batch.batchSize ?? 80, 80);
+  const batchCapacity = resolveBatchSize(batch.batchSize);
   if ((existingIds.size + incomingIds.length) > batchCapacity) {
     throw new ApiError(400, "BATCH_SIZE_EXCEEDED", `Batch size must never exceed ${batchCapacity} candidates`);
   }
@@ -1122,9 +1121,14 @@ async function validateBatchSyncEligibility(batch: ServiceBatch) {
   });
 }
 
-async function validateEnrollmentEligibility(batch: ServiceBatch, selectedBatchCandidates?: ServiceBatchCandidate[]) {
+async function validateEnrollmentEligibility(
+  batch: ServiceBatch,
+  selectedBatchCandidates?: ServiceBatchCandidate[],
+  options: { requireSidhCandidateIds?: boolean } = {},
+) {
   const syncState = await ensureBatchSyncState(batch.batchId);
   const effectiveSidhBatchId = batch.sidhBatchId ?? syncState.sidhBatchId ?? null;
+  const requireSidhCandidateIds = options.requireSidhCandidateIds ?? true;
 
   if (!effectiveSidhBatchId) {
     throw new ApiError(400, "BATCH_NOT_SYNCED", "Batch must have a SIDH batch ID before enrollment sync");
@@ -1152,7 +1156,7 @@ async function validateEnrollmentEligibility(batch: ServiceBatch, selectedBatchC
       throw new ApiError(400, "CANDIDATE_NOT_FOUND", `Candidate ${batchCandidate.candidateId} could not be loaded for enrollment sync`);
     }
 
-    if (!candidate.sidhCandidateId) {
+    if (requireSidhCandidateIds && !candidate.sidhCandidateId) {
       throw new ApiError(
         400,
         "CANDIDATE_NOT_SYNCED",
@@ -1163,6 +1167,7 @@ async function validateEnrollmentEligibility(batch: ServiceBatch, selectedBatchC
 
   return {
     batchCandidates,
+    candidateMap,
     syncState,
   };
 }
@@ -1606,15 +1611,7 @@ export async function addCandidatesToBatch(actor: AuthSession, batchId: string, 
     const effectiveSidhBatchId = batch.sidhBatchId ?? syncState.sidhBatchId ?? null;
 
     if (effectiveSidhBatchId) {
-      await queueEnrollmentSync(
-        actor,
-        batch.batchId,
-        {
-          candidateIds: incomingCandidates.map((candidate) => candidate.candidateId),
-          forceResync: true,
-        },
-        requestId,
-      );
+      await queueEnrollmentSync(actor, batch.batchId, { forceResync: false }, requestId);
     }
   }
 
@@ -1988,15 +1985,15 @@ export async function queueEnrollmentSync(actor: AuthSession, batchId: string, i
   ensureCanProcessBatchSync(actor);
 
   const batch = await loadBatchWithScope(actor, batchId);
-  const candidateFilter = input.candidateIds?.length ? { candidateId: { $in: input.candidateIds }, batchId: batch.batchId } : { batchId: batch.batchId };
-  const batchCandidates = (await BatchCandidateModel.find(candidateFilter)) as ServiceBatchCandidate[];
+  const roster = await loadActiveEnrollmentRoster(batch.batchId);
 
-  if (batchCandidates.length === 0) {
+  if (roster.length === 0) {
     throw new ApiError(400, "BATCH_CANDIDATES_REQUIRED", "Select at least one batch candidate for enrollment sync");
   }
 
-  const { syncState } = await validateEnrollmentEligibility(batch, batchCandidates);
-  const candidateIds = batchCandidates.map((item) => item.candidateId);
+  const { candidateMap, syncState } = await validateEnrollmentEligibility(batch, roster, { requireSidhCandidateIds: false });
+  const candidateIds = roster.map((item) => item.candidateId);
+  const rosterCheck = inspectEnrollmentRoster(batch, roster, candidateMap);
 
   // Re-queue incomplete enrollments (synced status without a remote enrollment id) as well.
   await BatchCandidateModel.updateMany(
@@ -2015,11 +2012,38 @@ export async function queueEnrollmentSync(actor: AuthSession, batchId: string, i
     {
       $set: {
         enrollmentStatus: "queued",
-        lastEnrollmentFailureCode: null,
-        lastEnrollmentFailureMessage: null,
+        lastEnrollmentFailureCode: rosterCheck.ready ? null : "ENROLLMENT_ROSTER_INCOMPLETE",
+        lastEnrollmentFailureMessage: rosterCheck.waitMessage,
       },
     },
   );
+
+  if (!rosterCheck.ready) {
+    syncState.enrollmentSync = {
+      ...(syncState.enrollmentSync ?? {}),
+      lastFailureCode: "ENROLLMENT_ROSTER_INCOMPLETE",
+      lastFailureMessage: rosterCheck.waitMessage,
+      lastJobId: syncState.enrollmentSync?.lastJobId ?? null,
+      lockId: null,
+      lockedAt: null,
+      nextRunAt: null,
+      retryCount: syncState.enrollmentSync?.retryCount ?? 0,
+      status: "not_synced",
+    };
+    syncState.updatedByUserId = actor.user.id;
+    await syncState.save?.();
+
+    await writeAuditLog({
+      action: "batch.enrollment_sync.waiting",
+      actorUserId: actor.user.id,
+      entityId: batch.batchId,
+      entityType: "batch",
+      metadata: { candidateIds, expectedSize: rosterCheck.expectedSize, forceResync: input.forceResync, rosterCount: roster.length },
+      requestId,
+    });
+
+    return getBatchStatus(actor, batch.batchId);
+  }
 
   syncState.enrollmentSync = {
     ...(syncState.enrollmentSync ?? {}),
@@ -2046,7 +2070,7 @@ export async function queueEnrollmentSync(actor: AuthSession, batchId: string, i
 
   if (options.immediate) {
     try {
-      await processQueuedEnrollmentSyncJobs(actor, { limit: batchCandidates.length, requestId });
+      await processQueuedEnrollmentSyncJobs(actor, { limit: roster.length, requestId });
     } catch (error) {
       console.error(`[SIDH enrollment sync] failed to process jobs for ${batch.batchId}`, error);
     }
@@ -2453,19 +2477,40 @@ function classifyMessage(error: unknown) {
   return error instanceof Error ? error.message : "Unknown sync failure";
 }
 
-export function chunkSidhEnrollmentItems<T>(items: T[], chunkSize = SIDH_ENROLLMENT_CHUNK_SIZE): T[][] {
-  if (items.length === 0) {
-    return [];
+function resolveEnrollmentBatchSize(batch: Pick<ServiceBatch, "batchSize">) {
+  return resolveBatchSize(batch.batchSize);
+}
+
+export function describeEnrollmentRosterWait(expectedSize: number, rosterCount: number, missingSidhCount = 0) {
+  if (missingSidhCount > 0) {
+    return `SIDH enrollment needs ${expectedSize} learners with a SIDH candidate ID. This batch has ${rosterCount}, and ${missingSidhCount} still need a CAN_ ID.`;
   }
 
-  const size = Math.max(1, chunkSize);
-  const chunks: T[][] = [];
+  return `SIDH requires exactly ${expectedSize} learners in one enrollment. This batch has ${rosterCount}.`;
+}
 
-  for (let index = 0; index < items.length; index += size) {
-    chunks.push(items.slice(index, index + size));
-  }
+async function loadActiveEnrollmentRoster(batchId: string) {
+  return (await BatchCandidateModel.find({
+    batchId,
+    enrollmentStatus: { $ne: "cancelled" },
+  })) as ServiceBatchCandidate[];
+}
 
-  return chunks;
+function inspectEnrollmentRoster(
+  batch: Pick<ServiceBatch, "batchSize">,
+  roster: ServiceBatchCandidate[],
+  candidateMap: Map<string, Pick<ServiceCandidate, "sidhCandidateId">>,
+) {
+  const expectedSize = resolveEnrollmentBatchSize(batch);
+  const missingSidhCount = roster.filter((membership) => !candidateMap.get(membership.candidateId)?.sidhCandidateId).length;
+  const ready = roster.length === expectedSize && missingSidhCount === 0;
+
+  return {
+    expectedSize,
+    missingSidhCount,
+    ready,
+    waitMessage: ready ? null : describeEnrollmentRosterWait(expectedSize, roster.length, missingSidhCount),
+  };
 }
 
 function toEnrollmentConnectorError(error: unknown) {
@@ -2741,15 +2786,7 @@ async function claimAndProcessNextBatchSync(
 
     if (roster.batchCandidates.length > 0) {
       try {
-        await queueEnrollmentSync(
-          actor,
-          batch.batchId,
-          {
-            candidateIds: roster.batchCandidates.map((membership) => membership.candidateId),
-            forceResync: false,
-          },
-          requestId,
-        );
+        await queueEnrollmentSync(actor, batch.batchId, { forceResync: false }, requestId);
       } catch (error) {
         console.error(`[SIDH enrollment sync] auto-queue failed for ${batch.batchId}`, error);
       }
@@ -2990,9 +3027,9 @@ async function claimAndProcessNextEnrollmentSync(
     };
   }
 
-  const queuedMemberships = (await BatchCandidateModel.find({ batchId: batch.batchId, enrollmentStatus: "queued" })) as ServiceBatchCandidate[];
+  const roster = await loadActiveEnrollmentRoster(batch.batchId);
 
-  if (queuedMemberships.length === 0) {
+  if (roster.length === 0) {
     state.lockId = null;
     state.lockedAt = null;
     state.nextRunAt = null;
@@ -3019,255 +3056,260 @@ async function claimAndProcessNextEnrollmentSync(
   }
 
   try {
-    await validateEnrollmentEligibility(batch, queuedMemberships);
-      const candidates = (await CandidateModel.find({ candidateId: { $in: queuedMemberships.map((item) => item.candidateId) } }).select({
-        candidateId: 1,
-        fullName: 1,
-        mobileNumber: 1,
-        registrationMode: 1,
-        sidhCandidateId: 1,
-      })) as ServiceCandidate[];
-      const candidateMap = new Map(candidates.map((candidate) => [candidate.candidateId, candidate]));
-      let succeededCount = 0;
-      let failedCount = 0;
-      let cancelledCount = 0;
-      let terminalJob: ProcessEnrollmentSyncJobsResult["jobs"][number] | null = null;
-      const eligibleMemberships: ServiceBatchCandidate[] = [];
-      const sidhCandidateIds: string[] = [];
+    const { candidateMap } = await validateEnrollmentEligibility(batch, roster, { requireSidhCandidateIds: false });
+    const rosterCheck = inspectEnrollmentRoster(batch, roster, candidateMap);
 
-      for (const membership of queuedMemberships) {
-        const candidate = candidateMap.get(membership.candidateId);
-
-        if (!candidate?.sidhCandidateId) {
-          membership.enrollmentStatus = "manual_review";
-          membership.lastEnrollmentFailureCode = "CANDIDATE_NOT_SYNCED";
-          membership.lastEnrollmentFailureMessage = "Candidate must have a SIDH candidate ID before enrollment sync";
-          membership.lastEnrollmentSyncAt = now();
-          await (membership as never as { save: () => Promise<void> }).save();
-          failedCount += 1;
+    if (!rosterCheck.ready) {
+      for (const membership of roster) {
+        if (membership.enrollmentStatus === "synced") {
           continue;
         }
-
-        eligibleMemberships.push(membership);
-        sidhCandidateIds.push(candidate.sidhCandidateId);
-      }
-
-      if (eligibleMemberships.length > 0) {
-        const enrollmentChunks = chunkSidhEnrollmentItems(
-          eligibleMemberships.map((membership, index) => ({
-            membership,
-            sidhCandidateId: sidhCandidateIds[index] as string,
-          })),
-        );
-        state.requestFingerprint = computeFingerprint(buildEnrollmentPayload(batch, claimedState, sidhCandidateIds));
-
-        let retryableFailure: SidhConnectorError | null = null;
-        let deferredByCircuitBreaker = false;
-
-        for (const chunk of enrollmentChunks) {
-          if (await circuitBreaker.isOpen()) {
-            deferredByCircuitBreaker = true;
-            break;
-          }
-
-          const chunkMemberships = chunk.map((item) => item.membership);
-          const chunkCandidateIds = chunk.map((item) => item.sidhCandidateId);
-          const payload = buildEnrollmentPayload(batch, claimedState, chunkCandidateIds);
-          const chunkAttemptId = createPrefixedId("enatt");
-          state.requestFingerprint = computeFingerprint(payload);
-
-          try {
-            await rateLimiter.acquire();
-            const result = await connector.enrollCandidate({
-              attemptId: chunkAttemptId,
-              payload,
-              syncJobId: state.lastJobId ?? claimedState.batchSyncStateId,
-            });
-            await circuitBreaker.recordSuccess();
-            await markEnrollmentMembershipsSynced(chunkMemberships, now(), result.remoteEnrollmentId);
-            succeededCount += chunkMemberships.length;
-          } catch (error) {
-            const connectorError = toEnrollmentConnectorError(error);
-
-            if (connectorError.retryable) {
-              await circuitBreaker.recordFailure();
-            } else {
-              await circuitBreaker.recordSuccess();
-            }
-
-            if (connectorError.code === "SIDH_REMOTE_BATCH_CANCELLED") {
-              claimedState.batchSync = {
-                ...(claimedState.batchSync ?? {}),
-                remoteStatus: "cancelled",
-              };
-              state.remoteStatus = "cancelled";
-              state.status = "cancelled";
-              state.lockId = null;
-              state.lockedAt = null;
-              state.nextRunAt = null;
-              updateLastAttempt(state, {
-                failureCode: connectorError.code,
-                failureMessage: connectorError.message,
-                finishedAt: now(),
-                responseCode: connectorError.status,
-                retryable: false,
-                status: "manual_review",
-              });
-              claimedState.enrollmentSync = state;
-              await BatchCandidateModel.updateMany(
-                { batchId: batch.batchId, enrollmentStatus: "queued" },
-                {
-                  $set: {
-                    enrollmentStatus: "cancelled",
-                    lastEnrollmentFailureCode: connectorError.code,
-                    lastEnrollmentFailureMessage: connectorError.message,
-                    lastEnrollmentSyncAt: now(),
-                    remoteStatus: "cancelled",
-                  },
-                },
-              );
-              cancelledCount = await BatchCandidateModel.countDocuments({ batchId: batch.batchId, enrollmentStatus: "cancelled" });
-              await claimedState.save?.();
-              terminalJob = {
-                batchId: batch.batchId,
-                cancelledCount,
-                failedCount,
-                message: connectorError.message,
-                queuedCount: 0,
-                status: "cancelled",
-                succeededCount,
-                syncStateId: claimedState.batchSyncStateId,
-              };
-              break;
-            }
-
-            if (connectorError.code === "SIDH_CONFLICT") {
-              for (const membership of chunkMemberships) {
-                membership.enrollmentStatus = "synced";
-                membership.enrolledAt = now();
-                membership.lastEnrollmentFailureCode = null;
-                membership.lastEnrollmentFailureMessage = null;
-                membership.lastEnrollmentSyncAt = now();
-                await saveEnrollmentMembership(membership);
-              }
-              succeededCount += chunkMemberships.length;
-              continue;
-            }
-
-            if (connectorError.retryable) {
-              for (const membership of chunkMemberships) {
-                membership.enrollmentStatus = "queued";
-                membership.lastEnrollmentFailureCode = connectorError.code;
-                membership.lastEnrollmentFailureMessage = connectorError.message;
-                membership.lastEnrollmentSyncAt = now();
-                await saveEnrollmentMembership(membership);
-              }
-              retryableFailure = connectorError;
-              continue;
-            }
-
-            for (const membership of chunkMemberships) {
-              membership.enrollmentStatus = "manual_review";
-              membership.lastEnrollmentFailureCode = connectorError.code;
-              membership.lastEnrollmentFailureMessage = connectorError.message;
-              membership.lastEnrollmentSyncAt = now();
-              await saveEnrollmentMembership(membership);
-            }
-            failedCount += chunkMemberships.length;
-          }
-        }
-
-        if (!terminalJob && retryableFailure) {
-          const nextRetryCount = (state.retryCount ?? 0) + 1;
-          const maxAttempts = Math.max(1, state.maxAttempts ?? DEFAULT_MAX_ATTEMPTS);
-
-          state.lastAttemptAt = now();
-          state.lastFailureCode = retryableFailure.code;
-          state.lastFailureMessage = retryableFailure.message;
-          state.lockId = null;
-          state.lockedAt = null;
-          state.retryCount = nextRetryCount;
-          state.nextRunAt = nextRetryCount < maxAttempts ? calculateNextRunAt(nextRetryCount, now()) : null;
-          state.status = nextRetryCount < maxAttempts ? "queued" : "failed";
-          updateLastAttempt(state, {
-            failureCode: retryableFailure.code,
-            failureMessage: retryableFailure.message,
-            finishedAt: now(),
-            responseCode: retryableFailure.status,
-            retryable: true,
-            status: "failed",
-          });
-          claimedState.enrollmentSync = state;
-          await claimedState.save?.();
-          terminalJob = {
-            batchId: batch.batchId,
-            cancelledCount,
-            failedCount: failedCount + (await BatchCandidateModel.countDocuments({ batchId: batch.batchId, enrollmentStatus: "queued" })),
-            message: retryableFailure.message,
-            queuedCount: await BatchCandidateModel.countDocuments({ batchId: batch.batchId, enrollmentStatus: "queued" }),
-            status: state.status ?? "failed",
-            succeededCount,
-            syncStateId: claimedState.batchSyncStateId,
-          };
-        } else if (!terminalJob && deferredByCircuitBreaker) {
-          state.lockId = null;
-          state.lockedAt = null;
-          state.status = "queued";
-          state.nextRunAt = new Date(now().getTime() + DEFERRED_BATCH_CLAIM_DELAY_MS);
-          updateLastAttempt(state, {
-            failureCode: null,
-            failureMessage: "SIDH circuit breaker is open; remaining enrollment chunks were deferred",
-            finishedAt: now(),
-            retryable: true,
-            status: "failed",
-          });
-          claimedState.enrollmentSync = state;
-          await claimedState.save?.();
-          terminalJob = {
-            batchId: batch.batchId,
-            cancelledCount,
-            failedCount,
-            message: "SIDH circuit breaker is open; remaining enrollment chunks were deferred",
-            queuedCount: await BatchCandidateModel.countDocuments({ batchId: batch.batchId, enrollmentStatus: "queued" }),
-            status: "queued",
-            succeededCount,
-            syncStateId: claimedState.batchSyncStateId,
-          };
-        }
-      }
-
-      if (terminalJob) {
-        return terminalJob;
+        membership.enrollmentStatus = "queued";
+        membership.lastEnrollmentFailureCode = "ENROLLMENT_ROSTER_INCOMPLETE";
+        membership.lastEnrollmentFailureMessage = rosterCheck.waitMessage;
+        membership.lastEnrollmentSyncAt = now();
+        await saveEnrollmentMembership(membership);
       }
 
       state.lastAttemptAt = now();
-      state.lastFailureCode = failedCount > 0 ? "ENROLLMENT_MANUAL_REVIEW" : null;
-      state.lastFailureMessage = failedCount > 0 ? "One or more candidates require manual review" : null;
-      state.lastSuccessAt = succeededCount > 0 ? now() : state.lastSuccessAt ?? null;
+      state.lastFailureCode = "ENROLLMENT_ROSTER_INCOMPLETE";
+      state.lastFailureMessage = rosterCheck.waitMessage;
       state.lockId = null;
       state.lockedAt = null;
       state.nextRunAt = null;
-      state.status = failedCount > 0 ? "manual_review" : "synced";
+      state.status = "not_synced";
       updateLastAttempt(state, {
-        failureCode: state.lastFailureCode ?? null,
-        failureMessage: state.lastFailureMessage ?? null,
+        failureCode: "ENROLLMENT_ROSTER_INCOMPLETE",
+        failureMessage: rosterCheck.waitMessage,
         finishedAt: now(),
         retryable: false,
-        status: failedCount > 0 ? "manual_review" : "succeeded",
+        status: "failed",
       });
       claimedState.enrollmentSync = state;
       await claimedState.save?.();
 
       return {
         batchId: batch.batchId,
-        cancelledCount,
-        failedCount,
-        message: failedCount > 0 ? "Enrollment sync completed with manual review items" : "Enrollment sync completed",
-        queuedCount: await BatchCandidateModel.countDocuments({ batchId: batch.batchId, enrollmentStatus: "queued" }),
-        status: failedCount > 0 ? "manual_review" : "succeeded",
-        succeededCount,
+        cancelledCount: 0,
+        failedCount: 0,
+        message: rosterCheck.waitMessage ?? "Enrollment roster is not ready for SIDH",
+        queuedCount: roster.filter((membership) => membership.enrollmentStatus === "queued").length,
+        status: "not_synced",
+        succeededCount: 0,
         syncStateId: claimedState.batchSyncStateId,
       };
+    }
+
+    const sidhCandidateIds = roster.map((membership) => candidateMap.get(membership.candidateId)?.sidhCandidateId).filter((value): value is string => Boolean(value));
+    // SIDH rejects any enroll whose ID count != batch size. Send the full roster in one request (1–500).
+    const payload = buildEnrollmentPayload(batch, claimedState, sidhCandidateIds);
+    state.requestFingerprint = computeFingerprint(payload);
+
+    try {
+      await rateLimiter.acquire();
+      const result = await connector.enrollCandidate({
+        attemptId,
+        payload,
+        syncJobId: state.lastJobId ?? claimedState.batchSyncStateId,
+      });
+      await circuitBreaker.recordSuccess();
+      await markEnrollmentMembershipsSynced(roster, now(), result.remoteEnrollmentId);
+
+      state.lastAttemptAt = now();
+      state.lastFailureCode = null;
+      state.lastFailureMessage = null;
+      state.lastSuccessAt = now();
+      state.lockId = null;
+      state.lockedAt = null;
+      state.nextRunAt = null;
+      state.status = "synced";
+      updateLastAttempt(state, {
+        failureCode: null,
+        failureMessage: null,
+        finishedAt: now(),
+        remoteId: result.remoteEnrollmentId ?? null,
+        requestFingerprint: state.requestFingerprint ?? null,
+        responseCode: result.responseStatus,
+        retryable: false,
+        status: "succeeded",
+      });
+      claimedState.enrollmentSync = state;
+      await claimedState.save?.();
+
+      return {
+        batchId: batch.batchId,
+        cancelledCount: 0,
+        failedCount: 0,
+        message: "Enrollment sync completed",
+        queuedCount: 0,
+        status: "succeeded",
+        succeededCount: roster.length,
+        syncStateId: claimedState.batchSyncStateId,
+      };
+    } catch (error) {
+      const connectorError = toEnrollmentConnectorError(error);
+
+      if (connectorError.retryable) {
+        await circuitBreaker.recordFailure();
+      } else {
+        await circuitBreaker.recordSuccess();
+      }
+
+      if (connectorError.code === "SIDH_REMOTE_BATCH_CANCELLED") {
+        claimedState.batchSync = {
+          ...(claimedState.batchSync ?? {}),
+          remoteStatus: "cancelled",
+        };
+        state.remoteStatus = "cancelled";
+        state.status = "cancelled";
+        state.lockId = null;
+        state.lockedAt = null;
+        state.nextRunAt = null;
+        updateLastAttempt(state, {
+          failureCode: connectorError.code,
+          failureMessage: connectorError.message,
+          finishedAt: now(),
+          responseCode: connectorError.status,
+          retryable: false,
+          status: "manual_review",
+        });
+        claimedState.enrollmentSync = state;
+        await BatchCandidateModel.updateMany(
+          { batchId: batch.batchId, enrollmentStatus: { $ne: "cancelled" } },
+          {
+            $set: {
+              enrollmentStatus: "cancelled",
+              lastEnrollmentFailureCode: connectorError.code,
+              lastEnrollmentFailureMessage: connectorError.message,
+              lastEnrollmentSyncAt: now(),
+              remoteStatus: "cancelled",
+            },
+          },
+        );
+        const cancelledCount = await BatchCandidateModel.countDocuments({ batchId: batch.batchId, enrollmentStatus: "cancelled" });
+        await claimedState.save?.();
+        return {
+          batchId: batch.batchId,
+          cancelledCount,
+          failedCount: 0,
+          message: connectorError.message,
+          queuedCount: 0,
+          status: "cancelled",
+          succeededCount: 0,
+          syncStateId: claimedState.batchSyncStateId,
+        };
+      }
+
+      if (connectorError.code === "SIDH_CONFLICT") {
+        await markEnrollmentMembershipsSynced(roster, now());
+        state.lastAttemptAt = now();
+        state.lastFailureCode = null;
+        state.lastFailureMessage = null;
+        state.lastSuccessAt = now();
+        state.lockId = null;
+        state.lockedAt = null;
+        state.nextRunAt = null;
+        state.status = "synced";
+        updateLastAttempt(state, {
+          failureCode: null,
+          failureMessage: null,
+          finishedAt: now(),
+          retryable: false,
+          status: "succeeded",
+        });
+        claimedState.enrollmentSync = state;
+        await claimedState.save?.();
+        return {
+          batchId: batch.batchId,
+          cancelledCount: 0,
+          failedCount: 0,
+          message: "Enrollment sync completed",
+          queuedCount: 0,
+          status: "succeeded",
+          succeededCount: roster.length,
+          syncStateId: claimedState.batchSyncStateId,
+        };
+      }
+
+      if (connectorError.retryable) {
+        const nextRetryCount = (state.retryCount ?? 0) + 1;
+        const maxAttempts = Math.max(1, state.maxAttempts ?? DEFAULT_MAX_ATTEMPTS);
+
+        for (const membership of roster) {
+          membership.enrollmentStatus = "queued";
+          membership.lastEnrollmentFailureCode = connectorError.code;
+          membership.lastEnrollmentFailureMessage = connectorError.message;
+          membership.lastEnrollmentSyncAt = now();
+          await saveEnrollmentMembership(membership);
+        }
+
+        state.lastAttemptAt = now();
+        state.lastFailureCode = connectorError.code;
+        state.lastFailureMessage = connectorError.message;
+        state.lockId = null;
+        state.lockedAt = null;
+        state.retryCount = nextRetryCount;
+        state.nextRunAt = nextRetryCount < maxAttempts ? calculateNextRunAt(nextRetryCount, now()) : null;
+        state.status = nextRetryCount < maxAttempts ? "queued" : "failed";
+        updateLastAttempt(state, {
+          failureCode: connectorError.code,
+          failureMessage: connectorError.message,
+          finishedAt: now(),
+          responseCode: connectorError.status,
+          retryable: true,
+          status: "failed",
+        });
+        claimedState.enrollmentSync = state;
+        await claimedState.save?.();
+        return {
+          batchId: batch.batchId,
+          cancelledCount: 0,
+          failedCount: nextRetryCount < maxAttempts ? 0 : roster.length,
+          message: connectorError.message,
+          queuedCount: nextRetryCount < maxAttempts ? roster.length : 0,
+          status: state.status ?? "failed",
+          succeededCount: 0,
+          syncStateId: claimedState.batchSyncStateId,
+        };
+      }
+
+      for (const membership of roster) {
+        membership.enrollmentStatus = "manual_review";
+        membership.lastEnrollmentFailureCode = connectorError.code;
+        membership.lastEnrollmentFailureMessage = connectorError.message;
+        membership.lastEnrollmentSyncAt = now();
+        await saveEnrollmentMembership(membership);
+      }
+
+      state.lastAttemptAt = now();
+      state.lastFailureCode = connectorError.code;
+      state.lastFailureMessage = connectorError.message;
+      state.lockId = null;
+      state.lockedAt = null;
+      state.nextRunAt = null;
+      state.status = "manual_review";
+      updateLastAttempt(state, {
+        failureCode: connectorError.code,
+        failureMessage: connectorError.message,
+        finishedAt: now(),
+        responseCode: connectorError.status,
+        retryable: false,
+        status: "manual_review",
+      });
+      claimedState.enrollmentSync = state;
+      await claimedState.save?.();
+
+      return {
+        batchId: batch.batchId,
+        cancelledCount: 0,
+        failedCount: roster.length,
+        message: connectorError.message,
+        queuedCount: 0,
+        status: "manual_review",
+        succeededCount: 0,
+        syncStateId: claimedState.batchSyncStateId,
+      };
+    }
   } catch (error) {
     const apiError = error instanceof ApiError ? error : new ApiError(500, "ENROLLMENT_SYNC_FAILED", classifyMessage(error));
     state.lastAttemptAt = now();

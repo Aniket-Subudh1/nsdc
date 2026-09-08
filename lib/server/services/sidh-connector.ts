@@ -1144,6 +1144,10 @@ export function createSidhConnector(dependencies: ConnectorDependencies = {}) {
           session,
           syncJobId: input.syncJobId,
         });
+        const failedMessage = extractFailedSidhPayloadMessage(response.payload);
+        if (failedMessage) {
+          throw classifyError(response.status || 502, response.payload, failedMessage, "batch.enroll_candidate");
+        }
 
         return {
           remoteEnrollmentId: extractRemoteEnrollmentId(response.payload),

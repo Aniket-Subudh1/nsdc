@@ -48,6 +48,7 @@ describe("SIDH batch payload builder", () => {
       configuredTpId: "TP054997",
     });
 
+    expect(payload.size).toBe(25);
     expect(payload).toMatchObject({
       assessmentEndDate: "2026-11-25T00:00:00Z",
       assessmentStartDate: "2026-11-25T00:00:00Z",
@@ -70,6 +71,56 @@ describe("SIDH batch payload builder", () => {
       },
       tpId: "TP054997",
     });
+  });
+
+  it("sends the actual batch size to SIDH when it is larger than 80", () => {
+    const payload = buildSidhBatchPayload({
+      assessmentDate: "2026-11-25",
+      batchName: "Farmer Batch 120",
+      batchSize: 120,
+      course: {
+        sidhCourseId: "FeeSchCor_48128",
+        trainingPerDayHours: 8,
+      },
+      endDate: "2026-11-25",
+      endTime: "17:00",
+      fee: 500,
+      scheme: {
+        sidhSchemeId: "Scheme_2",
+        sidhSchemeReferenceId: "Scheme_2",
+        sidhSchemeType: "feeBased",
+      },
+      startDate: "2026-06-11",
+      startTime: "09:00",
+      tcId: "TC164648",
+    });
+
+    expect(payload.size).toBe(120);
+  });
+
+  it("sends a 500-learner batch size to SIDH without clamping", () => {
+    const payload = buildSidhBatchPayload({
+      assessmentDate: "2026-11-25",
+      batchName: "Farmer Batch 500",
+      batchSize: 500,
+      course: {
+        sidhCourseId: "FeeSchCor_48128",
+        trainingPerDayHours: 8,
+      },
+      endDate: "2026-11-25",
+      endTime: "17:00",
+      fee: 500,
+      scheme: {
+        sidhSchemeId: "Scheme_2",
+        sidhSchemeReferenceId: "Scheme_2",
+        sidhSchemeType: "feeBased",
+      },
+      startDate: "2026-06-11",
+      startTime: "09:00",
+      tcId: "TC164648",
+    });
+
+    expect(payload.size).toBe(500);
   });
 
   it("emits equal schemeId and schemeReferenceId even when scheme fields differ", () => {

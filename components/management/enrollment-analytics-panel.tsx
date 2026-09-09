@@ -19,6 +19,22 @@ import { swrKey, useApiSWR } from "@/lib/client/use-api-swr";
 import { formatSyncedSidhSub } from "@/lib/enrollment-analytics-format";
 import { formatUserDate, formatUserDateTime } from "@/lib/format-datetime";
 import { cn } from "@/lib/utils";
+import {
+  CHART,
+  ChartSkeleton,
+  ColumnBarChart,
+  ColumnChartSkeleton,
+  DualBarRow,
+  EmptyMsg,
+  FullWidthSection,
+  SectionPanel,
+  SyncRateBadge,
+  TableSkeleton,
+  barHeight,
+  formatCompact,
+  pct,
+  truncateLabel,
+} from "@/components/management/enrollment-chart-primitives";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -98,41 +114,6 @@ type EnrollmentAnalyticsData = {
 function formatDate(iso: string): string {
   return formatUserDate(iso);
 }
-
-function pct(numerator: number, denominator: number): string {
-  if (!denominator) return "0%";
-  return `${Math.round((numerator / denominator) * 100)}%`;
-}
-
-function formatCompact(value: number): string {
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
-  if (value >= 10_000) return `${Math.round(value / 100) / 10}k`;
-  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
-  return value.toLocaleString("en-IN");
-}
-
-function truncateLabel(label: string, max = 14): string {
-  const trimmed = label.trim();
-  if (trimmed.length <= max) return trimmed;
-  return `${trimmed.slice(0, max - 1)}…`;
-}
-
-/** Bar height proportional to value vs max, with a 2px minimum when value > 0 */
-function barHeight(value: number, max: number, plotHeight: number): number {
-  if (value <= 0 || max <= 0) return 0;
-  return Math.max(Math.round((value / max) * plotHeight), 2);
-}
-
-const CHART = {
-  plotHeight: 176,
-  valueRowHeight: 18,
-  columnSlotWidth: 76,
-  groupedBarWidth: 14,
-  groupedBarGap: 4,
-  trendBarWidth: 12,
-  trendBarGap: 3,
-  trendColumnMinWidth: 64,
-} as const;
 
 const TABLE_PAGE_SIZE = 15;
 
@@ -232,9 +213,7 @@ export default function EnrollmentAnalyticsPanel() {
   const [programId, setProgramId] = useState("");
   const [centerId, setCenterId] = useState("");
 
-  const [activeSection, setActiveSection] = useState<"district" | "sector" | "course" | "program" | "center">(
-    "district",
-  );
+  const [activeSection, setActiveSection] = useState<"district" | "sector" | "course" | "center">("district");
 
   const analyticsKey = swrKey("/api/v1/dashboard/enrollment-analytics", {
     financialYear,
@@ -273,7 +252,6 @@ export default function EnrollmentAnalyticsPanel() {
     { id: "district" as const, label: "District", icon: <IconBuildingCommunity className="h-4 w-4" /> },
     { id: "sector" as const, label: "Sector", icon: <IconStack2 className="h-4 w-4" /> },
     { id: "course" as const, label: "Course", icon: <IconSchool className="h-4 w-4" /> },
-    { id: "program" as const, label: "Program", icon: <IconChartBar className="h-4 w-4" /> },
     { id: "center" as const, label: "Training Center", icon: <IconBuildingCommunity className="h-4 w-4" /> },
   ];
 
@@ -286,7 +264,7 @@ export default function EnrollmentAnalyticsPanel() {
             <p className="text-xs font-semibold uppercase tracking-wider text-sky-600">Enrollment Analytics</p>
             <h2 className="mt-1 text-xl font-bold text-neutral-900">Enrollment insights across all dimensions</h2>
             <p className="mt-1 text-sm text-neutral-600">
-              Drill into enrollment by district, sector, course, program, and training center. Use filters to slice by
+              Drill into enrollment by district, sector, course, and training center. Use filters to slice by
               financial year or location.
             </p>
           </div>
@@ -408,7 +386,6 @@ export default function EnrollmentAnalyticsPanel() {
       ) : null}
       {activeSection === "sector" ? <SectorSection data={data} loading={loading} filterKey={filterKey} /> : null}
       {activeSection === "course" ? <CourseSection data={data} loading={loading} filterKey={filterKey} /> : null}
-      {activeSection === "program" ? <ProgramSection data={data} loading={loading} filterKey={filterKey} /> : null}
       {activeSection === "center" ? <CenterSection data={data} loading={loading} filterKey={filterKey} /> : null}
     </div>
   );
@@ -576,204 +553,6 @@ function SummaryCard({
   );
 }
 
-// ─── Dual-metric Bar Row ──────────────────────────────────────────────────────
-
-function DualBarRow({
-  label,
-  enrolled,
-  synced,
-  batchSize,
-  maxEnrolled,
-}: {
-  label: string;
-  enrolled: number;
-  synced: number;
-  batchSize: number;
-  maxEnrolled: number;
-}) {
-  const enrolledWidth = maxEnrolled > 0 ? Math.round((enrolled / maxEnrolled) * 100) : 0;
-  const syncedWidth = maxEnrolled > 0 ? Math.round((synced / maxEnrolled) * 100) : 0;
-  const capacityDenominator = batchSize > 0 ? batchSize : enrolled;
-
-  return (
-    <div className="rounded-xl border border-transparent p-3 transition hover:border-slate-100 hover:bg-slate-50/80">
-      <div className="mb-2.5 flex flex-col gap-1.5 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
-        <p className="min-w-0 flex-1 text-sm font-medium leading-snug text-neutral-800" title={label}>
-          {label}
-        </p>
-        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-xs tabular-nums">
-          <span>
-            <span className="font-semibold text-sky-600">{enrolled.toLocaleString("en-IN")}</span>
-            <span className="ml-0.5 text-neutral-400">enrolled</span>
-          </span>
-          <span>
-            <span className="font-semibold text-emerald-600">{synced.toLocaleString("en-IN")}</span>
-            <span className="ml-0.5 text-neutral-400">synced</span>
-          </span>
-        </div>
-      </div>
-      <div className="space-y-1.5">
-        <HorizontalMetricBar
-          legend="Enrolled"
-          value={enrolled}
-          widthPct={enrolledWidth}
-          fillClass="bg-sky-500"
-          suffix={pct(enrolled, capacityDenominator)}
-        />
-        <HorizontalMetricBar
-          legend="Synced"
-          value={synced}
-          widthPct={syncedWidth}
-          fillClass="bg-emerald-500"
-          suffix={pct(synced, enrolled)}
-        />
-      </div>
-    </div>
-  );
-}
-
-function HorizontalMetricBar({
-  legend,
-  value,
-  widthPct,
-  fillClass,
-  suffix,
-}: {
-  legend: string;
-  value: number;
-  widthPct: number;
-  fillClass: string;
-  suffix: string;
-}) {
-  const displayWidth = value > 0 ? Math.max(widthPct, 2) : 0;
-
-  return (
-    <div className="grid grid-cols-[52px_1fr_40px] items-center gap-2">
-      <span className="text-right text-[10px] font-medium text-neutral-500">{legend}</span>
-      <div className="h-3.5 overflow-hidden rounded-full bg-neutral-100">
-        <div
-          className={cn("h-full rounded-full transition-all duration-500", fillClass)}
-          style={{ width: `${displayWidth}%` }}
-        />
-      </div>
-      <span className="text-right text-[10px] font-medium tabular-nums text-neutral-500">{suffix}</span>
-    </div>
-  );
-}
-
-// ─── Column Bar Chart (grouped, grid-aligned) ─────────────────────────────────
-
-function ColumnBarChart({
-  bars,
-  colorClass = "bg-sky-500",
-  secondaryColorClass = "bg-emerald-400",
-  showSecondary = true,
-}: {
-  bars: Array<{ label: string; primary: number; secondary?: number }>;
-  colorClass?: string;
-  secondaryColorClass?: string;
-  showSecondary?: boolean;
-}) {
-  const visibleBars = bars.slice(0, 12);
-  const maxVal = Math.max(...visibleBars.map((b) => Math.max(b.primary, b.secondary ?? 0)), 1);
-  const chartWidth = visibleBars.length * CHART.columnSlotWidth;
-
-  return (
-    <div className="w-full">
-      <div className="overflow-x-auto pb-1">
-        <div className="inline-block min-w-full" style={{ minWidth: `${chartWidth}px` }}>
-          <div className="flex items-end">
-            {visibleBars.map((bar, idx) => {
-              const primaryH = barHeight(bar.primary, maxVal, CHART.plotHeight);
-              const secondaryH =
-                showSecondary && bar.secondary !== undefined
-                  ? barHeight(bar.secondary, maxVal, CHART.plotHeight)
-                  : 0;
-
-              return (
-                <div
-                  key={`${bar.label}-${idx}`}
-                  className="flex shrink-0 flex-col items-center"
-                  style={{ width: `${CHART.columnSlotWidth}px` }}
-                >
-                  {/* Value labels — fixed row, no hover overlap */}
-                  <div
-                    className="flex w-full items-end justify-center gap-1 px-0.5"
-                    style={{ height: `${CHART.valueRowHeight}px` }}
-                  >
-                    {bar.primary > 0 ? (
-                      <span className="text-[9px] font-semibold leading-none text-sky-700">
-                        {formatCompact(bar.primary)}
-                      </span>
-                    ) : (
-                      <span className="text-[9px] leading-none text-transparent">0</span>
-                    )}
-                    {showSecondary && bar.secondary !== undefined && bar.secondary > 0 ? (
-                      <span className="text-[9px] font-semibold leading-none text-emerald-700">
-                        {formatCompact(bar.secondary)}
-                      </span>
-                    ) : null}
-                  </div>
-
-                  {/* Plot area — shared baseline */}
-                  <div
-                    className="flex w-full items-end justify-center border-b border-slate-200 bg-slate-50/40"
-                    style={{ height: `${CHART.plotHeight}px`, gap: `${CHART.groupedBarGap}px` }}
-                  >
-                    <div
-                      className={cn("shrink-0 rounded-t-sm", colorClass)}
-                      style={{
-                        width: `${CHART.groupedBarWidth}px`,
-                        height: `${primaryH}px`,
-                      }}
-                      title={`${bar.label} — Enrolled: ${bar.primary.toLocaleString("en-IN")}`}
-                    />
-                    {showSecondary && bar.secondary !== undefined ? (
-                      <div
-                        className={cn("shrink-0 rounded-t-sm", secondaryColorClass)}
-                        style={{
-                          width: `${CHART.groupedBarWidth}px`,
-                          height: `${secondaryH}px`,
-                        }}
-                        title={`${bar.label} — Synced: ${bar.secondary.toLocaleString("en-IN")}`}
-                      />
-                    ) : null}
-                  </div>
-
-                  {/* X-axis label — same width as column slot */}
-                  <div className="mt-2 w-full px-1">
-                    <p
-                      className="mx-auto max-w-[68px] text-center text-[10px] leading-tight text-neutral-500"
-                      title={bar.label}
-                    >
-                      {truncateLabel(bar.label, 16)}
-                    </p>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-
-      {/* Legend */}
-      <div className="mt-4 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 border-t border-slate-100 pt-3">
-        <div className="flex items-center gap-1.5">
-          <div className={cn("h-2.5 w-2.5 shrink-0 rounded-sm", colorClass)} />
-          <span className="text-[10px] text-neutral-600">Enrolled</span>
-        </div>
-        {showSecondary ? (
-          <div className="flex items-center gap-1.5">
-            <div className={cn("h-2.5 w-2.5 shrink-0 rounded-sm", secondaryColorClass)} />
-            <span className="text-[10px] text-neutral-600">Synced to SIDH</span>
-          </div>
-        ) : null}
-        <span className="text-[10px] text-neutral-400">Max scale: {formatCompact(maxVal)}</span>
-      </div>
-    </div>
-  );
-}
-
 // ─── Multi-Year Trend Chart (grouped, aligned columns) ────────────────────────
 
 function TrendBarChart({
@@ -876,105 +655,6 @@ function TrendBarChart({
       </div>
     </div>
   );
-}
-
-// ─── Skeleton ────────────────────────────────────────────────────────────────
-
-function ChartSkeleton() {
-  return (
-    <div className="space-y-3 p-2">
-      {Array.from({ length: 5 }).map((_, i) => (
-        <div key={i} className="flex items-center gap-3">
-          <div className="h-3 w-28 animate-pulse rounded bg-neutral-100" />
-          <div className="h-5 flex-1 animate-pulse rounded-full bg-neutral-100" style={{ maxWidth: `${60 + i * 8}%` }} />
-          <div className="h-3 w-8 animate-pulse rounded bg-neutral-100" />
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function ColumnChartSkeleton({ columns = 8 }: { columns?: number }) {
-  const heights = [48, 72, 96, 64, 120, 56, 88, 40, 104, 68, 80, 52];
-
-  return (
-    <div className="overflow-x-auto p-5">
-      <div className="inline-flex items-end">
-        {Array.from({ length: columns }).map((_, i) => (
-          <div
-            key={i}
-            className="flex shrink-0 flex-col items-center"
-            style={{ width: `${CHART.columnSlotWidth}px` }}
-          >
-            <div className="mb-1 h-4 w-8 animate-pulse rounded bg-neutral-100" />
-            <div
-              className="flex items-end justify-center border-b border-slate-100 bg-slate-50/50"
-              style={{ height: `${CHART.plotHeight}px`, gap: `${CHART.groupedBarGap}px` }}
-            >
-              <div
-                className="animate-pulse rounded-t-sm bg-neutral-200"
-                style={{ width: `${CHART.groupedBarWidth}px`, height: `${heights[i % heights.length]}px` }}
-              />
-              <div
-                className="animate-pulse rounded-t-sm bg-neutral-100"
-                style={{
-                  width: `${CHART.groupedBarWidth}px`,
-                  height: `${Math.max(24, heights[i % heights.length] - 20)}px`,
-                }}
-              />
-            </div>
-            <div className="mt-2 h-3 w-12 animate-pulse rounded bg-neutral-100" />
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function TableSkeleton({ cols }: { cols: number }) {
-  return (
-    <div className="space-y-2 p-4">
-      {Array.from({ length: 5 }).map((_, i) => (
-        <div key={i} className="flex gap-3">
-          {Array.from({ length: cols }).map((__, j) => (
-            <div key={j} className={cn("h-4 animate-pulse rounded bg-neutral-100", j === 0 ? "w-32" : "flex-1")} />
-          ))}
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function EmptyMsg({ message }: { message: string }) {
-  return <p className="py-10 text-center text-sm text-neutral-400">{message}</p>;
-}
-
-function SectionPanel({
-  title,
-  badge,
-  children,
-}: {
-  title: string;
-  badge?: number;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="rounded-3xl border border-slate-200 bg-white shadow-sm">
-      <div className="flex items-center gap-3 border-b border-slate-100 px-5 py-4">
-        <h3 className="font-semibold text-neutral-900">{title}</h3>
-        {badge !== undefined ? (
-          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
-            {badge.toLocaleString("en-IN")}
-          </span>
-        ) : null}
-      </div>
-      {children}
-    </div>
-  );
-}
-
-function FullWidthSection({ children }: { children: React.ReactNode }) {
-  return <div className="xl:col-span-2">{children}</div>;
 }
 
 function usePaginatedRows<T>(items: T[], filterKey: string, pageSize = TABLE_PAGE_SIZE) {
@@ -1546,128 +1226,6 @@ function CourseSection({
   );
 }
 
-// ─── Program Section ──────────────────────────────────────────────────────────
-
-function ProgramSection({
-  data,
-  loading,
-  filterKey,
-}: {
-  data: EnrollmentAnalyticsData | null;
-  loading: boolean;
-  filterKey: string;
-}) {
-  const maxEnrolled = useMemo(
-    () => Math.max(...(data?.programwise ?? []).map((p) => p.enrolled), 1),
-    [data],
-  );
-
-  const programRows = data?.programwise ?? [];
-  const programPagination = usePaginatedRows(programRows, filterKey);
-
-  return (
-    <div className="grid gap-4 xl:grid-cols-2">
-      <SectionPanel title="Program-wise Enrollment — Bar Chart" badge={data?.programwise.length}>
-        {loading ? (
-          <ColumnChartSkeleton columns={5} />
-        ) : !data?.programwise.length ? (
-          <EmptyMsg message="No program data found." />
-        ) : (
-          <div className="p-5">
-            <ColumnBarChart
-              bars={data.programwise.map((p) => ({
-                label: p.programName,
-                primary: p.enrolled,
-                secondary: p.synced,
-              }))}
-              colorClass="bg-rose-500"
-              secondaryColorClass="bg-emerald-400"
-            />
-          </div>
-        )}
-      </SectionPanel>
-
-      <SectionPanel title="Program Enrollment Detail">
-        {loading ? (
-          <div className="p-4">
-            <ChartSkeleton />
-          </div>
-        ) : !data?.programwise.length ? (
-          <EmptyMsg message="No program data available." />
-        ) : (
-          <div className="max-h-[440px] divide-y divide-slate-100 overflow-y-auto p-2">
-            {data.programwise.slice(0, 10).map((row) => (
-              <DualBarRow
-                key={row.programId}
-                label={row.programName}
-                enrolled={row.enrolled}
-                synced={row.synced}
-                batchSize={row.batchSize}
-                maxEnrolled={maxEnrolled}
-              />
-            ))}
-          </div>
-        )}
-      </SectionPanel>
-
-      <FullWidthSection>
-        <SectionPanel title="All Programs — Full Table" badge={programRows.length}>
-          {loading ? (
-            <TableSkeleton cols={6} />
-          ) : !programRows.length ? (
-            <EmptyMsg message="No program data available." />
-          ) : (
-            <>
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[760px] text-sm">
-                  <thead className="bg-slate-50/70">
-                    <tr className="border-b border-slate-100">
-                      {["Program", "Code", "Batches", "Enrolled", "Synced to SIDH", "Sync Rate"].map((heading) => (
-                        <th
-                          key={heading}
-                          className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-wider text-slate-500"
-                        >
-                          {heading}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {programPagination.pageItems.map((row) => (
-                      <tr key={row.programId} className="border-b border-neutral-50 last:border-0 hover:bg-slate-50/50">
-                        <td className="px-4 py-3 font-medium text-neutral-900">{row.programName}</td>
-                        <td className="px-4 py-3 text-neutral-600">{row.programCode}</td>
-                        <td className="px-4 py-3 text-neutral-600">{row.batches.toLocaleString("en-IN")}</td>
-                        <td className="px-4 py-3 font-semibold text-rose-700">
-                          {row.enrolled.toLocaleString("en-IN")}
-                        </td>
-                        <td className="px-4 py-3 font-semibold text-emerald-700">
-                          {row.synced.toLocaleString("en-IN")}
-                        </td>
-                        <td className="px-4 py-3">
-                          <SyncRateBadge synced={row.synced} enrolled={row.enrolled} />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <AnalyticsPaginationBar
-                page={programPagination.page}
-                totalPages={programPagination.totalPages}
-                total={programPagination.total}
-                rangeStart={programPagination.rangeStart}
-                rangeEnd={programPagination.rangeEnd}
-                onPageChange={programPagination.setPage}
-              />
-            </>
-          )}
-        </SectionPanel>
-      </FullWidthSection>
-    </div>
-  );
-}
-
 // ─── Center Section ───────────────────────────────────────────────────────────
 
 function CenterSection({
@@ -1792,21 +1350,5 @@ function CenterSection({
         </SectionPanel>
       </FullWidthSection>
     </div>
-  );
-}
-
-// ─── Sync Rate Badge ──────────────────────────────────────────────────────────
-
-function SyncRateBadge({ synced, enrolled }: { synced: number; enrolled: number }) {
-  const rate = enrolled > 0 ? Math.round((synced / enrolled) * 100) : 0;
-  const color =
-    rate >= 80
-      ? "bg-emerald-100 text-emerald-700"
-      : rate >= 50
-        ? "bg-amber-100 text-amber-700"
-        : "bg-red-100 text-red-700";
-
-  return (
-    <span className={cn("inline-flex rounded-full px-2 py-0.5 text-xs font-medium", color)}>{rate}%</span>
   );
 }

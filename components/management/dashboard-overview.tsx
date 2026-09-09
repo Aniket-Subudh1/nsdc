@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   IconAlertCircle,
@@ -18,7 +19,7 @@ import {
 import { ClientApiError } from "@/lib/client/api";
 import { useApiSWR } from "@/lib/client/use-api-swr";
 import { cn } from "@/lib/utils";
-import AdminDashboardPanel from "@/components/management/admin-dashboard-panel";
+import AdminDashboardPanel, { type DashboardTab } from "@/components/management/admin-dashboard-panel";
 import TrainingPartnerDashboardPanel from "@/components/management/training-partner-dashboard-panel";
 
 type DashboardOverviewProps = {
@@ -144,6 +145,14 @@ type DashboardSummary = {
   learnerProgress: Record<string, number>;
   enrollmentStatus: Record<string, number>;
   topCenters: Array<{ centerId: string; centerName: string; learnerCount: number }>;
+  programs: Array<{
+    completedLearners: number;
+    learnerCount: number;
+    ongoingLearners: number;
+    programId: string;
+    programName: string;
+    syncedLearners: number;
+  }>;
   centerOverview: DashboardCenterOverview | null;
   platformOverview: DashboardPlatformOverview | null;
   recentActivity: Array<{
@@ -263,6 +272,8 @@ export default function DashboardOverview({ portal }: DashboardOverviewProps) {
   const router = useRouter();
   const content = portalContent[portal];
   const base = content.prefix;
+  const [adminTab, setAdminTab] = useState<DashboardTab>("overview");
+  const showOverviewExtras = !(portal === "admin" && adminTab === "program");
 
   const {
     data: stats,
@@ -382,9 +393,17 @@ export default function DashboardOverview({ portal }: DashboardOverviewProps) {
       ) : null}
 
       {isAdmin ? (
-        <AdminDashboardPanel basePath={base} platformOverview={platformOverview} loading={loading} />
+        <AdminDashboardPanel
+          basePath={base}
+          loading={loading}
+          onTabChange={setAdminTab}
+          platformOverview={platformOverview}
+          programs={stats?.programs ?? []}
+        />
       ) : null}
 
+      {showOverviewExtras ? (
+      <>
       <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
         <StatusCard
           label="Currently training"
@@ -499,6 +518,8 @@ export default function DashboardOverview({ portal }: DashboardOverviewProps) {
           />
         </div>
       </section>
+      </>
+      ) : null}
 
       {!isAdmin ? (
         <section>

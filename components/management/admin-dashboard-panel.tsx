@@ -16,6 +16,9 @@ import { ClientApiError } from "@/lib/client/api";
 import { swrKey, useApiSWR } from "@/lib/client/use-api-swr";
 import { cn } from "@/lib/utils";
 import EnrollmentAnalyticsPanel from "@/components/management/enrollment-analytics-panel";
+import ProgramDashboardPanel, {
+  type ProgramDashboardRow,
+} from "@/components/management/program-dashboard-panel";
 
 type DashboardPlatformOverview = {
   totals: {
@@ -83,7 +86,7 @@ type DashboardPlatformOverview = {
   };
 };
 
-type DashboardTab = "overview" | "centers" | "catalog" | "batches" | "activity" | "analytics";
+export type DashboardTab = "overview" | "centers" | "catalog" | "batches" | "program" | "activity" | "analytics";
 type CatalogKind = "sectors" | "courses";
 
 type PagedSectionResponse<T> = {
@@ -200,13 +203,22 @@ export default function AdminDashboardPanel({
   basePath,
   platformOverview,
   loading,
+  onTabChange,
+  programs,
 }: {
   basePath: string;
-  platformOverview: DashboardPlatformOverview | null;
   loading: boolean;
+  onTabChange?: (tab: DashboardTab) => void;
+  platformOverview: DashboardPlatformOverview | null;
+  programs: ProgramDashboardRow[];
 }) {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<DashboardTab>("overview");
+
+  function changeTab(tab: DashboardTab) {
+    setActiveTab(tab);
+    onTabChange?.(tab);
+  }
   const [catalogKind, setCatalogKind] = useState<CatalogKind>("sectors");
   const [centerSearch, setCenterSearch] = useState("");
   const [debouncedCenterSearch, setDebouncedCenterSearch] = useState("");
@@ -348,14 +360,16 @@ export default function AdminDashboardPanel({
         { id: "centers" as const, label: "Training centers", count: totals?.trainingCenters ?? 0 },
         { id: "catalog" as const, label: "Sectors & courses", count: (totals?.sectors ?? 0) + (totals?.courses ?? 0) },
         { id: "batches" as const, label: "Batches", count: totals?.batches ?? 0 },
+        { id: "program" as const, label: "Program", count: programs.filter((program) => program.learnerCount > 0).length },
         { id: "activity" as const, label: "Activity", count: null },
         { id: "analytics" as const, label: "Enrollment Analytics", count: null },
       ] satisfies Array<{ id: DashboardTab; label: string; count: number | null }>,
-    [totals?.batches, totals?.courses, totals?.sectors, totals?.trainingCenters],
+    [programs, totals?.batches, totals?.courses, totals?.sectors, totals?.trainingCenters],
   );
 
   return (
     <div className="space-y-4">
+      {activeTab === "program" || activeTab === "analytics" ? null : (
       <section className="rounded-3xl border border-violet-200 bg-linear-to-br from-violet-50 to-white p-5 shadow-sm sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
@@ -373,6 +387,7 @@ export default function AdminDashboardPanel({
           </div>
         </div>
       </section>
+      )}
 
       <div className="sticky top-0 z-10 -mx-1 rounded-2xl border border-slate-200 bg-white/95 p-1 shadow-sm backdrop-blur">
         <div className="flex gap-1 overflow-x-auto">
@@ -380,7 +395,7 @@ export default function AdminDashboardPanel({
             <button
               key={tab.id}
               type="button"
-              onClick={() => setActiveTab(tab.id)}
+              onClick={() => changeTab(tab.id)}
               className={cn(
                 "flex shrink-0 items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium transition-colors",
                 activeTab === tab.id
@@ -388,7 +403,7 @@ export default function AdminDashboardPanel({
                   : "text-slate-600 hover:bg-slate-50 hover:text-slate-900",
               )}
             >
-              {tab.id === "analytics" ? <IconChartBar className="h-4 w-4" /> : null}
+              {tab.id === "analytics" || tab.id === "program" ? <IconChartBar className="h-4 w-4" /> : null}
               {tab.label}
               {tab.count !== null && !loading ? (
                 <span
@@ -419,7 +434,7 @@ export default function AdminDashboardPanel({
             emptyMessage="Centers will appear once training centers are registered."
             onViewAll={() => {
               setCenterPage(1);
-              setActiveTab("centers");
+              changeTab("centers");
             }}
           >
             {(platformOverview?.preview.centers ?? []).map((center) => (
@@ -442,7 +457,7 @@ export default function AdminDashboardPanel({
             onViewAll={() => {
               setCatalogKind("sectors");
               setCatalogPage(1);
-              setActiveTab("catalog");
+              changeTab("catalog");
             }}
           >
             {(platformOverview?.preview.sectors ?? []).map((sector) => (
@@ -465,7 +480,7 @@ export default function AdminDashboardPanel({
             onViewAll={() => {
               setCatalogKind("courses");
               setCatalogPage(1);
-              setActiveTab("catalog");
+              changeTab("catalog");
             }}
           >
             {(platformOverview?.preview.courses ?? []).map((course) => (
@@ -487,7 +502,7 @@ export default function AdminDashboardPanel({
             emptyMessage="Batch activity will show up once batches are created."
             onViewAll={() => {
               setBatchPage(1);
-              setActiveTab("batches");
+              changeTab("batches");
             }}
             footerAction={{ label: "Open batch manager", onClick: () => router.push(`${basePath}/batches`) }}
           >
@@ -510,7 +525,7 @@ export default function AdminDashboardPanel({
             emptyMessage="Platform activity will stream in here."
             onViewAll={() => {
               setActivityPage(1);
-              setActiveTab("activity");
+              changeTab("activity");
             }}
             className="xl:col-span-2 2xl:col-span-1"
           >
@@ -777,6 +792,8 @@ export default function AdminDashboardPanel({
           />
         </SectionShell>
       ) : null}
+
+      {activeTab === "program" ? <ProgramDashboardPanel loading={loading} programs={programs} /> : null}
 
       {activeTab === "analytics" ? <EnrollmentAnalyticsPanel /> : null}
     </div>

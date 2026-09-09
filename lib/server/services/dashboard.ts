@@ -1,3 +1,4 @@
+import { CANDIDATE_PROGRAM_OPTIONS } from "@/lib/candidate-field-options";
 import { buildCacheKey, buildCacheScope, cachedJson, resolveCacheTtlSeconds } from "@/lib/server/cache/redis-cache";
 import { connectToDatabase } from "@/lib/server/mongodb";
 import { AuditLogModel } from "@/lib/server/models/audit-log";
@@ -139,6 +140,14 @@ export type DashboardSummary = {
   learnerProgress: CountMap;
   enrollmentStatus: CountMap;
   topCenters: Array<{ centerId: string; centerName: string; learnerCount: number }>;
+  programs: Array<{
+    completedLearners: number;
+    learnerCount: number;
+    ongoingLearners: number;
+    programId: string;
+    programName: string;
+    syncedLearners: number;
+  }>;
   centerOverview: DashboardCenterOverview | null;
   platformOverview: DashboardPlatformOverview | null;
   recentActivity: Array<{
@@ -1555,9 +1564,64 @@ async function computeDashboardPlatformSection(
   };
 }
 
+function emptyProgramCounts() {
+  return { completedLearners: 0, learnerCount: 0, ongoingLearners: 0, syncedLearners: 0 };
+}
+
+function addProgramCounts(
+  current: { completedLearners: number; learnerCount: number; ongoingLearners: number; syncedLearners: number },
+  row: {
+    completedLearners?: number;
+    learnerCount?: number;
+    ongoingLearners?: number;
+    syncedLearners?: number;
+  },
+) {
+  return {
+    completedLearners: current.completedLearners + (row.completedLearners ?? 0),
+    learnerCount: current.learnerCount + (row.learnerCount ?? 0),
+    ongoingLearners: current.ongoingLearners + (row.ongoingLearners ?? 0),
+    syncedLearners: current.syncedLearners + (row.syncedLearners ?? 0),
+  };
+}
+
+function resolveProgramCountKey(programId: string) {
+  return !programId || programId === "candidate_registration" ? "" : programId;
+}
+
+export function buildProgramLearnerBreakdown(
+  rows: Array<{
+    _id?: string | null;
+    completedLearners?: number;
+    learnerCount?: number;
+    ongoingLearners?: number;
+    syncedLearners?: number;
+  }>,
+) {
+  const counts = new Map<string, { completedLearners: number; learnerCount: number; ongoingLearners: number; syncedLearners: number }>();
+  for (const row of rows) {
+    const key = resolveProgramCountKey(String(row._id ?? "").trim());
+    counts.set(key, addProgramCounts(counts.get(key) ?? emptyProgramCounts(), row));
+  }
+
+  const programs = CANDIDATE_PROGRAM_OPTIONS.map((program) => {
+    const row = counts.get(program) ?? emptyProgramCounts();
+    return {
+      completedLearners: row.completedLearners,
+      learnerCount: row.learnerCount,
+      ongoingLearners: row.ongoingLearners,
+      programId: program,
+      programName: program,
+      syncedLearners: row.syncedLearners,
+    };
+  });
+
+  return programs;
+}
+
 export async function getDashboardSummary(actor: AuthSession): Promise<DashboardSummary> {
   return cachedJson(
-    buildCacheKey("dash:summary", buildCacheScope(actor)),
+    buildCacheKey("dash:summary:v4", buildCacheScope(actor)),
     resolveCacheTtlSeconds("dashboard"),
     () => computeDashboardSummary(actor),
   );
@@ -1586,6 +1650,7 @@ async function computeDashboardSummary(actor: AuthSession): Promise<DashboardSum
     learnerProgress,
     enrollmentStatus,
     topCenterRows,
+    programRows,
     recentActivity,
     centerOverview,
     platformOverview,
@@ -1627,6 +1692,26 @@ async function computeDashboardSummary(actor: AuthSession): Promise<DashboardSum
       { $sort: { count: -1 } },
       { $limit: 5 },
     ]),
+    CandidateModel.aggregate<{
+      _id: string;
+      completedLearners: number;
+      learnerCount: number;
+      ongoingLearners: number;
+      syncedLearners: number;
+    }>([
+      ...(Object.keys(centerFilter).length > 0 ? [{ $match: centerFilter }] : []),
+      {
+        $group: {
+          _id: { $trim: { input: { $ifNull: ["$programId", ""] } } },
+          completedLearners: { $sum: { $cond: [{ $eq: ["$trainingStatus", "completed"] }, 1, 0] } },
+          learnerCount: { $sum: 1 },
+          ongoingLearners: { $sum: { $cond: [{ $eq: ["$trainingStatus", "ongoing"] }, 1, 0] } },
+          syncedLearners: {
+            $sum: { $cond: [{ $in: ["$syncState.status", ["synced", "linked"]] }, 1, 0] },
+          },
+        },
+      },
+    ]),
     loadRecentActivity(scopedCenterFilter, centerFilter),
     scopedCenterFilter ? buildCenterOverview(centerFilter) : Promise.resolve(null),
     scopedCenterFilter ? Promise.resolve(null) : buildPlatformOverview(),
@@ -1658,6 +1743,7 @@ async function computeDashboardSummary(actor: AuthSession): Promise<DashboardSum
     learnerProgress,
     enrollmentStatus,
     topCenters,
+    programs: buildProgramLearnerBreakdown(programRows),
     centerOverview,
     platformOverview,
     recentActivity: recentActivity.map((entry) => ({

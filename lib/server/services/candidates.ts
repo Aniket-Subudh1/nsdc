@@ -8,7 +8,6 @@ import {
   resolveCandidateProgramId,
 } from "@/lib/candidate-field-options";
 import { normalizeCandidateDistrict, normalizeCandidateState } from "@/lib/candidate-location-options";
-import { applyCompletedCourseListFilter } from "@/lib/completed-course-list-filter";
 import { bustDashboardCaches } from "@/lib/server/cache/invalidation";
 import { ApiError } from "@/lib/server/http";
 import { createPrefixedId } from "@/lib/server/ids";
@@ -32,6 +31,7 @@ import {
 } from "@/lib/server/rbac";
 import { writeAuditLog } from "@/lib/server/services/audit";
 import { applyBatchEnrollmentEligibilityFilters } from "@/lib/server/services/batch-enrollment-jobs";
+import { applyCompletedCourseEligibility } from "@/lib/server/services/completed-course-learners";
 import { notifyCandidateSyncQueue } from "@/lib/server/services/candidate-sync-worker";
 import { writeSyncEvent } from "@/lib/server/services/sync-events";
 import { type AuthSession } from "@/lib/server/services/session";
@@ -1640,7 +1640,7 @@ async function buildCandidateListFilter(actor: AuthSession, query: CandidateExpo
     });
   }
 
-  applyCompletedCourseListFilter(filter, query.completedCourse);
+  await applyCompletedCourseEligibility(filter, andConditions, query.completedCourse);
 
   appendRegisteredDateFilter(filter, query.registeredFrom, query.registeredTo);
 

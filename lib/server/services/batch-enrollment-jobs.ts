@@ -7,10 +7,8 @@ import {
   type ParsedBatchEnrollmentRow,
 } from "@/lib/batch-enrollment-workbook";
 import { resolveBatchSize } from "@/lib/batch-size";
-import {
-  applyCompletedCourseListFilter,
-  type CompletedCourseListMode,
-} from "@/lib/completed-course-list-filter";
+import { type CompletedCourseListMode } from "@/lib/completed-course-list-filter";
+import { applyCompletedCourseEligibility } from "@/lib/server/services/completed-course-learners";
 import { ApiError } from "@/lib/server/http";
 import { createPrefixedId } from "@/lib/server/ids";
 import { connectToDatabase } from "@/lib/server/mongodb";
@@ -483,7 +481,7 @@ export async function buildBatchEnrollmentTemplate(
   const filter: Record<string, unknown> = {};
   const andConditions: Array<Record<string, unknown>> = [];
   const { batch, course } = await applyBatchEnrollmentEligibilityFilters(actor, batchId, filter, andConditions);
-  applyCompletedCourseListFilter(filter, options.completedCourse);
+  await applyCompletedCourseEligibility(filter, andConditions, options.completedCourse);
   if (andConditions.length > 0) {
     filter.$and = andConditions;
   }
@@ -683,7 +681,7 @@ export async function buildMultiBatchEnrollmentTemplate(actor: AuthSession, batc
   const filter: Record<string, unknown> = {};
   const andConditions: Array<Record<string, unknown>> = [];
   const { course } = await applyBatchEnrollmentEligibilityFilters(actor, firstBatch.batchId, filter, andConditions);
-  applyCompletedCourseListFilter(filter);
+  await applyCompletedCourseEligibility(filter, andConditions);
 
   const extraExcluded = new Set<string>();
   for (const batch of batches.slice(1)) {

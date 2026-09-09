@@ -2193,6 +2193,12 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                 />
               ) : (
                 <>
+                  <PaginationControls
+                    page={candidatePagination.page}
+                    pageSize={candidatePagination.pageSize}
+                    total={candidatePagination.total}
+                    onPageChange={(page) => setCandidateFilters((current) => ({ ...current, page }))}
+                  />
                   <div className="hidden overflow-x-auto rounded-2xl border border-slate-200 md:block">
                     <table className="w-full text-sm">
                       <thead>

@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   sidhApiTransactionFind: vi.fn(),
   notifyCandidateSyncQueue: vi.fn(),
   writeSyncEvent: vi.fn(),
+  applyCompletedCourseEligibility: vi.fn(),
 }));
 
 vi.mock("@/lib/server/mongodb", () => ({
@@ -124,6 +125,11 @@ vi.mock("@/lib/server/models/sidh-api-transaction", () => ({
   },
 }));
 
+vi.mock("@/lib/server/services/completed-course-learners", () => ({
+  applyCompletedCourseEligibility: mocks.applyCompletedCourseEligibility,
+}));
+
+import { applyCompletedCourseListFilter } from "@/lib/completed-course-list-filter";
 import {
   commitCandidateImportJob,
   createCandidate,
@@ -197,6 +203,11 @@ describe("candidate services", () => {
     mocks.candidateBulkWrite.mockResolvedValue({});
     mocks.notifyCandidateSyncQueue.mockResolvedValue(undefined);
     mocks.writeSyncEvent.mockResolvedValue(undefined);
+    mocks.applyCompletedCourseEligibility.mockImplementation(
+      async (filter: Record<string, unknown>, _andConditions: Array<Record<string, unknown>>, mode?: "exclude" | "only" | "include") => {
+        applyCompletedCourseListFilter(filter, mode);
+      },
+    );
   });
 
   it("rejects candidate payloads without father or guardian name", () => {

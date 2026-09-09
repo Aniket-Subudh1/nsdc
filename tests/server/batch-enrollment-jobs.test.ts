@@ -4,6 +4,7 @@ import { buildBatchEnrollmentWorkbook } from "@/lib/batch-enrollment-workbook";
 
 const mocks = vi.hoisted(() => ({
   addCandidatesToBatch: vi.fn(),
+  applyCompletedCourseEligibility: vi.fn(),
   batchCandidateFind: vi.fn(),
   batchFindOne: vi.fn(),
   candidateCountDocuments: vi.fn(),
@@ -85,6 +86,11 @@ vi.mock("@/lib/server/services/batches", () => ({
   listConflictingCandidateIdsForBatch: mocks.listConflictingCandidateIdsForBatch,
 }));
 
+vi.mock("@/lib/server/services/completed-course-learners", () => ({
+  applyCompletedCourseEligibility: mocks.applyCompletedCourseEligibility,
+}));
+
+import { applyCompletedCourseListFilter } from "@/lib/completed-course-list-filter";
 import { BATCH_ENROLLMENT_PURPOSE_MULTI } from "@/lib/batch-enrollment-workbook";
 import {
   buildBatchEnrollmentTemplate,
@@ -220,6 +226,11 @@ describe("batch enrollment workbook service", () => {
     mocks.addCandidatesToBatch.mockResolvedValue({ candidateIds: ["cand_001"] });
     mocks.writeAuditLog.mockResolvedValue(undefined);
     mocks.trainingCenterFindOne.mockReturnValue(selectQuery({ centerName: "Training Center 1" }));
+    mocks.applyCompletedCourseEligibility.mockImplementation(
+      async (filter: Record<string, unknown>, _andConditions: Array<Record<string, unknown>>, mode?: "exclude" | "only" | "include") => {
+        applyCompletedCourseListFilter(filter, mode);
+      },
+    );
   });
 
   it("downloads every learner allowed by the shared batch eligibility filter", async () => {

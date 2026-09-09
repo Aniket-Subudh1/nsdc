@@ -1420,6 +1420,65 @@ export function getOpenApiDocument() {
             candidateIds: { type: "array", items: { type: "string" }, minItems: 1, maxItems: MAX_BATCH_SIZE },
           },
         },
+        MultiBatchEnrollmentCommitRequest: {
+          type: "object",
+          required: ["jobs"],
+          properties: {
+            jobs: {
+              type: "array",
+              minItems: 1,
+              maxItems: 200,
+              items: {
+                type: "object",
+                required: ["batchId", "enrollmentJobId"],
+                properties: {
+                  batchId: { type: "string" },
+                  enrollmentJobId: { type: "string" },
+                },
+              },
+            },
+          },
+        },
+        MultiBatchEnrollmentAllocation: {
+          type: "object",
+          required: ["batchId", "batchCode", "batchName", "job", "selectedRows"],
+          properties: {
+            batchId: { type: "string" },
+            batchCode: { type: "string" },
+            batchName: { type: "string", nullable: true },
+            job: { oneOf: [ref("BatchEnrollmentJob"), { type: "null" }] },
+            selectedRows: { type: "integer", minimum: 0 },
+          },
+        },
+        MultiBatchEnrollmentImportResult: {
+          type: "object",
+          required: ["allocations", "leftoverCandidateIds", "leftoverCount", "purpose"],
+          properties: {
+            allocations: { type: "array", items: ref("MultiBatchEnrollmentAllocation") },
+            leftoverCandidateIds: { type: "array", items: { type: "string" } },
+            leftoverCount: { type: "integer", minimum: 0 },
+            purpose: { type: "string", enum: ["multi-batch"] },
+          },
+        },
+        MultiBatchEnrollmentCommitResult: {
+          type: "object",
+          required: ["jobs", "failed"],
+          properties: {
+            jobs: { type: "array", items: ref("BatchEnrollmentJob") },
+            failed: {
+              type: "array",
+              items: {
+                type: "object",
+                required: ["batchId", "enrollmentJobId", "message"],
+                properties: {
+                  batchId: { type: "string" },
+                  enrollmentJobId: { type: "string" },
+                  message: { type: "string" },
+                },
+              },
+            },
+          },
+        },
         BatchEnrollmentJob: {
           type: "object",
           required: [
@@ -2903,7 +2962,7 @@ export function getOpenApiDocument() {
           tags: ["Batches"],
           summary: "Upload and stage a bulk batch enrollment workbook",
           description:
-            "Validates workbook metadata and stages selected learners through the same eligibility checks as manual enrollment.",
+            "Validates workbook metadata and stages selected learners through the same eligibility checks as manual enrollment. Same-course files can be retargeted only when retargetToSelectedBatch=true.",
           security: [{ cookieAuth: [] }],
           parameters: [{ $ref: "#/components/parameters/BatchId" }],
           requestBody: {
@@ -2919,6 +2978,11 @@ export function getOpenApiDocument() {
                       format: "binary",
                       description: "Completed .xlsx workbook downloaded for this batch (maximum 10 MB)",
                     },
+                    retargetToSelectedBatch: {
+                      type: "string",
+                      enum: ["true", "false"],
+                      description: "Set true to enroll a same-course workbook into the selected batch after operator confirmation",
+                    },
                   },
                 },
               },
@@ -2930,6 +2994,93 @@ export function getOpenApiDocument() {
             401: errorResponse("Authentication required"),
             403: errorResponse("Forbidden"),
             404: errorResponse("Batch not found"),
+          },
+        },
+      },
+      "/batches/enrollment-distribute/template": {
+        get: {
+          tags: ["Batches"],
+          summary: "Download eligible learners for filling multiple same-center batches",
+          security: [{ cookieAuth: [] }],
+          parameters: [
+            {
+              name: "batchIds",
+              in: "query",
+              required: true,
+              schema: { type: "array", items: { type: "string" } },
+              style: "form",
+              explode: true,
+              description: "Batch IDs that share the same course and training center",
+            },
+          ],
+          responses: {
+            200: {
+              description: "Multi-batch enrollment workbook",
+              content: {
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+                  schema: { type: "string", format: "binary" },
+                },
+              },
+            },
+            400: errorResponse("Selected batches are not in the same course and center, or export is too large"),
+            401: errorResponse("Authentication required"),
+            403: errorResponse("Forbidden"),
+            404: errorResponse("Batch not found"),
+          },
+        },
+      },
+      "/batches/enrollment-distribute/import": {
+        post: {
+          tags: ["Batches"],
+          summary: "Upload a multi-batch workbook and stage learners into remaining seats",
+          security: [{ cookieAuth: [] }],
+          requestBody: {
+            required: true,
+            content: {
+              "multipart/form-data": {
+                schema: {
+                  type: "object",
+                  required: ["file", "batchIds"],
+                  properties: {
+                    file: {
+                      type: "string",
+                      format: "binary",
+                      description: "Completed multi-batch .xlsx workbook (maximum 10 MB)",
+                    },
+                    batchIds: {
+                      type: "string",
+                      description: "JSON array of target batch IDs in fill order",
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            201: successResponse("Multi-batch enrollment workbook staged successfully", ref("MultiBatchEnrollmentImportResult")),
+            400: errorResponse("Workbook validation failed"),
+            401: errorResponse("Authentication required"),
+            403: errorResponse("Forbidden"),
+            404: errorResponse("Batch not found"),
+          },
+        },
+      },
+      "/batches/enrollment-distribute/commit": {
+        post: {
+          tags: ["Batches"],
+          summary: "Commit staged multi-batch enrollment jobs",
+          security: [{ cookieAuth: [] }],
+          requestBody: {
+            required: true,
+            content: jsonContent(ref("MultiBatchEnrollmentCommitRequest")),
+          },
+          responses: {
+            200: successResponse("Multi-batch enrollment committed successfully", ref("MultiBatchEnrollmentCommitResult")),
+            400: errorResponse("No valid rows to commit"),
+            401: errorResponse("Authentication required"),
+            403: errorResponse("Forbidden"),
+            404: errorResponse("Batch enrollment job not found"),
+            409: errorResponse("Enrollment job already committed"),
           },
         },
       },

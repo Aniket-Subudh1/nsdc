@@ -1051,6 +1051,22 @@ export const batchEnrollmentImportFileSchema = z.object({
   fileSize: z.coerce.number().int().positive().max(10 * 1024 * 1024, "Enrollment workbook must not exceed 10 MB"),
 });
 
+export const multiBatchEnrollmentBatchIdsSchema = z.object({
+  batchIds: z.array(z.string().trim().min(1)).min(1).max(200),
+});
+
+export const multiBatchEnrollmentCommitSchema = z.object({
+  jobs: z
+    .array(
+      z.object({
+        batchId: z.string().trim().min(1),
+        enrollmentJobId: z.string().trim().min(1),
+      }),
+    )
+    .min(1)
+    .max(200),
+});
+
 export const batchSyncRequestSchema = z.object({
   forceResync: z.boolean().default(false),
 });
@@ -1163,6 +1179,8 @@ export type UpdateBatchInput = z.infer<typeof updateBatchSchema>;
 export type BatchListQuery = z.infer<typeof batchListQuerySchema>;
 export type AddCandidatesToBatchInput = z.infer<typeof addCandidatesToBatchSchema>;
 export type CreateBatchEnrollmentJobInput = z.infer<typeof createBatchEnrollmentJobSchema>;
+export type MultiBatchEnrollmentBatchIdsInput = z.infer<typeof multiBatchEnrollmentBatchIdsSchema>;
+export type MultiBatchEnrollmentCommitInput = z.infer<typeof multiBatchEnrollmentCommitSchema>;
 export type BatchSyncRequestInput = z.infer<typeof batchSyncRequestSchema>;
 export type LinkBatchToSidhInput = z.infer<typeof linkBatchToSidhSchema>;
 export type EnrollmentSyncRequestInput = z.infer<typeof enrollmentSyncRequestSchema>;

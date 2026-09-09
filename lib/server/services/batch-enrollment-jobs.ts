@@ -1,5 +1,8 @@
 import {
+  BATCH_ENROLLMENT_PURPOSE_MULTI,
   buildBatchEnrollmentWorkbook,
+  formatBatchEnrollmentLabel,
+  isMultiBatchEnrollmentWorkbook,
   parseBatchEnrollmentWorkbook,
   type ParsedBatchEnrollmentRow,
 } from "@/lib/batch-enrollment-workbook";
@@ -13,6 +16,7 @@ import { BatchEnrollmentRowModel } from "@/lib/server/models/batch-enrollment-ro
 import { BatchModel } from "@/lib/server/models/batch";
 import { CandidateModel } from "@/lib/server/models/candidate";
 import { CourseModel } from "@/lib/server/models/course";
+import { TrainingCenterModel } from "@/lib/server/models/training-center";
 import { canAccessCenters, canManageBatches, getPermissionsForRoles } from "@/lib/server/rbac";
 import { writeAuditLog } from "@/lib/server/services/audit";
 import { readWorkbookSheetsFromArrayBuffer } from "@/lib/spreadsheet/node";
@@ -240,12 +244,19 @@ export async function applyBatchEnrollmentEligibilityFilters(
 
 type EnrollmentInputRow = ParsedBatchEnrollmentRow;
 
+type EnrollmentSource = {
+  fileBatchCode?: string;
+  fileName?: string;
+  retargetedFromBatchId?: string;
+  type: "manual" | "workbook";
+};
+
 async function stageBatchEnrollmentRows(
   actor: AuthSession,
   batchId: string,
   inputRows: EnrollmentInputRow[],
   requestId?: string,
-  source: { fileName?: string; type: "manual" | "workbook" } = { type: "manual" },
+  source: EnrollmentSource = { type: "manual" },
 ) {
   await connectToDatabase();
   ensureCanWriteBatches(actor);
@@ -428,6 +439,8 @@ async function stageBatchEnrollmentRows(
       duplicateRows,
       source: source.type,
       fileName: source.fileName ?? null,
+      fileBatchCode: source.fileBatchCode ?? null,
+      retargetedFromBatchId: source.retargetedFromBatchId ?? null,
     },
     requestId,
   });
@@ -504,21 +517,12 @@ export async function buildBatchEnrollmentTemplate(actor: AuthSession, batchId: 
   };
 }
 
-export async function createBatchEnrollmentJobFromWorkbook(
-  actor: AuthSession,
-  batchId: string,
-  fileName: string,
-  workbookBuffer: ArrayBuffer,
-  requestId?: string,
-) {
-  await connectToDatabase();
-  ensureCanWriteBatches(actor);
-  const batch = await loadBatchWithScope(actor, batchId);
+export type CreateBatchEnrollmentJobFromWorkbookOptions = {
+  retargetToSelectedBatch?: boolean;
+};
 
-  let workbookSheets: Awaited<ReturnType<typeof readWorkbookSheetsFromArrayBuffer>>;
-  try {
-    workbookSheets = await readWorkbookSheetsFromArrayBuffer(workbookBuffer, { defaultValue: "" });
-  } catch (error) {
+function readEnrollmentWorkbookSheets(workbookBuffer: ArrayBuffer) {
+  return readWorkbookSheetsFromArrayBuffer(workbookBuffer, { defaultValue: "" }).catch((error) => {
     throw new ApiError(
       400,
       "BATCH_ENROLLMENT_WORKBOOK_UNREADABLE",
@@ -526,9 +530,10 @@ export async function createBatchEnrollmentJobFromWorkbook(
         ? `Unable to read the Excel file. Download a fresh learner list and try again. (${error.message})`
         : "Unable to read the Excel file. Download a fresh learner list and try again.",
     );
-  }
+  });
+}
 
-  const parsed = parseBatchEnrollmentWorkbook(workbookSheets);
+function assertEnrollmentWorkbookSheets(parsed: ReturnType<typeof parseBatchEnrollmentWorkbook>) {
   if (!parsed.hasLearnerSheet || !parsed.hasMetadataSheet) {
     throw new ApiError(
       400,
@@ -536,24 +541,380 @@ export async function createBatchEnrollmentJobFromWorkbook(
       'The workbook must contain the original "Learners" and "Metadata" sheets',
     );
   }
-  if (parsed.metadata.batchId !== batch.batchId || parsed.metadata.courseId !== batch.courseId) {
-    throw new ApiError(
-      400,
-      "BATCH_ENROLLMENT_WORKBOOK_MISMATCH",
-      "This learner list was downloaded for a different batch or course. Download a fresh list for the selected batch.",
-    );
-  }
+}
+
+function assertEnrollmentSelection(parsed: ReturnType<typeof parseBatchEnrollmentWorkbook>) {
   if (parsed.selectedRows.length === 0) {
     throw new ApiError(400, "BATCH_ENROLLMENT_SELECTION_REQUIRED", 'Mark at least one learner as "Yes" in the Enroll? column');
   }
+}
+
+function workbookMismatchError(
+  file: { batchCode?: string | null; batchId?: string | null; batchName?: string | null },
+  selected: { batchCode?: string | null; batchId?: string | null; batchName?: string | null },
+  canRetarget: boolean,
+) {
+  return new ApiError(
+    400,
+    "BATCH_ENROLLMENT_WORKBOOK_MISMATCH",
+    `This list was downloaded for ${formatBatchEnrollmentLabel(file)}. You selected ${formatBatchEnrollmentLabel(selected)}. Download a fresh list for the selected batch.`,
+    [{ field: "canRetarget", message: canRetarget ? "true" : "false" }],
+  );
+}
+
+function mergeCandidateIdNin(filter: Record<string, unknown>, extraIds: string[]) {
+  if (extraIds.length === 0) {
+    return;
+  }
+
+  const current = filter.candidateId;
+  const existing =
+    current && typeof current === "object" && current !== null && "$nin" in current && Array.isArray(current.$nin)
+      ? current.$nin.map((value) => String(value))
+      : [];
+  filter.candidateId = { $nin: [...new Set([...existing, ...extraIds])] };
+}
+
+async function loadCenterName(centerId: string) {
+  if (!centerId || centerId === UNASSIGNED_CENTER_ID) {
+    return centerId || "Unassigned";
+  }
+
+  const center = await TrainingCenterModel.findOne({ centerId }).select({ centerName: 1 });
+  return ((center as { centerName?: string } | null)?.centerName ?? centerId).trim() || centerId;
+}
+
+async function loadBatchesInOrder(actor: AuthSession, batchIds: string[]) {
+  const uniqueIds = [...new Set(batchIds.map((batchId) => normalizeString(batchId)).filter(Boolean))];
+  if (uniqueIds.length === 0) {
+    throw new ApiError(400, "BATCH_REQUIRED", "Select at least one batch");
+  }
+
+  const batches = [];
+  for (const batchId of uniqueIds) {
+    batches.push(await loadBatchWithScope(actor, batchId));
+  }
+  return batches;
+}
+
+function assertSharedCourseAndCenter(batches: BatchAssignmentContext[]) {
+  const [first, ...rest] = batches;
+  if (!first) {
+    throw new ApiError(400, "BATCH_REQUIRED", "Select at least one batch");
+  }
+
+  for (const batch of rest) {
+    if (batch.courseId !== first.courseId || batch.centerId !== first.centerId) {
+      throw new ApiError(
+        400,
+        "BATCH_ENROLLMENT_DISTRIBUTE_SCOPE",
+        "Selected batches must share the same course and training center",
+      );
+    }
+  }
+}
+
+export async function createBatchEnrollmentJobFromWorkbook(
+  actor: AuthSession,
+  batchId: string,
+  fileName: string,
+  workbookBuffer: ArrayBuffer,
+  requestId?: string,
+  options: CreateBatchEnrollmentJobFromWorkbookOptions = {},
+) {
+  await connectToDatabase();
+  ensureCanWriteBatches(actor);
+  const batch = await loadBatchWithScope(actor, batchId);
+
+  const parsed = parseBatchEnrollmentWorkbook(await readEnrollmentWorkbookSheets(workbookBuffer));
+  assertEnrollmentWorkbookSheets(parsed);
+  if (isMultiBatchEnrollmentWorkbook(parsed.metadata)) {
+    throw new ApiError(
+      400,
+      "BATCH_ENROLLMENT_WORKBOOK_INVALID",
+      "This workbook is for filling multiple batches. Use Fill multiple batches to upload it.",
+    );
+  }
+
+  const courseMatches = parsed.metadata.courseId === batch.courseId;
+  const batchMatches = parsed.metadata.batchId === batch.batchId;
+  const canRetarget = courseMatches && Boolean(parsed.metadata.batchId) && !batchMatches;
+  if (!batchMatches || !courseMatches) {
+    if (!(options.retargetToSelectedBatch && canRetarget)) {
+      throw workbookMismatchError(parsed.metadata, batch, canRetarget);
+    }
+  }
+  assertEnrollmentSelection(parsed);
 
   return stageBatchEnrollmentRows(
     actor,
     batchId,
     parsed.selectedRows,
     requestId,
-    { fileName, type: "workbook" },
+    {
+      fileBatchCode: parsed.metadata.batchCode || undefined,
+      fileName,
+      retargetedFromBatchId: options.retargetToSelectedBatch && canRetarget ? parsed.metadata.batchId : undefined,
+      type: "workbook",
+    },
   );
+}
+
+export async function buildMultiBatchEnrollmentTemplate(actor: AuthSession, batchIds: string[]) {
+  await connectToDatabase();
+  ensureCanWriteBatches(actor);
+
+  const batches = await loadBatchesInOrder(actor, batchIds);
+  assertSharedCourseAndCenter(batches);
+  const [firstBatch] = batches;
+  if (!firstBatch) {
+    throw new ApiError(400, "BATCH_REQUIRED", "Select at least one batch");
+  }
+
+  const filter: Record<string, unknown> = {};
+  const andConditions: Array<Record<string, unknown>> = [];
+  const { course } = await applyBatchEnrollmentEligibilityFilters(actor, firstBatch.batchId, filter, andConditions);
+
+  const extraExcluded = new Set<string>();
+  for (const batch of batches.slice(1)) {
+    const memberships = (await BatchCandidateModel.find({ batchId: batch.batchId }).select({ candidateId: 1 })) as Array<{
+      candidateId: string;
+    }>;
+    for (const membership of memberships) {
+      extraExcluded.add(membership.candidateId);
+    }
+    for (const candidateId of await listConflictingCandidateIdsForBatch(batch)) {
+      extraExcluded.add(candidateId);
+    }
+  }
+  mergeCandidateIdNin(filter, [...extraExcluded]);
+  if (andConditions.length > 0) {
+    filter.$and = andConditions;
+  }
+
+  const total = await CandidateModel.countDocuments(filter);
+  if (total > BATCH_ENROLLMENT_EXPORT_MAX_ROWS) {
+    throw new ApiError(
+      400,
+      "BATCH_ENROLLMENT_EXPORT_TOO_LARGE",
+      `Eligible learner export is limited to ${BATCH_ENROLLMENT_EXPORT_MAX_ROWS.toLocaleString()} rows`,
+    );
+  }
+
+  const candidates = (await CandidateModel.find(filter)
+    .sort({ fullName: 1, candidateId: 1 })
+    .limit(BATCH_ENROLLMENT_EXPORT_MAX_ROWS)
+    .lean()) as ServiceCandidate[];
+  const centerName = await loadCenterName(firstBatch.centerId);
+  const buffer = await buildBatchEnrollmentWorkbook(
+    {
+      batchCode: "MULTI",
+      batchId: "",
+      batchName: "Multiple batches",
+      centerId: firstBatch.centerId,
+      centerName,
+      courseId: firstBatch.courseId,
+      courseName: course.courseName,
+      purpose: BATCH_ENROLLMENT_PURPOSE_MULTI,
+    },
+    candidates.map((candidate) => ({
+      candidateId: candidate.candidateId,
+      centerName: candidate.centerName,
+      fullName: candidate.fullName,
+      mobileNumber: candidate.mobileNumber,
+      sidhCandidateId: candidate.sidhCandidateId,
+    })),
+  );
+
+  const courseSlug = course.courseName.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 40) || firstBatch.courseId;
+  return {
+    buffer,
+    fileName: `batch_enrollment_${courseSlug}_multi.xlsx`,
+    total,
+  };
+}
+
+export async function createMultiBatchEnrollmentJobsFromWorkbook(
+  actor: AuthSession,
+  batchIds: string[],
+  fileName: string,
+  workbookBuffer: ArrayBuffer,
+  requestId?: string,
+) {
+  await connectToDatabase();
+  ensureCanWriteBatches(actor);
+
+  const batches = await loadBatchesInOrder(actor, batchIds);
+  assertSharedCourseAndCenter(batches);
+  const [firstBatch] = batches;
+  if (!firstBatch) {
+    throw new ApiError(400, "BATCH_REQUIRED", "Select at least one batch");
+  }
+
+  const parsed = parseBatchEnrollmentWorkbook(await readEnrollmentWorkbookSheets(workbookBuffer));
+  assertEnrollmentWorkbookSheets(parsed);
+  if (!isMultiBatchEnrollmentWorkbook(parsed.metadata)) {
+    throw new ApiError(
+      400,
+      "BATCH_ENROLLMENT_WORKBOOK_INVALID",
+      'Upload a "Fill multiple batches" workbook. Single-batch lists must use Bulk upload.',
+    );
+  }
+  if (parsed.metadata.courseId !== firstBatch.courseId || parsed.metadata.centerId !== firstBatch.centerId) {
+    throw new ApiError(
+      400,
+      "BATCH_ENROLLMENT_WORKBOOK_MISMATCH",
+      "This learner list was downloaded for a different course or training center. Download a fresh list for the selected batches.",
+    );
+  }
+  assertEnrollmentSelection(parsed);
+
+  const leftoverRows: ParsedBatchEnrollmentRow[] = [];
+  const uniqueRows: ParsedBatchEnrollmentRow[] = [];
+  const seenCandidateIds = new Set<string>();
+  for (const row of parsed.selectedRows) {
+    const candidateId = normalizeString(row.candidateId);
+    if (!candidateId || row.errors.length > 0 || seenCandidateIds.has(candidateId)) {
+      leftoverRows.push(row);
+      continue;
+    }
+    seenCandidateIds.add(candidateId);
+    uniqueRows.push(row);
+  }
+
+  const course = await ensureCourse(firstBatch.courseId);
+  const candidates = (await CandidateModel.find({
+    candidateId: { $in: uniqueRows.map((row) => normalizeString(row.candidateId)) },
+  }).select({
+    candidateId: 1,
+    centerId: 1,
+    dateOfBirth: 1,
+    fullName: 1,
+    mobileNumber: 1,
+    programId: 1,
+    registrationMode: 1,
+    sidhCandidateId: 1,
+    syncState: 1,
+  })) as ServiceCandidate[];
+  const candidateMap = new Map(candidates.map((candidate) => [candidate.candidateId, candidate]));
+
+  const remainingByBatch = new Map<string, number>();
+  const evaluationContextByBatch = new Map<
+    string,
+    { conflictingCandidateIds: Set<string>; existingBatchCandidateIds: Set<string> }
+  >();
+  for (const batch of batches) {
+    const existing = (await BatchCandidateModel.find({ batchId: batch.batchId }).select({ candidateId: 1 })) as Array<{
+      candidateId: string;
+    }>;
+    const existingIds = new Set(existing.map((item) => item.candidateId));
+    remainingByBatch.set(batch.batchId, Math.max(resolveBatchSize(batch.batchSize) - existingIds.size, 0));
+    evaluationContextByBatch.set(batch.batchId, {
+      conflictingCandidateIds: new Set(await listConflictingCandidateIdsForBatch(batch)),
+      existingBatchCandidateIds: existingIds,
+    });
+  }
+
+  const rowsByBatch = new Map<string, ParsedBatchEnrollmentRow[]>();
+  for (const row of uniqueRows) {
+    const candidate = candidateMap.get(normalizeString(row.candidateId));
+    const target = candidate
+      ? batches.find((batch) => {
+          if ((remainingByBatch.get(batch.batchId) ?? 0) <= 0) {
+            return false;
+          }
+          const evaluation = evaluateCandidateBatchAssignment(
+            batch,
+            course,
+            candidate,
+            evaluationContextByBatch.get(batch.batchId) ?? {
+              conflictingCandidateIds: new Set(),
+              existingBatchCandidateIds: new Set(),
+            },
+          );
+          return evaluation.status === "valid";
+        })
+      : undefined;
+
+    if (!target) {
+      leftoverRows.push(row);
+      continue;
+    }
+
+    remainingByBatch.set(target.batchId, (remainingByBatch.get(target.batchId) ?? 0) - 1);
+    const current = rowsByBatch.get(target.batchId) ?? [];
+    current.push(row);
+    rowsByBatch.set(target.batchId, current);
+  }
+
+  const createdJobIds: string[] = [];
+  try {
+    const allocations = [];
+    for (const batch of batches) {
+      const rows = rowsByBatch.get(batch.batchId) ?? [];
+      if (rows.length === 0) {
+        allocations.push({
+          batchCode: batch.batchCode,
+          batchId: batch.batchId,
+          batchName: batch.batchName ?? null,
+          job: null,
+          selectedRows: 0,
+        });
+        continue;
+      }
+
+      const job = await stageBatchEnrollmentRows(actor, batch.batchId, rows, requestId, {
+        fileName,
+        type: "workbook",
+      });
+      createdJobIds.push(job.enrollmentJobId);
+      allocations.push({
+        batchCode: batch.batchCode,
+        batchId: batch.batchId,
+        batchName: batch.batchName ?? null,
+        job,
+        selectedRows: rows.length,
+      });
+    }
+
+    return {
+      allocations,
+      leftoverCandidateIds: leftoverRows.map((row) => row.candidateId),
+      leftoverCount: leftoverRows.length,
+      purpose: BATCH_ENROLLMENT_PURPOSE_MULTI,
+    };
+  } catch (error) {
+    if (createdJobIds.length > 0) {
+      await BatchEnrollmentRowModel.deleteMany({ enrollmentJobId: { $in: createdJobIds } });
+      await BatchEnrollmentJobModel.deleteMany({ enrollmentJobId: { $in: createdJobIds } });
+    }
+    throw error;
+  }
+}
+
+export async function commitMultiBatchEnrollmentJobs(
+  actor: AuthSession,
+  jobs: Array<{ batchId: string; enrollmentJobId: string }>,
+  requestId?: string,
+) {
+  await connectToDatabase();
+  ensureCanWriteBatches(actor);
+
+  const committed = [];
+  const failed: Array<{ batchId: string; enrollmentJobId: string; message: string }> = [];
+  for (const job of jobs) {
+    try {
+      committed.push(await commitBatchEnrollmentJob(actor, job.batchId, job.enrollmentJobId, requestId));
+    } catch (error) {
+      failed.push({
+        batchId: job.batchId,
+        enrollmentJobId: job.enrollmentJobId,
+        message:
+          error instanceof ApiError || error instanceof Error ? error.message : "Unable to commit batch enrollment",
+      });
+    }
+  }
+  return { failed, jobs: committed };
 }
 
 export async function getBatchEnrollmentJob(actor: AuthSession, batchId: string, enrollmentJobId: string) {

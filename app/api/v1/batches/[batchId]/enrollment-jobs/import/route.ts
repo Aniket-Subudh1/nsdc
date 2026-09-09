@@ -35,6 +35,7 @@ export async function POST(request: Request, context: RouteContext) {
         file.name,
         await file.arrayBuffer(),
         request.headers.get("x-request-id") ?? undefined,
+        { retargetToSelectedBatch: formData.get("retargetToSelectedBatch") === "true" },
       );
     },
     {

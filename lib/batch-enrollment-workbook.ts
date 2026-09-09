@@ -4,6 +4,8 @@ import { addListValidation, workbookToArrayBuffer } from "@/lib/spreadsheet/exce
 
 export const BATCH_ENROLLMENT_SHEET = "Learners";
 export const BATCH_ENROLLMENT_METADATA_SHEET = "Metadata";
+export const BATCH_ENROLLMENT_PURPOSE_SINGLE = "single-batch";
+export const BATCH_ENROLLMENT_PURPOSE_MULTI = "multi-batch";
 export const BATCH_ENROLLMENT_HEADERS = [
   "Enroll?",
   "Candidate ID",
@@ -22,12 +24,30 @@ export type BatchEnrollmentWorkbookCandidate = {
   sidhCandidateId?: string | null;
 };
 
+export type BatchEnrollmentWorkbookPurpose =
+  | typeof BATCH_ENROLLMENT_PURPOSE_MULTI
+  | typeof BATCH_ENROLLMENT_PURPOSE_SINGLE;
+
 export type BatchEnrollmentWorkbookMetadata = {
   batchCode: string;
   batchId: string;
   batchName: string;
+  centerId?: string;
+  centerName?: string;
   courseId: string;
   courseName: string;
+  purpose?: BatchEnrollmentWorkbookPurpose;
+};
+
+export type ParsedBatchEnrollmentMetadata = {
+  batchCode: string;
+  batchId: string;
+  batchName: string;
+  centerId: string;
+  centerName: string;
+  courseId: string;
+  courseName: string;
+  purpose: BatchEnrollmentWorkbookPurpose;
 };
 
 export type ParsedBatchEnrollmentRow = {
@@ -48,17 +68,44 @@ function styleHeader(sheet: Worksheet, rowNumber = 1) {
   row.alignment = { vertical: "middle" };
 }
 
+export function formatBatchEnrollmentLabel(input: {
+  batchCode?: string | null;
+  batchId?: string | null;
+  batchName?: string | null;
+}) {
+  const name = String(input.batchName ?? "").trim();
+  const code = String(input.batchCode ?? "").trim();
+  const id = String(input.batchId ?? "").trim();
+  if (name && code && name !== code) {
+    return `${name} (${code})`;
+  }
+  return name || code || id || "unknown batch";
+}
+
+export function isMultiBatchEnrollmentWorkbook(metadata: Pick<ParsedBatchEnrollmentMetadata, "purpose">) {
+  return metadata.purpose === BATCH_ENROLLMENT_PURPOSE_MULTI;
+}
+
 function setupInstructionsSheet(workbook: Workbook, metadata: BatchEnrollmentWorkbookMetadata) {
   const sheet = workbook.addWorksheet("Instructions");
-  sheet.addRow(["Bulk batch enrollment"]);
+  const isMulti = metadata.purpose === BATCH_ENROLLMENT_PURPOSE_MULTI;
+  sheet.addRow([isMulti ? "Fill multiple batches" : "Bulk batch enrollment"]);
   sheet.addRow(["Course", metadata.courseName]);
-  sheet.addRow(["Batch", `${metadata.batchName} (${metadata.batchCode})`]);
+  if (isMulti) {
+    sheet.addRow(["Training center", metadata.centerName || metadata.centerId || ""]);
+  } else {
+    sheet.addRow(["Batch", `${metadata.batchName} (${metadata.batchCode})`]);
+  }
   sheet.addRow([]);
   sheet.addRow(["How to use"]);
   sheet.addRow(['1. Open the "Learners" sheet.']);
   sheet.addRow(['2. Set "Enroll?" to Yes only for learners you want to add.']);
   sheet.addRow(["3. Do not change Candidate ID or workbook metadata."]);
-  sheet.addRow(["4. Upload this workbook and review validation before committing."]);
+  sheet.addRow(
+    isMulti
+      ? ["4. Upload this workbook on Fill multiple batches. Learners fill remaining seats in the batch order you selected."]
+      : ["4. Upload this workbook and review validation before committing."],
+  );
   sheet.getColumn(1).width = 72;
   sheet.getColumn(2).width = 40;
   sheet.getRow(1).font = { bold: true, size: 16 };
@@ -68,11 +115,14 @@ function setupInstructionsSheet(workbook: Workbook, metadata: BatchEnrollmentWor
 function setupMetadataSheet(workbook: Workbook, metadata: BatchEnrollmentWorkbookMetadata) {
   const sheet = workbook.addWorksheet(BATCH_ENROLLMENT_METADATA_SHEET);
   sheet.addRow(["Field", "Value"]);
+  sheet.addRow(["Purpose", metadata.purpose ?? BATCH_ENROLLMENT_PURPOSE_SINGLE]);
   sheet.addRow(["Batch ID", metadata.batchId]);
   sheet.addRow(["Batch Code", metadata.batchCode]);
   sheet.addRow(["Batch Name", metadata.batchName]);
   sheet.addRow(["Course ID", metadata.courseId]);
   sheet.addRow(["Course Name", metadata.courseName]);
+  sheet.addRow(["Center ID", metadata.centerId ?? ""]);
+  sheet.addRow(["Center Name", metadata.centerName ?? ""]);
   sheet.state = "veryHidden";
 }
 
@@ -132,7 +182,12 @@ function normalizeKey(value: unknown) {
   return normalize(value).toLowerCase();
 }
 
-export function parseBatchEnrollmentWorkbook(sheets: WorkbookSheet[]) {
+export function parseBatchEnrollmentWorkbook(sheets: WorkbookSheet[]): {
+  hasLearnerSheet: boolean;
+  hasMetadataSheet: boolean;
+  metadata: ParsedBatchEnrollmentMetadata;
+  selectedRows: ParsedBatchEnrollmentRow[];
+} {
   const learnerSheet = sheets.find((sheet) => normalizeKey(sheet.name) === BATCH_ENROLLMENT_SHEET.toLowerCase());
   const metadataSheet = sheets.find(
     (sheet) => normalizeKey(sheet.name) === BATCH_ENROLLMENT_METADATA_SHEET.toLowerCase(),
@@ -175,8 +230,17 @@ export function parseBatchEnrollmentWorkbook(sheets: WorkbookSheet[]) {
     hasLearnerSheet: Boolean(learnerSheet),
     hasMetadataSheet: Boolean(metadataSheet),
     metadata: {
+      batchCode: metadata.get("batch code") ?? "",
       batchId: metadata.get("batch id") ?? "",
+      batchName: metadata.get("batch name") ?? "",
+      centerId: metadata.get("center id") ?? "",
+      centerName: metadata.get("center name") ?? "",
       courseId: metadata.get("course id") ?? "",
+      courseName: metadata.get("course name") ?? "",
+      purpose:
+        metadata.get("purpose") === BATCH_ENROLLMENT_PURPOSE_MULTI
+          ? BATCH_ENROLLMENT_PURPOSE_MULTI
+          : BATCH_ENROLLMENT_PURPOSE_SINGLE,
     },
     selectedRows,
   };

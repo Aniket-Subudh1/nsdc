@@ -179,6 +179,8 @@ type CandidateOption = {
   } | null;
 };
 
+type EnrollmentMode = "bulk" | "distribute" | "manual";
+
 type EnrollmentJobRecord = {
   batchId: string;
   committedAt: string | null;
@@ -189,6 +191,19 @@ type EnrollmentJobRecord = {
   status: "committed" | "failed" | "staged";
   totalRows: number;
   validRows: number;
+};
+
+type DistributeAllocation = {
+  batchCode: string;
+  batchId: string;
+  batchName: string | null;
+  job: EnrollmentJobRecord | null;
+  selectedRows: number;
+};
+
+type DistributePreview = {
+  allocations: DistributeAllocation[];
+  leftoverCount: number;
 };
 
 type EnrollmentRowRecord = {
@@ -655,6 +670,21 @@ function SidhPayloadPreview({ payload }: { payload: Record<string, unknown> }) {
   );
 }
 
+function formatBatchEnrollmentLabel(input: { batchCode?: string | null; batchId?: string | null; batchName?: string | null }) {
+  const name = input.batchName?.trim() ?? "";
+  const code = input.batchCode?.trim() ?? "";
+  if (name && code && name !== code) {
+    return `${name} (${code})`;
+  }
+  return name || code || input.batchId || "unknown batch";
+}
+
+function formatBatchOptionLabel(batch: BatchListItem) {
+  const name = batch.batchName?.trim();
+  const title = name && name !== batch.batchCode ? `${name} · ${batch.batchCode}` : batch.batchCode;
+  return `${title} · ${batch.candidateCount}/${batch.batchSize}`;
+}
+
 function formatCourseOptionLabel(course: CourseOption) {
   const shortForm = course.shortForm?.trim();
   return shortForm ? `${course.courseName} (${shortForm})` : course.courseName;
@@ -915,9 +945,14 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
   const [syncingEnrollmentBatchId, setSyncingEnrollmentBatchId] = useState<string | null>(null);
   const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
   const [assignBatchId, setAssignBatchId] = useState("");
-  const [enrollmentMode, setEnrollmentMode] = useState<"manual" | "bulk">("manual");
+  const [enrollmentMode, setEnrollmentMode] = useState<EnrollmentMode>("manual");
   const [bulkCourseId, setBulkCourseId] = useState("");
   const [bulkEnrollmentFile, setBulkEnrollmentFile] = useState<File | null>(null);
+  const [retargetPrompt, setRetargetPrompt] = useState<string | null>(null);
+  const [distributeCenterId, setDistributeCenterId] = useState("");
+  const [distributeBatchIds, setDistributeBatchIds] = useState<string[]>([]);
+  const [distributePreview, setDistributePreview] = useState<DistributePreview | null>(null);
+  const [selectedDistributeJob, setSelectedDistributeJob] = useState<{ batchId: string; enrollmentJobId: string } | null>(null);
   const [isDownloadingEnrollmentWorkbook, setIsDownloadingEnrollmentWorkbook] = useState(false);
   const [isUploadingEnrollmentWorkbook, setIsUploadingEnrollmentWorkbook] = useState(false);
   const [isDraggingEnrollmentWorkbook, setIsDraggingEnrollmentWorkbook] = useState(false);
@@ -933,6 +968,9 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
   const [selectedCandidateIds, setSelectedCandidateIds] = useState<string[]>([]);
   const [isLoadingCandidates, setIsLoadingCandidates] = useState(false);
   const assignCandidateRequestId = useRef(0);
+  const enrollmentRequestGeneration = useRef(0);
+  const enrollmentScopeRequestId = useRef(0);
+  const [enrollmentScopeBatches, setEnrollmentScopeBatches] = useState<BatchListItem[]>([]);
   const [isAssigningCandidates, setIsAssigningCandidates] = useState(false);
   const [currentEnrollmentJob, setCurrentEnrollmentJob] = useState<EnrollmentJobRecord | null>(null);
   const [enrollmentRows, setEnrollmentRows] = useState<EnrollmentRowRecord[]>([]);
@@ -1038,15 +1076,41 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     });
   }, [batchForm, referenceData?.sidhBatchContext?.tpId, selectedCenter?.sidhTcId, selectedCourse, selectedProgram, selectedScheme]);
   const sortedAssignCourses = useMemo(() => getSortedCourseOptions(referenceData?.courses ?? []), [referenceData?.courses]);
-  const assignBatch = batches.find((batch) => batch.batchId === assignBatchId);
+  const assignBatch =
+    enrollmentScopeBatches.find((batch) => batch.batchId === assignBatchId) ??
+    batches.find((batch) => batch.batchId === assignBatchId);
   const bulkCourseOptions = useMemo(() => {
-    const courseIdsWithBatches = new Set(batches.map((batch) => batch.courseId));
+    const courseIdsWithBatches = new Set([
+      ...batches.map((batch) => batch.courseId),
+      ...enrollmentScopeBatches.map((batch) => batch.courseId),
+    ]);
     return sortedAssignCourses.filter((course) => courseIdsWithBatches.has(course.courseId));
-  }, [batches, sortedAssignCourses]);
+  }, [batches, enrollmentScopeBatches, sortedAssignCourses]);
+  const enrollmentBatchSource = enrollmentScopeBatches.length > 0 ? enrollmentScopeBatches : batches;
   const bulkCourseBatches = useMemo(
-    () => batches.filter((batch) => !bulkCourseId || batch.courseId === bulkCourseId),
-    [batches, bulkCourseId],
+    () => enrollmentBatchSource.filter((batch) => !bulkCourseId || batch.courseId === bulkCourseId),
+    [bulkCourseId, enrollmentBatchSource],
   );
+  const distributeCenterIds = useMemo(
+    () => [...new Set(bulkCourseBatches.map((batch) => batch.centerId))],
+    [bulkCourseBatches],
+  );
+  const distributeBatches = useMemo(
+    () =>
+      bulkCourseBatches.filter((batch) => !distributeCenterId || batch.centerId === distributeCenterId),
+    [bulkCourseBatches, distributeCenterId],
+  );
+  const distributeReadyCount = useMemo(
+    () =>
+      (distributePreview?.allocations ?? []).reduce((sum, allocation) => sum + (allocation.job?.validRows ?? 0), 0),
+    [distributePreview],
+  );
+  const activeEnrollmentJob = enrollmentMode === "distribute"
+    ? distributePreview?.allocations.find((allocation) => allocation.job?.enrollmentJobId === selectedDistributeJob?.enrollmentJobId)?.job ?? null
+    : currentEnrollmentJob;
+  const activeEnrollmentBatchId = enrollmentMode === "distribute"
+    ? selectedDistributeJob?.batchId ?? ""
+    : assignBatchId;
   const sortedAssignSectors = useMemo(
     () => [...(referenceData?.sectors ?? [])].sort((left, right) => left.name.localeCompare(right.name)),
     [referenceData?.sectors],
@@ -1233,12 +1297,76 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     }
   }
 
+  function beginEnrollmentRequestScope() {
+    enrollmentRequestGeneration.current += 1;
+  }
+
+  function isCurrentEnrollmentGeneration(generation: number) {
+    return enrollmentRequestGeneration.current === generation;
+  }
+
+  function resetEnrollmentLoadingFlags() {
+    setIsDownloadingEnrollmentWorkbook(false);
+    setIsUploadingEnrollmentWorkbook(false);
+    setIsCommittingEnrollment(false);
+  }
+
+  async function loadEnrollmentScopeBatches(courseId: string) {
+    const requestId = enrollmentScopeRequestId.current + 1;
+    enrollmentScopeRequestId.current = requestId;
+    const items: BatchListItem[] = [];
+    let page = 1;
+    let total = Number.POSITIVE_INFINITY;
+
+    try {
+      while (items.length < total) {
+        const params = new URLSearchParams({
+          courseId,
+          page: String(page),
+          pageSize: "100",
+        });
+        const result = await apiFetch<PagedBatches>(`/api/v1/batches?${params.toString()}`);
+        if (enrollmentScopeRequestId.current !== requestId) {
+          return;
+        }
+        items.push(...result.items);
+        total = result.total;
+        if (result.items.length === 0) {
+          break;
+        }
+        page += 1;
+      }
+      setEnrollmentScopeBatches(items);
+    } catch (error) {
+      if (enrollmentScopeRequestId.current === requestId) {
+        toast.error(error instanceof ClientApiError ? error.message : "Unable to load batches for enrollment");
+      }
+    }
+  }
+
+  useEffect(() => {
+    if (!showAssignModal || enrollmentMode === "manual" || !bulkCourseId) {
+      return;
+    }
+    void loadEnrollmentScopeBatches(bulkCourseId);
+  }, [bulkCourseId, enrollmentMode, showAssignModal]);
+
   function openAssignModal(batchId = "") {
-    const initialBatch = batches.find((batch) => batch.batchId === batchId);
+    beginEnrollmentRequestScope();
+    resetEnrollmentLoadingFlags();
+    const initialBatch =
+      enrollmentScopeBatches.find((batch) => batch.batchId === batchId) ??
+      batches.find((batch) => batch.batchId === batchId);
     setAssignBatchId(batchId);
     setEnrollmentMode("manual");
     setBulkCourseId(initialBatch?.courseId ?? "");
     setBulkEnrollmentFile(null);
+    setRetargetPrompt(null);
+    setEnrollmentScopeBatches([]);
+    setDistributeCenterId(initialBatch?.centerId ?? "");
+    setDistributeBatchIds(batchId ? [batchId] : []);
+    setDistributePreview(null);
+    setSelectedDistributeJob(null);
     setIsDraggingEnrollmentWorkbook(false);
     setSelectedCandidateIds([]);
     setAssignCandidates([]);
@@ -1389,6 +1517,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     pageSize = enrollmentPagination.pageSize,
     status = enrollmentRowStatusFilter,
   ) {
+    const generation = enrollmentRequestGeneration.current;
     setIsLoadingEnrollmentRows(true);
 
     try {
@@ -1403,30 +1532,45 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       const rowPage = await apiFetch<PagedEnrollmentRows>(
         `/api/v1/batches/${batchId}/enrollment-jobs/${jobId}/rows?${params.toString()}`,
       );
+      if (!isCurrentEnrollmentGeneration(generation)) {
+        return;
+      }
       setEnrollmentRows(rowPage.items);
       setEnrollmentPagination({ page: rowPage.page, pageSize: rowPage.pageSize, total: rowPage.total });
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to load staged enrollment rows");
+      if (isCurrentEnrollmentGeneration(generation)) {
+        toast.error(error instanceof ClientApiError ? error.message : "Unable to load staged enrollment rows");
+      }
     } finally {
-      setIsLoadingEnrollmentRows(false);
+      if (isCurrentEnrollmentGeneration(generation)) {
+        setIsLoadingEnrollmentRows(false);
+      }
     }
   }
 
   function resetStagedEnrollment() {
+    beginEnrollmentRequestScope();
     setCurrentEnrollmentJob(null);
     setEnrollmentRows([]);
     setEnrollmentRowStatusFilter("");
     setEnrollmentPagination((current) => ({ ...current, page: 1, total: 0 }));
+    setRetargetPrompt(null);
+    setDistributePreview(null);
+    setSelectedDistributeJob(null);
   }
 
-  function selectEnrollmentMode(mode: "manual" | "bulk") {
+  function selectEnrollmentMode(mode: EnrollmentMode) {
     setEnrollmentMode(mode);
     setBulkEnrollmentFile(null);
     setSelectedCandidateIds([]);
     resetStagedEnrollment();
 
-    if (mode === "bulk" && assignBatch) {
+    if ((mode === "bulk" || mode === "distribute") && assignBatch) {
       setBulkCourseId(assignBatch.courseId);
+      setDistributeCenterId(assignBatch.centerId);
+      if (mode === "distribute") {
+        setDistributeBatchIds(assignBatch.batchId ? [assignBatch.batchId] : []);
+      }
     }
   }
 
@@ -1438,6 +1582,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     setAssignFilters(EMPTY_BATCH_ENROLLMENT_CANDIDATE_FILTERS);
     setAssignCandidatePagination((current) => ({ ...current, page: 1, total: 0 }));
     setBulkEnrollmentFile(null);
+    setRetargetPrompt(null);
     resetStagedEnrollment();
 
     if (!batchId) {
@@ -1451,10 +1596,18 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
 
   async function parseEnrollmentFileError(response: Response, fallback: string) {
     const payload = (await response.json().catch(() => null)) as
-      | { errors?: Array<{ message?: string }>; message?: string }
+      | { errorCode?: string; errors?: Array<{ field?: string; message?: string }>; message?: string }
       | null;
-    const details = payload?.errors?.map((error) => error.message).filter(Boolean).join("; ");
-    return [payload?.message ?? fallback, details].filter(Boolean).join(" — ");
+    const details = payload?.errors
+      ?.filter((error) => error.field !== "canRetarget")
+      .map((error) => error.message)
+      .filter(Boolean)
+      .join("; ");
+    return {
+      canRetarget: payload?.errors?.some((error) => error.field === "canRetarget" && error.message === "true") ?? false,
+      errorCode: payload?.errorCode,
+      message: [payload?.message ?? fallback, details].filter(Boolean).join(" — "),
+    };
   }
 
   async function handleDownloadEnrollmentWorkbook() {
@@ -1463,14 +1616,18 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       return;
     }
 
+    const generation = enrollmentRequestGeneration.current;
     setIsDownloadingEnrollmentWorkbook(true);
     try {
       const response = await fetch(`/api/v1/batches/${assignBatchId}/enrollment-jobs/template`, {
         credentials: "include",
       });
+      if (!isCurrentEnrollmentGeneration(generation)) {
+        return;
+      }
       if (!response.ok) {
         throw new ClientApiError(
-          await parseEnrollmentFileError(response, "Unable to download the learner list"),
+          (await parseEnrollmentFileError(response, "Unable to download the learner list")).message,
           response.status,
         );
       }
@@ -1490,9 +1647,13 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       URL.revokeObjectURL(url);
       toast.success(`Downloaded ${eligibleCount} eligible learner${eligibleCount === 1 ? "" : "s"}`);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Unable to download the learner list");
+      if (isCurrentEnrollmentGeneration(generation)) {
+        toast.error(error instanceof Error ? error.message : "Unable to download the learner list");
+      }
     } finally {
-      setIsDownloadingEnrollmentWorkbook(false);
+      if (isCurrentEnrollmentGeneration(generation)) {
+        setIsDownloadingEnrollmentWorkbook(false);
+      }
     }
   }
 
@@ -1511,42 +1672,247 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     }
 
     resetStagedEnrollment();
+    setRetargetPrompt(null);
     setBulkEnrollmentFile(file);
   }
 
-  async function handleUploadEnrollmentWorkbook() {
+  async function handleUploadEnrollmentWorkbook(options: { retargetToSelectedBatch?: boolean } = {}) {
     if (!assignBatchId || !bulkEnrollmentFile) {
       toast.error("Select a batch and completed learner list");
       return;
     }
 
+    const generation = enrollmentRequestGeneration.current;
     setIsUploadingEnrollmentWorkbook(true);
     try {
       const formData = new FormData();
       formData.set("file", bulkEnrollmentFile);
+      if (options.retargetToSelectedBatch) {
+        formData.set("retargetToSelectedBatch", "true");
+      }
       const response = await fetch(`/api/v1/batches/${assignBatchId}/enrollment-jobs/import`, {
         body: formData,
         credentials: "include",
         method: "POST",
       });
+      if (!isCurrentEnrollmentGeneration(generation)) {
+        return;
+      }
       if (!response.ok) {
-        throw new ClientApiError(
-          await parseEnrollmentFileError(response, "Unable to stage the uploaded learner list"),
-          response.status,
-        );
+        const parsedError = await parseEnrollmentFileError(response, "Unable to stage the uploaded learner list");
+        if (parsedError.canRetarget && parsedError.errorCode === "BATCH_ENROLLMENT_WORKBOOK_MISMATCH") {
+          setRetargetPrompt(parsedError.message);
+          return;
+        }
+        throw new ClientApiError(parsedError.message, response.status);
       }
 
       const payload = (await response.json()) as { data: EnrollmentJobRecord };
       const job = payload.data;
+      setRetargetPrompt(null);
+      setDistributePreview(null);
+      setSelectedDistributeJob(null);
       setCurrentEnrollmentJob(job);
       setEnrollmentRowStatusFilter("");
       setEnrollmentPagination((current) => ({ ...current, page: 1 }));
       await loadEnrollmentRows(assignBatchId, job.enrollmentJobId, 1, enrollmentPagination.pageSize, "");
-      toast.success(`${job.validRows} of ${job.totalRows} selected learners are ready to enroll`);
+      if (isCurrentEnrollmentGeneration(generation)) {
+        toast.success(`${job.validRows} of ${job.totalRows} selected learners are ready to enroll`);
+      }
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Unable to stage the uploaded learner list");
+      if (isCurrentEnrollmentGeneration(generation)) {
+        toast.error(error instanceof Error ? error.message : "Unable to stage the uploaded learner list");
+      }
     } finally {
-      setIsUploadingEnrollmentWorkbook(false);
+      if (isCurrentEnrollmentGeneration(generation)) {
+        setIsUploadingEnrollmentWorkbook(false);
+      }
+    }
+  }
+
+  async function handleDownloadDistributeWorkbook() {
+    if (distributeBatchIds.length === 0) {
+      toast.error("Select at least one batch to fill");
+      return;
+    }
+
+    const generation = enrollmentRequestGeneration.current;
+    setIsDownloadingEnrollmentWorkbook(true);
+    try {
+      const params = new URLSearchParams();
+      for (const batchId of distributeBatchIds) {
+        params.append("batchIds", batchId);
+      }
+      const response = await fetch(`/api/v1/batches/enrollment-distribute/template?${params.toString()}`, {
+        credentials: "include",
+      });
+      if (!isCurrentEnrollmentGeneration(generation)) {
+        return;
+      }
+      if (!response.ok) {
+        throw new ClientApiError(
+          (await parseEnrollmentFileError(response, "Unable to download the learner list")).message,
+          response.status,
+        );
+      }
+
+      const blob = await response.blob();
+      const fileName =
+        response.headers.get("content-disposition")?.match(/filename="([^"]+)"/)?.[1] ??
+        "batch_enrollment_multi.xlsx";
+      const eligibleCount = Number(response.headers.get("x-eligible-learner-count") ?? 0);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      toast.success(`Downloaded ${eligibleCount} eligible learner${eligibleCount === 1 ? "" : "s"}`);
+    } catch (error) {
+      if (isCurrentEnrollmentGeneration(generation)) {
+        toast.error(error instanceof Error ? error.message : "Unable to download the learner list");
+      }
+    } finally {
+      if (isCurrentEnrollmentGeneration(generation)) {
+        setIsDownloadingEnrollmentWorkbook(false);
+      }
+    }
+  }
+
+  async function handleUploadDistributeWorkbook() {
+    if (distributeBatchIds.length === 0 || !bulkEnrollmentFile) {
+      toast.error("Select batches and the completed learner list");
+      return;
+    }
+
+    const generation = enrollmentRequestGeneration.current;
+    setIsUploadingEnrollmentWorkbook(true);
+    try {
+      const formData = new FormData();
+      formData.set("file", bulkEnrollmentFile);
+      formData.set("batchIds", JSON.stringify(distributeBatchIds));
+      const response = await fetch("/api/v1/batches/enrollment-distribute/import", {
+        body: formData,
+        credentials: "include",
+        method: "POST",
+      });
+      if (!isCurrentEnrollmentGeneration(generation)) {
+        return;
+      }
+      if (!response.ok) {
+        throw new ClientApiError(
+          (await parseEnrollmentFileError(response, "Unable to stage the uploaded learner list")).message,
+          response.status,
+        );
+      }
+
+      const payload = (await response.json()) as { data: DistributePreview };
+      setCurrentEnrollmentJob(null);
+      setDistributePreview(payload.data);
+      const firstJob = payload.data.allocations.find((allocation) => allocation.job)?.job;
+      const firstBatchId = payload.data.allocations.find((allocation) => allocation.job)?.batchId;
+      if (firstJob && firstBatchId) {
+        setSelectedDistributeJob({ batchId: firstBatchId, enrollmentJobId: firstJob.enrollmentJobId });
+        setEnrollmentRowStatusFilter("");
+        setEnrollmentPagination((current) => ({ ...current, page: 1 }));
+        await loadEnrollmentRows(firstBatchId, firstJob.enrollmentJobId, 1, enrollmentPagination.pageSize, "");
+      }
+      if (!isCurrentEnrollmentGeneration(generation)) {
+        return;
+      }
+      const staged = payload.data.allocations.reduce((sum, allocation) => sum + (allocation.job?.validRows ?? 0), 0);
+      toast.success(
+        payload.data.leftoverCount > 0
+          ? `${staged} learners are ready across selected batches. ${payload.data.leftoverCount} could not be seated.`
+          : `${staged} learners are ready across selected batches`,
+      );
+    } catch (error) {
+      if (isCurrentEnrollmentGeneration(generation)) {
+        toast.error(error instanceof Error ? error.message : "Unable to stage the uploaded learner list");
+      }
+    } finally {
+      if (isCurrentEnrollmentGeneration(generation)) {
+        setIsUploadingEnrollmentWorkbook(false);
+      }
+    }
+  }
+
+  async function handleCommitDistributeEnrollment() {
+    const jobs = (distributePreview?.allocations ?? [])
+      .filter((allocation) => allocation.job && allocation.job.status !== "committed" && allocation.job.validRows > 0)
+      .map((allocation) => ({
+        batchId: allocation.batchId,
+        enrollmentJobId: allocation.job!.enrollmentJobId,
+      }));
+    if (jobs.length === 0) {
+      toast.error("No valid learners are ready to enroll");
+      return;
+    }
+
+    const generation = enrollmentRequestGeneration.current;
+    setIsCommittingEnrollment(true);
+    try {
+      const result = await apiFetch<{
+        failed: Array<{ batchId: string; enrollmentJobId: string; message: string }>;
+        jobs: EnrollmentJobRecord[];
+      }>("/api/v1/batches/enrollment-distribute/commit", {
+        body: JSON.stringify({ jobs }),
+        method: "POST",
+      });
+      if (!isCurrentEnrollmentGeneration(generation)) {
+        return;
+      }
+      const committedById = new Map(result.jobs.map((job) => [job.enrollmentJobId, job]));
+      setDistributePreview((current) =>
+        current
+          ? {
+              ...current,
+              allocations: current.allocations.map((allocation) => ({
+                ...allocation,
+                job: allocation.job ? committedById.get(allocation.job.enrollmentJobId) ?? allocation.job : null,
+              })),
+            }
+          : current,
+      );
+      const committedRows = result.jobs.reduce((sum, job) => sum + job.committedRows, 0);
+      await mutateBatches();
+      if (bulkCourseId) {
+        void loadEnrollmentScopeBatches(bulkCourseId);
+      }
+      if (!isCurrentEnrollmentGeneration(generation)) {
+        return;
+      }
+      if (result.failed.length === 0) {
+        toast.success(`${committedRows} learner${committedRows === 1 ? "" : "s"} enrolled across ${result.jobs.length} batch${result.jobs.length === 1 ? "" : "es"}`);
+      } else if (result.jobs.length > 0) {
+        toast.warning(
+          `${result.jobs.length} batch${result.jobs.length === 1 ? "" : "es"} enrolled. ${result.failed.length} failed: ${result.failed.map((item) => item.message).join("; ")}`,
+        );
+      } else {
+        toast.error(result.failed.map((item) => item.message).join("; ") || "Unable to commit multi-batch enrollment");
+      }
+      if (selectedDistributeJob) {
+        const committed = committedById.get(selectedDistributeJob.enrollmentJobId);
+        if (committed) {
+          await loadEnrollmentRows(
+            selectedDistributeJob.batchId,
+            committed.enrollmentJobId,
+            enrollmentPagination.page,
+            enrollmentPagination.pageSize,
+            enrollmentRowStatusFilter,
+          );
+        }
+      }
+    } catch (error) {
+      if (isCurrentEnrollmentGeneration(generation)) {
+        toast.error(error instanceof ClientApiError ? error.message : "Unable to commit multi-batch enrollment");
+      }
+    } finally {
+      if (isCurrentEnrollmentGeneration(generation)) {
+        setIsCommittingEnrollment(false);
+      }
     }
   }
 
@@ -2019,6 +2385,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       return;
     }
 
+    const generation = enrollmentRequestGeneration.current;
     setIsCommittingEnrollment(true);
 
     try {
@@ -2026,6 +2393,9 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
         `/api/v1/batches/${assignBatchId}/enrollment-jobs/${currentEnrollmentJob.enrollmentJobId}/commit`,
         { method: "POST" },
       );
+      if (!isCurrentEnrollmentGeneration(generation)) {
+        return;
+      }
       setCurrentEnrollmentJob(committedJob);
       setSelectedCandidateIds([]);
       const updatedBatch = await apiFetch<BatchDetail>(`/api/v1/batches/${assignBatchId}`);
@@ -2048,9 +2418,13 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
         enrollmentRowStatusFilter,
       );
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to commit batch enrollment");
+      if (isCurrentEnrollmentGeneration(generation)) {
+        toast.error(error instanceof ClientApiError ? error.message : "Unable to commit batch enrollment");
+      }
     } finally {
-      setIsCommittingEnrollment(false);
+      if (isCurrentEnrollmentGeneration(generation)) {
+        setIsCommittingEnrollment(false);
+      }
     }
   }
 
@@ -3039,16 +3413,21 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
           icon={<IconUsers className="h-5 w-5 text-sky-600" />}
           iconBg="bg-sky-50"
           title="Enroll learners"
-          subtitle="Choose learners manually or use an Excel list for convenient bulk enrollment."
-          onClose={() => setShowAssignModal(false)}
+          subtitle="Choose learners manually, upload one batch list, or fill many same-center batches from one Excel file."
+          onClose={() => {
+            beginEnrollmentRequestScope();
+            resetEnrollmentLoadingFlags();
+            setShowAssignModal(false);
+          }}
           wide
         >
           <div className="space-y-4">
-            <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1">
+            <div className="inline-flex flex-wrap rounded-xl border border-slate-200 bg-slate-50 p-1">
               {(
                 [
                   { label: "Manual selection", mode: "manual" },
                   { label: "Bulk upload", mode: "bulk" },
+                  { label: "Fill multiple batches", mode: "distribute" },
                 ] as const
               ).map((item) => (
                 <button
@@ -3067,8 +3446,8 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
               ))}
             </div>
 
-            <div className={cn("grid gap-3 sm:items-end", enrollmentMode === "bulk" ? "sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]" : "sm:grid-cols-[minmax(0,1fr)_auto_auto]")}>
-              {enrollmentMode === "bulk" ? (
+            <div className={cn("grid gap-3 sm:items-end", enrollmentMode === "manual" ? "sm:grid-cols-[minmax(0,1fr)_auto_auto]" : "sm:grid-cols-2")}>
+              {enrollmentMode !== "manual" ? (
                 <div className="space-y-2">
                   <Label htmlFor="bulkCourseId">Course</Label>
                   <FieldSelect
@@ -3077,6 +3456,8 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     onChange={(value) => {
                       setBulkCourseId(value);
                       setAssignBatchId("");
+                      setDistributeCenterId("");
+                      setDistributeBatchIds([]);
                       setBulkEnrollmentFile(null);
                       setSelectedCandidateIds([]);
                       setAssignCandidates([]);
@@ -3093,26 +3474,50 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                 </div>
               ) : null}
 
-              <div className="space-y-2">
-                <Label htmlFor="assignBatchId">Batch</Label>
-                <FieldSelect
-                  id="assignBatchId"
-                  value={assignBatchId}
-                  onChange={selectEnrollmentBatch}
-                  disabled={enrollmentMode === "bulk" && !bulkCourseId}
-                >
-                  <option value="">{enrollmentMode === "bulk" && !bulkCourseId ? "Select course first" : "Select batch"}</option>
-                  {(enrollmentMode === "bulk" ? bulkCourseBatches : batches).map((batch) => (
-                    <option key={batch.batchId} value={batch.batchId}>
-                      {batch.batchName ?? batch.batchCode} · {batch.candidateCount}/{batch.batchSize}
-                    </option>
-                  ))}
-                </FieldSelect>
-              </div>
+              {enrollmentMode === "distribute" ? (
+                <div className="space-y-2">
+                  <Label htmlFor="distributeCenterId">Training center</Label>
+                  <FieldSelect
+                    id="distributeCenterId"
+                    value={distributeCenterId}
+                    onChange={(value) => {
+                      setDistributeCenterId(value);
+                      setDistributeBatchIds([]);
+                      setBulkEnrollmentFile(null);
+                      resetStagedEnrollment();
+                    }}
+                    disabled={!bulkCourseId}
+                  >
+                    <option value="">{bulkCourseId ? "Select training center" : "Select course first"}</option>
+                    {distributeCenterIds.map((centerId) => (
+                      <option key={centerId} value={centerId}>
+                        {centerMap.get(centerId)?.centerName ?? centerId}
+                      </option>
+                    ))}
+                  </FieldSelect>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <Label htmlFor="assignBatchId">Batch</Label>
+                  <FieldSelect
+                    id="assignBatchId"
+                    value={assignBatchId}
+                    onChange={selectEnrollmentBatch}
+                    disabled={enrollmentMode === "bulk" && !bulkCourseId}
+                  >
+                    <option value="">{enrollmentMode === "bulk" && !bulkCourseId ? "Select course first" : "Select batch"}</option>
+                    {(enrollmentMode === "bulk" ? bulkCourseBatches : batches).map((batch) => (
+                      <option key={batch.batchId} value={batch.batchId}>
+                        {formatBatchOptionLabel(batch)}
+                      </option>
+                    ))}
+                  </FieldSelect>
+                </div>
+              )}
               {enrollmentMode === "manual" ? (
                 <button
                   type="button"
-                  disabled={!assignBatchId || activeSelectedCandidateIds.length === 0 || isAssigningCandidates || currentEnrollmentJob?.status === "committed"}
+                  disabled={!assignBatchId || activeSelectedCandidateIds.length === 0 || isAssigningCandidates || Boolean(currentEnrollmentJob)}
                   onClick={() => void handleStageEnrollment()}
                   className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 text-sm font-semibold text-white disabled:opacity-60 sm:w-auto"
                 >
@@ -3120,7 +3525,17 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                   Stage {activeSelectedCandidateIds.length > 0 ? activeSelectedCandidateIds.length : ""} selected
                 </button>
               ) : null}
-              {currentEnrollmentJob ? (
+              {enrollmentMode === "distribute" && distributePreview ? (
+                <button
+                  type="button"
+                  disabled={isCommittingEnrollment || distributeReadyCount === 0 || distributePreview.allocations.every((allocation) => allocation.job?.status === "committed")}
+                  onClick={() => void handleCommitDistributeEnrollment()}
+                  className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 text-sm font-semibold text-emerald-700 disabled:opacity-60 sm:w-auto"
+                >
+                  {isCommittingEnrollment ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconCircleCheck className="h-4 w-4" />}
+                  Enroll {distributeReadyCount} ready
+                </button>
+              ) : enrollmentMode !== "distribute" && currentEnrollmentJob ? (
                 <button
                   type="button"
                   disabled={isCommittingEnrollment || currentEnrollmentJob.status === "committed" || currentEnrollmentJob.validRows === 0}
@@ -3150,6 +3565,64 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                 <div>
                   <p className="text-xs font-medium text-slate-500">Remaining capacity</p>
                   <p className="mt-0.5 font-semibold text-slate-900">{Math.max(assignBatch.batchSize - assignBatch.candidateCount, 0)} of {assignBatch.batchSize}</p>
+                </div>
+                <div>
+                  <p className="text-xs font-medium text-slate-500">Batch code</p>
+                  <p className="mt-0.5 font-mono text-sm font-semibold text-slate-900">{assignBatch.batchCode}</p>
+                </div>
+                <div>
+                  <p className="text-xs font-medium text-slate-500">SIDH batch ID</p>
+                  <p className="mt-0.5 font-mono text-sm font-semibold text-slate-900">{assignBatch.sidhBatchId ?? "Not pushed"}</p>
+                </div>
+                <div>
+                  <p className="text-xs font-medium text-slate-500">Internal batch ID</p>
+                  <p className="mt-0.5 break-all font-mono text-xs font-semibold text-slate-900">{assignBatch.batchId}</p>
+                </div>
+              </div>
+            ) : null}
+
+            {enrollmentMode === "distribute" && distributeCenterId ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-4">
+                <p className="text-sm font-semibold text-slate-900">Batches to fill</p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Select batches in the order they should be filled. Remaining seats are used first, usually 80 per batch.
+                </p>
+                <div className="mt-3 max-h-56 space-y-2 overflow-y-auto">
+                  {distributeBatches.length === 0 ? (
+                    <p className="text-sm text-slate-500">No batches found for this course and center.</p>
+                  ) : (
+                    distributeBatches.map((batch) => {
+                      const checked = distributeBatchIds.includes(batch.batchId);
+                      const remaining = Math.max(batch.batchSize - batch.candidateCount, 0);
+                      return (
+                        <label key={batch.batchId} className="flex items-start gap-3 rounded-xl border border-slate-100 px-3 py-2.5 text-sm hover:bg-slate-50">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(event) => {
+                              const selected = event.target.checked;
+                              setDistributeBatchIds((current) =>
+                                selected
+                                  ? current.includes(batch.batchId) ? current : [...current, batch.batchId]
+                                  : current.filter((id) => id !== batch.batchId),
+                              );
+                              setBulkEnrollmentFile(null);
+                              resetStagedEnrollment();
+                            }}
+                            className="mt-1"
+                          />
+                          <span className="min-w-0">
+                            <span className="block font-medium text-slate-900">{formatBatchEnrollmentLabel(batch)}</span>
+                            <span className="block text-xs text-slate-500">
+                              {remaining} of {batch.batchSize} remaining
+                              {batch.sidhBatchId ? ` · SIDH ${batch.sidhBatchId}` : " · not pushed"}
+                              {checked ? ` · fill order ${distributeBatchIds.indexOf(batch.batchId) + 1}` : ""}
+                            </span>
+                          </span>
+                        </label>
+                      );
+                    })
+                  )}
                 </div>
               </div>
             ) : null}
@@ -3400,7 +3873,100 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
               </div>
             ) : null}
               </>
-            ) : !currentEnrollmentJob ? (
+            ) : enrollmentMode === "distribute" && !distributePreview ? (
+              <div className="grid gap-4 lg:grid-cols-2">
+                <div className="rounded-2xl border border-slate-200 bg-white p-5">
+                  <div className="flex items-start gap-3">
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sky-50 text-sky-600">
+                      <IconDownload className="h-5 w-5" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-900">1. Download eligible learners</p>
+                      <p className="mt-1 text-sm text-slate-500">
+                        One workbook for the selected course and center. Learners already in the chosen batches are excluded.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!bulkCourseId || !distributeCenterId || distributeBatchIds.length === 0 || isDownloadingEnrollmentWorkbook}
+                    onClick={() => void handleDownloadDistributeWorkbook()}
+                    className="mt-4 inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-4 text-sm font-semibold text-sky-700 transition hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {isDownloadingEnrollmentWorkbook ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconDownload className="h-4 w-4" />}
+                    Download learner list
+                  </button>
+                </div>
+
+                <div className="rounded-2xl border border-slate-200 bg-white p-5">
+                  <div className="flex items-start gap-3">
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
+                      <IconCloudUpload className="h-5 w-5" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-900">2. Upload completed list</p>
+                      <p className="mt-1 text-sm text-slate-500">
+                        Mark Enroll? to Yes. Learners fill remaining seats in the order you selected the batches.
+                      </p>
+                    </div>
+                  </div>
+
+                  <label
+                    className={cn(
+                      "mt-4 flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-4 py-5 text-center transition",
+                      isDraggingEnrollmentWorkbook
+                        ? "border-emerald-400 bg-emerald-50"
+                        : bulkEnrollmentFile
+                          ? "border-emerald-200 bg-emerald-50/60"
+                          : "border-slate-200 bg-slate-50 hover:border-sky-300",
+                      (!bulkCourseId || distributeBatchIds.length === 0) && "pointer-events-none opacity-50",
+                    )}
+                    onDragEnter={(event) => {
+                      event.preventDefault();
+                      setIsDraggingEnrollmentWorkbook(true);
+                    }}
+                    onDragOver={(event) => event.preventDefault()}
+                    onDragLeave={(event) => {
+                      event.preventDefault();
+                      setIsDraggingEnrollmentWorkbook(false);
+                    }}
+                    onDrop={(event) => {
+                      event.preventDefault();
+                      setIsDraggingEnrollmentWorkbook(false);
+                      selectBulkEnrollmentFile(event.dataTransfer.files[0] ?? null);
+                    }}
+                  >
+                    <IconFileSpreadsheet className="h-7 w-7 text-slate-400" />
+                    <span className="mt-2 text-sm font-semibold text-slate-700">
+                      {bulkEnrollmentFile?.name ?? "Drop .xlsx here or browse"}
+                    </span>
+                    <span className="mt-1 text-xs text-slate-400">
+                      {bulkEnrollmentFile ? `${(bulkEnrollmentFile.size / 1024).toFixed(1)} KB` : "Maximum file size 10 MB"}
+                    </span>
+                    <input
+                      type="file"
+                      accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                      className="sr-only"
+                      disabled={!bulkCourseId || distributeBatchIds.length === 0}
+                      onChange={(event) => {
+                        selectBulkEnrollmentFile(event.target.files?.[0] ?? null);
+                        event.currentTarget.value = "";
+                      }}
+                    />
+                  </label>
+
+                  <button
+                    type="button"
+                    disabled={distributeBatchIds.length === 0 || !bulkEnrollmentFile || isUploadingEnrollmentWorkbook}
+                    onClick={() => void handleUploadDistributeWorkbook()}
+                    className="mt-3 inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {isUploadingEnrollmentWorkbook ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconCloudUpload className="h-4 w-4" />}
+                    Upload and allocate
+                  </button>
+                </div>
+              </div>
+            ) : enrollmentMode === "bulk" && !currentEnrollmentJob ? (
               <div className="grid gap-4 lg:grid-cols-2">
                 <div className="rounded-2xl border border-slate-200 bg-white p-5">
                   <div className="flex items-start gap-3">
@@ -3411,6 +3977,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                       <p className="font-semibold text-slate-900">1. Download eligible learners</p>
                       <p className="mt-1 text-sm text-slate-500">
                         The workbook includes all learners eligible for the selected batch, independent of the manual filters. Set Enroll? to Yes for the learners you want.
+                        {assignBatch ? ` This file is tied to ${assignBatch.batchCode}. Upload it only for that batch unless you confirm a same-course retarget.` : ""}
                       </p>
                     </div>
                   </div>
@@ -3480,6 +4047,32 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     />
                   </label>
 
+                  {retargetPrompt ? (
+                    <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3">
+                      <p className="text-sm text-amber-950">{retargetPrompt}</p>
+                      <p className="mt-1 text-xs text-amber-800">
+                        Enroll these learners into {assignBatch ? formatBatchEnrollmentLabel(assignBatch) : "the selected batch"}?
+                      </p>
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={isUploadingEnrollmentWorkbook}
+                          onClick={() => void handleUploadEnrollmentWorkbook({ retargetToSelectedBatch: true })}
+                          className="inline-flex h-9 items-center justify-center rounded-lg bg-amber-900 px-3 text-xs font-semibold text-white disabled:opacity-60"
+                        >
+                          Enroll into selected batch
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRetargetPrompt(null)}
+                          className="inline-flex h-9 items-center justify-center rounded-lg border border-amber-200 bg-white px-3 text-xs font-semibold text-amber-900"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+
                   <button
                     type="button"
                     disabled={!assignBatchId || !bulkEnrollmentFile || isUploadingEnrollmentWorkbook}
@@ -3493,7 +4086,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
               </div>
             ) : null}
 
-            {currentEnrollmentJob ? (
+            {enrollmentMode !== "distribute" && currentEnrollmentJob ? (
               <div className="rounded-2xl border border-slate-200 bg-white p-4">
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                   <div>
@@ -3519,15 +4112,91 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
               </div>
             ) : null}
 
-            {enrollmentMode === "bulk" && !currentEnrollmentJob ? null : !assignBatchId ? (
+            {enrollmentMode === "distribute" && distributePreview ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-4">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900">Allocation preview</p>
+                    <p className="text-xs text-slate-500">
+                      {distributeReadyCount} learners are ready across {distributePreview.allocations.filter((allocation) => allocation.job).length} batches
+                      {distributePreview.leftoverCount > 0 ? ` · ${distributePreview.leftoverCount} left unassigned` : ""}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isCommittingEnrollment || distributeReadyCount === 0 || distributePreview.allocations.every((allocation) => allocation.job?.status === "committed")}
+                    onClick={() => void handleCommitDistributeEnrollment()}
+                    className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 text-sm font-semibold text-emerald-700 disabled:opacity-60"
+                  >
+                    {isCommittingEnrollment ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconCircleCheck className="h-4 w-4" />}
+                    Enroll {distributeReadyCount} ready
+                  </button>
+                </div>
+                <div className="mt-3 overflow-hidden rounded-xl border border-slate-200">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-100 bg-slate-50 text-left text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        <th className="px-3 py-2">Batch</th>
+                        <th className="px-3 py-2">Selected</th>
+                        <th className="px-3 py-2">Ready</th>
+                        <th className="px-3 py-2">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {distributePreview.allocations.map((allocation) => (
+                        <tr key={allocation.batchId}>
+                          <td className="px-3 py-2.5">
+                            {allocation.job ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedDistributeJob({
+                                    batchId: allocation.batchId,
+                                    enrollmentJobId: allocation.job!.enrollmentJobId,
+                                  });
+                                  setEnrollmentRowStatusFilter("");
+                                  setEnrollmentPagination((current) => ({ ...current, page: 1 }));
+                                  void loadEnrollmentRows(allocation.batchId, allocation.job!.enrollmentJobId, 1, enrollmentPagination.pageSize, "");
+                                }}
+                                className={cn(
+                                  "text-left font-medium hover:text-sky-700",
+                                  selectedDistributeJob?.enrollmentJobId === allocation.job.enrollmentJobId ? "text-sky-700" : "text-slate-900",
+                                )}
+                              >
+                                {formatBatchEnrollmentLabel(allocation)}
+                              </button>
+                            ) : (
+                              <span className="font-medium text-slate-900">{formatBatchEnrollmentLabel(allocation)}</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 text-slate-600">{allocation.selectedRows}</td>
+                          <td className="px-3 py-2.5 text-slate-600">{allocation.job?.validRows ?? 0}</td>
+                          <td className="px-3 py-2.5 text-xs text-slate-500">
+                            {allocation.job?.status === "committed"
+                              ? "Enrolled"
+                              : allocation.job
+                                ? "Staged"
+                                : "No learners assigned"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : null}
+
+            {enrollmentMode === "distribute" && !distributePreview ? null : enrollmentMode === "bulk" && !currentEnrollmentJob ? null : enrollmentMode === "distribute" && !selectedDistributeJob ? (
+              <p className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">Select a staged batch above to review rows.</p>
+            ) : enrollmentMode !== "distribute" && !assignBatchId ? (
               <p className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">Select a batch to load learners.</p>
-            ) : isLoadingCandidates && !currentEnrollmentJob ? (
+            ) : enrollmentMode !== "distribute" && isLoadingCandidates && !currentEnrollmentJob ? (
               <div className="flex justify-center py-10 text-slate-400"><IconLoader2 className="h-6 w-6 animate-spin" /></div>
-            ) : !currentEnrollmentJob && assignableCandidates.length === 0 ? (
+            ) : enrollmentMode !== "distribute" && !currentEnrollmentJob && assignableCandidates.length === 0 ? (
               <p className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">
                 No eligible learners found. Learners must be synced to SIDH and not enrolled in another batch that has not ended.
               </p>
-            ) : !currentEnrollmentJob ? (
+            ) : enrollmentMode !== "distribute" && !currentEnrollmentJob ? (
               <div className="overflow-hidden rounded-xl border border-slate-200">
                 <table className="w-full table-fixed text-sm">
                   <thead>
@@ -3612,15 +4281,15 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                   </div>
                 </div>
               </div>
-            ) : (
+            ) : activeEnrollmentJob ? (
               <div className="space-y-3">
                 <div className="flex flex-wrap gap-1.5">
                   {(
                     [
-                      { count: currentEnrollmentJob.totalRows, label: "All rows", value: "" },
-                      { count: currentEnrollmentJob.validRows, label: "Ready to enroll", value: "valid" },
-                      { count: currentEnrollmentJob.invalidRows, label: "Need fixes", value: "invalid" },
-                      { count: currentEnrollmentJob.duplicateRows, label: "Already enrolled", value: "duplicate" },
+                      { count: activeEnrollmentJob.totalRows, label: "All rows", value: "" },
+                      { count: activeEnrollmentJob.validRows, label: "Ready to enroll", value: "valid" },
+                      { count: activeEnrollmentJob.invalidRows, label: "Need fixes", value: "invalid" },
+                      { count: activeEnrollmentJob.duplicateRows, label: "Already enrolled", value: "duplicate" },
                     ] as const
                   ).map((pill) => (
                     <button
@@ -3629,7 +4298,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                       onClick={() => {
                         setEnrollmentRowStatusFilter(pill.value);
                         setEnrollmentPagination((current) => ({ ...current, page: 1 }));
-                        void loadEnrollmentRows(assignBatchId, currentEnrollmentJob.enrollmentJobId, 1, enrollmentPagination.pageSize, pill.value);
+                        void loadEnrollmentRows(activeEnrollmentBatchId, activeEnrollmentJob.enrollmentJobId, 1, enrollmentPagination.pageSize, pill.value);
                       }}
                       className={cn(
                         "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition",
@@ -3677,10 +4346,58 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                         ))}
                       </tbody>
                     </table>
+                    {enrollmentPagination.total > enrollmentPagination.pageSize ? (
+                      <div className="flex flex-col gap-2 border-t border-slate-100 bg-slate-50 px-3 py-2.5 text-xs text-slate-600 sm:flex-row sm:items-center sm:justify-between">
+                        <span>
+                          Showing {(enrollmentPagination.page - 1) * enrollmentPagination.pageSize + 1}–
+                          {Math.min(enrollmentPagination.page * enrollmentPagination.pageSize, enrollmentPagination.total)} of {enrollmentPagination.total} rows
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={enrollmentPagination.page <= 1 || isLoadingEnrollmentRows}
+                            onClick={() =>
+                              void loadEnrollmentRows(
+                                activeEnrollmentBatchId,
+                                activeEnrollmentJob.enrollmentJobId,
+                                enrollmentPagination.page - 1,
+                                enrollmentPagination.pageSize,
+                                enrollmentRowStatusFilter,
+                              )
+                            }
+                            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 disabled:opacity-50"
+                          >
+                            Previous
+                          </button>
+                          <span className="font-medium text-slate-700">
+                            Page {enrollmentPagination.page} of {Math.max(1, Math.ceil(enrollmentPagination.total / enrollmentPagination.pageSize))}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={
+                              enrollmentPagination.page >= Math.max(1, Math.ceil(enrollmentPagination.total / enrollmentPagination.pageSize)) ||
+                              isLoadingEnrollmentRows
+                            }
+                            onClick={() =>
+                              void loadEnrollmentRows(
+                                activeEnrollmentBatchId,
+                                activeEnrollmentJob.enrollmentJobId,
+                                enrollmentPagination.page + 1,
+                                enrollmentPagination.pageSize,
+                                enrollmentRowStatusFilter,
+                              )
+                            }
+                            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 disabled:opacity-50"
+                          >
+                            Next
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
                   </div>
                 )}
               </div>
-            )}
+            ) : null}
           </div>
         </BatchModal>
       ) : null}

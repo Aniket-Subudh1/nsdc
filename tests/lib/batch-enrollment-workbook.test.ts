@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  BATCH_ENROLLMENT_PURPOSE_MULTI,
+  BATCH_ENROLLMENT_PURPOSE_SINGLE,
   buildBatchEnrollmentWorkbook,
+  formatBatchEnrollmentLabel,
   parseBatchEnrollmentWorkbook,
 } from "@/lib/batch-enrollment-workbook";
 import { readWorkbookSheetsFromArrayBuffer } from "@/lib/spreadsheet/node";
@@ -57,7 +60,16 @@ describe("batch enrollment workbook", () => {
 
     expect(parsed.hasLearnerSheet).toBe(true);
     expect(parsed.hasMetadataSheet).toBe(true);
-    expect(parsed.metadata).toEqual({ batchId: "bat_001", courseId: "course_001" });
+    expect(parsed.metadata).toEqual({
+      batchCode: "BATCH-001",
+      batchId: "bat_001",
+      batchName: "Retail Batch",
+      centerId: "",
+      centerName: "",
+      courseId: "course_001",
+      courseName: "Retail Sales Associate",
+      purpose: BATCH_ENROLLMENT_PURPOSE_SINGLE,
+    });
     expect(parsed.selectedRows).toEqual([
       { candidateId: "cand_001", errors: [], rowNumber: 2 },
     ]);
@@ -96,5 +108,36 @@ describe("batch enrollment workbook", () => {
       type: "list",
       formulae: ['"Yes,No"'],
     });
+  });
+
+  it("labels a batch from name and code", () => {
+    expect(formatBatchEnrollmentLabel({ batchCode: "BFP202609107701", batchName: "FY 26-27 B1" })).toBe(
+      "FY 26-27 B1 (BFP202609107701)",
+    );
+  });
+
+  it("stores multi-batch purpose and center metadata", async () => {
+    const buffer = await buildBatchEnrollmentWorkbook(
+      {
+        ...metadata,
+        batchCode: "MULTI",
+        batchId: "",
+        batchName: "Multiple batches",
+        centerId: "tc_001",
+        centerName: "Training Center 1",
+        purpose: BATCH_ENROLLMENT_PURPOSE_MULTI,
+      },
+      candidates,
+    );
+    const parsed = parseBatchEnrollmentWorkbook(
+      await readWorkbookSheetsFromArrayBuffer(buffer, { defaultValue: "" }),
+    );
+
+    expect(parsed.metadata.purpose).toBe(BATCH_ENROLLMENT_PURPOSE_MULTI);
+    expect(parsed.metadata.centerId).toBe("tc_001");
+    const ExcelJS = (await import("exceljs")).default;
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(buffer);
+    expect(workbook.getWorksheet("Instructions")?.getCell("A1").value).toBe("Fill multiple batches");
   });
 });

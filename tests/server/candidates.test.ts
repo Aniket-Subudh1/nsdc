@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   writeAuditLog: vi.fn(),
   candidateFindOne: vi.fn(),
   candidateFind: vi.fn(),
+  candidateCountDocuments: vi.fn(),
   candidateCreate: vi.fn(),
   candidateDeleteOne: vi.fn(),
   candidateUpdateOne: vi.fn(),
@@ -43,6 +44,7 @@ vi.mock("@/lib/server/models/candidate", () => ({
   CandidateModel: {
     findOne: mocks.candidateFindOne,
     find: mocks.candidateFind,
+    countDocuments: mocks.candidateCountDocuments,
     create: mocks.candidateCreate,
     updateOne: mocks.candidateUpdateOne,
     bulkWrite: mocks.candidateBulkWrite,
@@ -128,10 +130,11 @@ import {
   createCandidateImportJob,
   deleteCandidate,
   linkExistingSidhCandidate,
+  listCandidates,
   queueCandidateSyncBulk,
   queueCandidateSync,
 } from "@/lib/server/services/candidates";
-import { candidateImportSchema, createCandidateSchema } from "@/lib/server/validation";
+import { candidateImportSchema, candidateListQuerySchema, createCandidateSchema } from "@/lib/server/validation";
 
 function createSelectQuery<T>(value: T) {
   return {
@@ -1268,5 +1271,43 @@ describe("candidate services", () => {
     expect(result.skippedCount).toBe(1);
     expect(result.items[0]).toMatchObject({ candidateId: "cand_001", status: "skipped" });
     expect(mocks.syncJobInsertMany).not.toHaveBeenCalled();
+  });
+
+  it("hides completed learners from the default candidate list", async () => {
+    mocks.candidateFind.mockReturnValue({
+      sort: vi.fn().mockReturnValue({
+        skip: vi.fn().mockReturnValue({
+          limit: vi.fn().mockResolvedValue([]),
+        }),
+      }),
+    });
+    mocks.candidateCountDocuments.mockResolvedValue(0);
+
+    await listCandidates(actor as never, candidateListQuerySchema.parse({ page: 1, pageSize: 20 }));
+
+    expect(mocks.candidateFind).toHaveBeenCalledWith(
+      expect.objectContaining({ trainingStatus: { $ne: "completed" } }),
+    );
+    expect(mocks.candidateCountDocuments).toHaveBeenCalledWith(
+      expect.objectContaining({ trainingStatus: { $ne: "completed" } }),
+    );
+  });
+
+  it("lists only learners who already completed a course when asked", async () => {
+    mocks.candidateFind.mockReturnValue({
+      sort: vi.fn().mockReturnValue({
+        skip: vi.fn().mockReturnValue({
+          limit: vi.fn().mockResolvedValue([]),
+        }),
+      }),
+    });
+    mocks.candidateCountDocuments.mockResolvedValue(0);
+
+    await listCandidates(
+      actor as never,
+      candidateListQuerySchema.parse({ page: 1, pageSize: 20, completedCourse: "only" }),
+    );
+
+    expect(mocks.candidateFind).toHaveBeenCalledWith(expect.objectContaining({ trainingStatus: "completed" }));
   });
 });

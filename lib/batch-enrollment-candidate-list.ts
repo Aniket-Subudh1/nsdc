@@ -1,3 +1,8 @@
+import {
+  DEFAULT_COMPLETED_COURSE_LIST_MODE,
+  type CompletedCourseListMode,
+} from "@/lib/completed-course-list-filter";
+
 export const BATCH_ENROLLMENT_CANDIDATE_PAGE_SIZE = 50;
 
 export type BatchEnrollmentCandidateFilters = {
@@ -28,6 +33,7 @@ export const EMPTY_BATCH_ENROLLMENT_CANDIDATE_FILTERS: BatchEnrollmentCandidateF
 
 export function buildBatchEnrollmentCandidateQuery(input: {
   batchId: string;
+  completedCourse?: CompletedCourseListMode;
   filters: BatchEnrollmentCandidateFilters;
   page: number;
   pageSize?: number;
@@ -35,6 +41,7 @@ export function buildBatchEnrollmentCandidateQuery(input: {
 }) {
   const params = new URLSearchParams({
     eligibleForBatchId: input.batchId,
+    completedCourse: input.completedCourse ?? DEFAULT_COMPLETED_COURSE_LIST_MODE,
     page: String(input.page),
     pageSize: String(input.pageSize ?? BATCH_ENROLLMENT_CANDIDATE_PAGE_SIZE),
   });

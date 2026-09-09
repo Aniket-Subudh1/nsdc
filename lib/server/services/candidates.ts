@@ -8,6 +8,7 @@ import {
   resolveCandidateProgramId,
 } from "@/lib/candidate-field-options";
 import { normalizeCandidateDistrict, normalizeCandidateState } from "@/lib/candidate-location-options";
+import { applyCompletedCourseListFilter } from "@/lib/completed-course-list-filter";
 import { bustDashboardCaches } from "@/lib/server/cache/invalidation";
 import { ApiError } from "@/lib/server/http";
 import { createPrefixedId } from "@/lib/server/ids";
@@ -1638,6 +1639,8 @@ async function buildCandidateListFilter(actor: AuthSession, query: CandidateExpo
       userCenterId: query.centerId,
     });
   }
+
+  applyCompletedCourseListFilter(filter, query.completedCourse);
 
   appendRegisteredDateFilter(filter, query.registeredFrom, query.registeredTo);
 

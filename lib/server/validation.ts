@@ -18,6 +18,7 @@ import {
   resolveCandidateState,
 } from "@/lib/candidate-location-options";
 import { DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE } from "@/lib/batch-size";
+import { COMPLETED_COURSE_LIST_MODES } from "@/lib/completed-course-list-filter";
 import { BATCH_FEE_MIN_ERROR, calculateMinimumAssessmentDate, MIN_ASSESSMENT_DATE_ERROR } from "@/lib/sidh-batch-payload";
 import { z } from "zod";
 
@@ -814,6 +815,8 @@ export const linkExistingSidhCandidateSchema = z.object({
   dateOfBirth: z.string().date(),
 });
 
+export const completedCourseListModeSchema = z.enum(COMPLETED_COURSE_LIST_MODES).default("exclude");
+
 const candidateFilterQueryFields = {
   search: z.string().trim().optional(),
   programId: z.string().trim().optional(),
@@ -826,6 +829,7 @@ const candidateFilterQueryFields = {
   syncStatus: candidateSyncStatusSchema.optional(),
   registrationMode: registrationModeSchema.optional(),
   eligibleForBatchId: z.string().trim().optional(),
+  completedCourse: completedCourseListModeSchema,
   registeredFrom: z.string().date().optional(),
   registeredTo: z.string().date().optional(),
 } as const;

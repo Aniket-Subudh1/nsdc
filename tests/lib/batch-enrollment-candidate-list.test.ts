@@ -25,6 +25,7 @@ describe("batch enrollment candidate list", () => {
     });
 
     expect(Object.fromEntries(params)).toEqual({
+      completedCourse: "exclude",
       district: "GAJAPATI",
       eligibleForBatchId: "bat_001",
       page: "3",
@@ -48,10 +49,23 @@ describe("batch enrollment candidate list", () => {
     });
 
     expect(Object.fromEntries(params)).toEqual({
+      completedCourse: "exclude",
       eligibleForBatchId: "bat_001",
       page: "1",
       pageSize: "50",
     });
+  });
+
+  it("asks for learners who already completed a course", () => {
+    const params = buildBatchEnrollmentCandidateQuery({
+      batchId: "bat_001",
+      completedCourse: "only",
+      filters: EMPTY_BATCH_ENROLLMENT_CANDIDATE_FILTERS,
+      page: 1,
+      search: "",
+    });
+
+    expect(params.get("completedCourse")).toBe("only");
   });
 
   it("merges and removes only the current page selection", () => {

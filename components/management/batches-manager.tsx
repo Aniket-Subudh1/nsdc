@@ -4,6 +4,7 @@ import { startTransition, useCallback, useEffect, useMemo, useRef, useState } fr
 
 import {
   IconCalendar,
+  IconCertificate,
   IconCircleCheck,
   IconCloudUpload,
   IconDownload,
@@ -35,6 +36,10 @@ import {
   type BatchEnrollmentCandidateFilters,
   updateCandidatePageSelection,
 } from "@/lib/batch-enrollment-candidate-list";
+import {
+  DEFAULT_COMPLETED_COURSE_LIST_MODE,
+  type CompletedCourseListMode,
+} from "@/lib/completed-course-list-filter";
 import { formatSidhLifecycleLabel } from "@/lib/assessment-excel";
 import { formatUserDateTime } from "@/lib/format-datetime";
 import { DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE } from "@/lib/batch-size";
@@ -965,6 +970,9 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     total: 0,
   });
   const [showAdvancedAssignFilters, setShowAdvancedAssignFilters] = useState(false);
+  const [assignCompletedCourse, setAssignCompletedCourse] = useState<CompletedCourseListMode>(
+    DEFAULT_COMPLETED_COURSE_LIST_MODE,
+  );
   const [selectedCandidateIds, setSelectedCandidateIds] = useState<string[]>([]);
   const [isLoadingCandidates, setIsLoadingCandidates] = useState(false);
   const assignCandidateRequestId = useRef(0);
@@ -1372,11 +1380,13 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     setAssignCandidates([]);
     setAssignSearch("");
     setAssignFilters(EMPTY_BATCH_ENROLLMENT_CANDIDATE_FILTERS);
+    setAssignCompletedCourse(DEFAULT_COMPLETED_COURSE_LIST_MODE);
     setAssignCandidatePagination({
       page: 1,
       pageSize: BATCH_ENROLLMENT_CANDIDATE_PAGE_SIZE,
       total: 0,
     });
+    setIsLoadingCandidates(Boolean(batchId));
     setShowAdvancedAssignFilters(false);
     setCurrentEnrollmentJob(null);
     setEnrollmentRows([]);
@@ -1407,14 +1417,30 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
   function clearAssignFilters() {
     setAssignSearch("");
     setAssignFilters(EMPTY_BATCH_ENROLLMENT_CANDIDATE_FILTERS);
+    setAssignCompletedCourse(DEFAULT_COMPLETED_COURSE_LIST_MODE);
     setSelectedCandidateIds([]);
-    setAssignCandidatePagination((current) => ({ ...current, page: 1 }));
+    setAssignCandidates([]);
+    setAssignCandidatePagination((current) => ({ ...current, page: 1, total: 0 }));
+    if (assignBatchId) {
+      setIsLoadingCandidates(true);
+    }
+  }
+
+  function toggleAssignCompletedCourse() {
+    setAssignCompletedCourse((current) => (current === "only" ? DEFAULT_COMPLETED_COURSE_LIST_MODE : "only"));
+    setSelectedCandidateIds([]);
+    setAssignCandidates([]);
+    setAssignCandidatePagination((current) => ({ ...current, page: 1, total: 0 }));
+    if (assignBatchId) {
+      setIsLoadingCandidates(true);
+    }
   }
 
   const loadAssignableCandidates = useCallback(async (
     batchId: string,
     options: {
       clearSelection?: boolean;
+      completedCourse?: CompletedCourseListMode;
       filters?: BatchEnrollmentCandidateFilters;
       page?: number;
       search?: string;
@@ -1425,6 +1451,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     if (!batch) {
       setAssignCandidates([]);
       setAssignCandidatePagination((current) => ({ ...current, page: 1, total: 0 }));
+      setIsLoadingCandidates(false);
       return;
     }
 
@@ -1438,6 +1465,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     try {
       const params = buildBatchEnrollmentCandidateQuery({
         batchId,
+        completedCourse: options.completedCourse ?? assignCompletedCourse,
         filters: options.filters ?? EMPTY_BATCH_ENROLLMENT_CANDIDATE_FILTERS,
         page: options.page ?? 1,
         pageSize: BATCH_ENROLLMENT_CANDIDATE_PAGE_SIZE,
@@ -1463,7 +1491,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
         setIsLoadingCandidates(false);
       }
     }
-  }, [batches]);
+  }, [assignCompletedCourse, batches]);
 
   useEffect(() => {
     if (
@@ -1490,6 +1518,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     };
   }, [
     assignBatchId,
+    assignCompletedCourse,
     assignFilters,
     assignSearch,
     currentEnrollmentJob,
@@ -1563,6 +1592,9 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     setEnrollmentMode(mode);
     setBulkEnrollmentFile(null);
     setSelectedCandidateIds([]);
+    if (mode !== "manual") {
+      setAssignCompletedCourse(DEFAULT_COMPLETED_COURSE_LIST_MODE);
+    }
     resetStagedEnrollment();
 
     if ((mode === "bulk" || mode === "distribute") && assignBatch) {
@@ -1619,9 +1651,17 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     const generation = enrollmentRequestGeneration.current;
     setIsDownloadingEnrollmentWorkbook(true);
     try {
-      const response = await fetch(`/api/v1/batches/${assignBatchId}/enrollment-jobs/template`, {
-        credentials: "include",
-      });
+      const params = new URLSearchParams();
+      if (enrollmentMode === "manual" && assignCompletedCourse === "only") {
+        params.set("completedCourse", "only");
+      }
+      const query = params.toString();
+      const response = await fetch(
+        `/api/v1/batches/${assignBatchId}/enrollment-jobs/template${query ? `?${query}` : ""}`,
+        {
+          credentials: "include",
+        },
+      );
       if (!isCurrentEnrollmentGeneration(generation)) {
         return;
       }
@@ -3652,6 +3692,19 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  onClick={toggleAssignCompletedCourse}
+                  className={cn(
+                    "inline-flex h-10 items-center gap-2 rounded-xl border px-3 text-sm font-medium transition",
+                    assignCompletedCourse === "only"
+                      ? "border-amber-200 bg-amber-50 text-amber-800"
+                      : "border-slate-200 bg-white text-slate-700 hover:border-amber-200 hover:text-amber-800",
+                  )}
+                >
+                  <IconCertificate className="h-4 w-4" />
+                  Already completed a course
+                </button>
+                <button
+                  type="button"
                   onClick={() => setShowAdvancedAssignFilters((current) => !current)}
                   className={cn(
                     "inline-flex h-10 items-center gap-2 rounded-xl border px-3 text-sm font-medium transition",
@@ -3668,7 +3721,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     </span>
                   ) : null}
                 </button>
-                {activeAssignFilterCount > 0 || assignSearch ? (
+                {activeAssignFilterCount > 0 || assignSearch || assignCompletedCourse === "only" ? (
                   <button
                     type="button"
                     onClick={clearAssignFilters}
@@ -4194,9 +4247,20 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
               <div className="flex justify-center py-10 text-slate-400"><IconLoader2 className="h-6 w-6 animate-spin" /></div>
             ) : enrollmentMode !== "distribute" && !currentEnrollmentJob && assignableCandidates.length === 0 ? (
               <p className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">
-                No eligible learners found. Learners must be synced to SIDH and not enrolled in another batch that has not ended.
+                {assignCompletedCourse === "only"
+                  ? "No learners who already completed a course are eligible for this batch."
+                  : "No eligible learners found. Learners must be synced to SIDH and not enrolled in another batch that has not ended."}
               </p>
             ) : enrollmentMode !== "distribute" && !currentEnrollmentJob ? (
+              <div className="space-y-3">
+              {assignCompletedCourse === "only" ? (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3">
+                  <p className="text-sm font-semibold text-amber-950">Already completed a course</p>
+                  <p className="mt-1 text-xs text-amber-800">
+                    These learners already finished a course. They stay hidden from the main list unless you open this section.
+                  </p>
+                </div>
+              ) : null}
               <div className="overflow-hidden rounded-xl border border-slate-200">
                 <table className="w-full table-fixed text-sm">
                   <thead>
@@ -4280,6 +4344,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     </button>
                   </div>
                 </div>
+              </div>
               </div>
             ) : activeEnrollmentJob ? (
               <div className="space-y-3">

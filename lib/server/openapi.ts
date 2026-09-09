@@ -739,6 +739,13 @@ export function getOpenApiDocument() {
           type: "string",
           enum: ["not_queued", "queued", "processing", "synced", "failed", "manual_review", "linked"],
         },
+        CompletedCourseListMode: {
+          type: "string",
+          enum: ["exclude", "only", "include"],
+          default: "exclude",
+          description:
+            "exclude hides learners with trainingStatus=completed from the default list. only returns those completed learners. include returns everyone.",
+        },
         SyncJobStatus: {
           type: "string",
           enum: ["queued", "processing", "succeeded", "failed", "manual_review", "dead_letter"],
@@ -2538,6 +2545,7 @@ export function getOpenApiDocument() {
             { name: "referenceSectorName", in: "query", schema: { type: "string" }, description: "Filter learners by Sector (reference only)." },
             { name: "gender", in: "query", schema: { type: "string" } },
             { name: "eligibleForBatchId", in: "query", schema: { type: "string" }, description: "When set, returns only learners eligible for enrollment in the given batch." },
+            { name: "completedCourse", in: "query", schema: ref("CompletedCourseListMode"), description: "Default exclude hides learners who already completed a course." },
           ],
           responses: {
             200: successResponse("Candidates loaded", ref("CandidateListData")),
@@ -2940,7 +2948,10 @@ export function getOpenApiDocument() {
           description:
             'Returns an Excel workbook for the selected batch. Set "Enroll?" to Yes for learners to stage.',
           security: [{ cookieAuth: [] }],
-          parameters: [{ $ref: "#/components/parameters/BatchId" }],
+          parameters: [
+            { $ref: "#/components/parameters/BatchId" },
+            { name: "completedCourse", in: "query", schema: ref("CompletedCourseListMode") },
+          ],
           responses: {
             200: {
               description: "Batch enrollment workbook",

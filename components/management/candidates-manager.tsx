@@ -4,6 +4,7 @@ import { memo, startTransition, useEffect, useMemo, useState } from "react";
 
 import {
   IconArrowRight,
+  IconCertificate,
   IconChevronLeft,
   IconChevronRight,
   IconCircleCheck,
@@ -46,6 +47,10 @@ import {
   normalizeCandidateDistrict,
   normalizeCandidateState,
 } from "@/lib/candidate-location-options";
+import {
+  DEFAULT_COMPLETED_COURSE_LIST_MODE,
+  type CompletedCourseListMode,
+} from "@/lib/completed-course-list-filter";
 import { cn } from "@/lib/utils";
 import { formatUserDateTime } from "@/lib/format-datetime";
 
@@ -353,6 +358,7 @@ const emptyImportForm: ImportFormState = {
 
 type CandidateFilters = {
   centerId: string;
+  completedCourse: CompletedCourseListMode;
   district: string;
   gender: string;
   page: number;
@@ -474,6 +480,7 @@ const emptyLinkForm = {
 
 const initialCandidateFilters: CandidateFilters = {
   centerId: "",
+  completedCourse: DEFAULT_COMPLETED_COURSE_LIST_MODE,
   district: "",
   gender: "",
   page: 1,
@@ -721,6 +728,7 @@ function buildCandidateFilterQuery(filters: Pick<
   | "programId"
   | "registeredFrom"
   | "registeredTo"
+  | "completedCourse"
 >) {
   return buildQueryString({
     search: filters.search || undefined,
@@ -735,6 +743,7 @@ function buildCandidateFilterQuery(filters: Pick<
     programId: filters.programId || undefined,
     registeredFrom: filters.registeredFrom || undefined,
     registeredTo: filters.registeredTo || undefined,
+    completedCourse: filters.completedCourse || DEFAULT_COMPLETED_COURSE_LIST_MODE,
   });
 }
 
@@ -983,26 +992,58 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
   const [selectedSyncJobId, setSelectedSyncJobId] = useState<string | null>(null);
   const [selectedSyncJob, setSelectedSyncJob] = useState<SyncJobRecord | null>(null);
   const [processLimit, setProcessLimit] = useState("5");
-  const { revalidateKeys } = usePortalMutate();
+  const { revalidateKeys, revalidatePrefix } = usePortalMutate();
+  const sharedCandidateFilterQuery = useMemo(
+    () => ({
+      search: candidateFilters.search || undefined,
+      syncStatus: candidateFilters.syncStatus || undefined,
+      state: candidateFilters.state || undefined,
+      district: candidateFilters.district || undefined,
+      centerId: candidateFilters.centerId || undefined,
+      referenceCourseId: candidateFilters.referenceCourseId || undefined,
+      referenceSectorName: candidateFilters.referenceSectorName || undefined,
+      gender: candidateFilters.gender || undefined,
+      registrationMode: candidateFilters.registrationMode || undefined,
+      programId: candidateFilters.programId || undefined,
+      registeredFrom: candidateFilters.registeredFrom || undefined,
+      registeredTo: candidateFilters.registeredTo || undefined,
+    }),
+    [candidateFilters],
+  );
+  const showingCompletedCourse = candidateFilters.completedCourse === "only";
   const candidatesKey = useMemo(
     () =>
       swrKey("/api/v1/candidates", {
+        ...sharedCandidateFilterQuery,
+        completedCourse: candidateFilters.completedCourse,
         page: candidateFilters.page,
         pageSize: candidateFilters.pageSize,
-        search: candidateFilters.search || undefined,
-        syncStatus: candidateFilters.syncStatus || undefined,
-        state: candidateFilters.state || undefined,
-        district: candidateFilters.district || undefined,
-        centerId: candidateFilters.centerId || undefined,
-        referenceCourseId: candidateFilters.referenceCourseId || undefined,
-        referenceSectorName: candidateFilters.referenceSectorName || undefined,
-        gender: candidateFilters.gender || undefined,
-        registrationMode: candidateFilters.registrationMode || undefined,
-        programId: candidateFilters.programId || undefined,
-        registeredFrom: candidateFilters.registeredFrom || undefined,
-        registeredTo: candidateFilters.registeredTo || undefined,
       }),
-    [candidateFilters],
+    [candidateFilters.completedCourse, candidateFilters.page, candidateFilters.pageSize, sharedCandidateFilterQuery],
+  );
+  const defaultLearnersCountKey = useMemo(
+    () =>
+      showingCompletedCourse
+        ? swrKey("/api/v1/candidates", {
+            ...sharedCandidateFilterQuery,
+            completedCourse: "exclude",
+            page: 1,
+            pageSize: 1,
+          })
+        : null,
+    [sharedCandidateFilterQuery, showingCompletedCourse],
+  );
+  const completedLearnersCountKey = useMemo(
+    () =>
+      showingCompletedCourse
+        ? null
+        : swrKey("/api/v1/candidates", {
+            ...sharedCandidateFilterQuery,
+            completedCourse: "only",
+            page: 1,
+            pageSize: 1,
+          }),
+    [sharedCandidateFilterQuery, showingCompletedCourse],
   );
   const syncJobsKey = useMemo(
     () =>
@@ -1018,8 +1059,9 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
     error: candidatesSwrError,
     isLoading: candidatesLoading,
     isValidating: candidatesValidating,
-    mutate: mutateCandidates,
   } = useApiSWR<PagedCandidates>(candidatesKey);
+  const { data: defaultLearnersCountPage } = useApiSWR<PagedCandidates>(defaultLearnersCountKey);
+  const { data: completedLearnersCountPage } = useApiSWR<PagedCandidates>(completedLearnersCountKey);
   const {
     data: syncJobsPage,
     error: syncJobsSwrError,
@@ -1033,6 +1075,12 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
     pageSize: candidatePage?.pageSize ?? candidateFilters.pageSize,
     total: candidatePage?.total ?? 0,
   };
+  const defaultLearnerTotal = showingCompletedCourse
+    ? (defaultLearnersCountPage?.total ?? null)
+    : candidatePagination.total;
+  const completedLearnerTotal = showingCompletedCourse
+    ? candidatePagination.total
+    : (completedLearnersCountPage?.total ?? null);
   const syncJobs = syncJobsPage?.items ?? [];
   const syncPagination = {
     page: syncJobsPage?.page ?? syncFilters.page,
@@ -1154,13 +1202,28 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
 
   function applySyncFilter(status: string) {
     setActiveTab("all_candidates");
-    setCandidateFilters((current) => ({ ...current, page: 1, syncStatus: status }));
+    setCandidateFilters((current) => ({
+      ...current,
+      completedCourse: DEFAULT_COMPLETED_COURSE_LIST_MODE,
+      page: 1,
+      syncStatus: status,
+    }));
   }
 
   function clearLearnerFilters() {
     setActiveTab("all_candidates");
     setSearchDraft("");
     setCandidateFilters({ ...initialCandidateFilters });
+  }
+
+  function showCompletedCourseLearners() {
+    setActiveTab("all_candidates");
+    setSelectedCandidateIds([]);
+    setCandidateFilters((current) => ({
+      ...current,
+      completedCourse: current.completedCourse === "only" ? DEFAULT_COMPLETED_COURSE_LIST_MODE : "only",
+      page: 1,
+    }));
   }
 
   function updateCandidateFilters(patch: Partial<CandidateFilters>) {
@@ -1235,7 +1298,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
 
   async function refreshVisibleData() {
     try {
-      await Promise.all([mutateCandidates(), mutateSyncJobs(), revalidateKeys("/api/v1/dashboard/summary")]);
+      await Promise.all([revalidatePrefix("/api/v1/candidates"), mutateSyncJobs(), revalidateKeys("/api/v1/dashboard/summary")]);
 
       if (currentImportJob) {
         await loadImportRows(
@@ -1703,12 +1766,12 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
       </div>
 
       {/* Stat cards */}
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <StatCard
-          active={activeTab === "all_candidates" && !candidateFilters.syncStatus && !candidateFilters.search}
+          active={activeTab === "all_candidates" && !candidateFilters.syncStatus && !candidateFilters.search && !showingCompletedCourse}
           icon={<IconUsers className="h-5 w-5" />}
           label="Total learners"
-          value={loadState.isInitialLoading ? null : candidatePagination.total}
+          value={loadState.isInitialLoading ? null : defaultLearnerTotal}
           onClick={clearLearnerFilters}
         />
         <StatCard
@@ -1724,6 +1787,13 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
           label="Needs attention"
           value={loadState.isInitialLoading ? null : needsAttentionCount}
           onClick={() => applySyncFilter("failed")}
+        />
+        <StatCard
+          active={activeTab === "all_candidates" && showingCompletedCourse}
+          icon={<IconCertificate className="h-5 w-5" />}
+          label="Already completed a course"
+          value={loadState.isInitialLoading ? null : completedLearnerTotal}
+          onClick={showCompletedCourseLearners}
         />
         <StatCard
           active={activeTab === "skill_india_queue"}
@@ -1766,6 +1836,14 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
         <div className={cn("p-4 sm:p-5 md:p-6 transition-opacity", loadState.isRefreshing && "opacity-70")}>
           {activeTab === "all_candidates" ? (
             <div className="space-y-4">
+              {showingCompletedCourse ? (
+                <div className="rounded-2xl border border-amber-200 bg-amber-50/70 px-4 py-3">
+                  <p className="text-sm font-semibold text-amber-950">Already completed a course</p>
+                  <p className="mt-1 text-xs text-amber-800">
+                    These learners already finished a course. They stay hidden from the main list unless you open this section.
+                  </p>
+                </div>
+              ) : null}
               <WorkflowBanner onGoToSync={() => switchTab("skill_india_queue")} />
 
               {/* Sticky bulk action bar */}
@@ -1884,7 +1962,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                         </span>
                       ) : null}
                     </button>
-                    {activeCandidateFilterCount > 0 ? (
+                    {activeCandidateFilterCount > 0 || showingCompletedCourse ? (
                       <button
                         type="button"
                         onClick={clearLearnerFilters}
@@ -2106,7 +2184,13 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                   <IconLoader2 className="h-6 w-6 animate-spin" />
                 </div>
               ) : candidates.length === 0 ? (
-                <EmptyState message="No learners match your filters. Register one, import from Excel, or link an existing NSDC_SIDH ID." />
+                <EmptyState
+                  message={
+                    showingCompletedCourse
+                      ? "No learners who already completed a course match these filters."
+                      : "No learners match your filters. Register one, import from Excel, or link an existing NSDC_SIDH ID."
+                  }
+                />
               ) : (
                 <>
                   <div className="hidden overflow-x-auto rounded-2xl border border-slate-200 md:block">

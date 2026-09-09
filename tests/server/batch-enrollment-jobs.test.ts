@@ -242,11 +242,27 @@ describe("batch enrollment workbook service", () => {
       expect.objectContaining({
         candidateId: { $nin: ["cand_existing", "cand_current_batch"] },
         sidhCandidateId: { $exists: true, $ne: null, $nin: [""] },
+        trainingStatus: { $ne: "completed" },
       }),
     );
     expect(mocks.candidateFind).toHaveBeenCalledWith(
       expect.objectContaining({
         candidateId: { $nin: ["cand_existing", "cand_current_batch"] },
+        trainingStatus: { $ne: "completed" },
+      }),
+    );
+  });
+
+  it("downloads only learners who already completed a course when asked", async () => {
+    const learner = candidate(1);
+    mocks.candidateCountDocuments.mockResolvedValue(1);
+    mocks.candidateFind.mockReturnValue(sortedLimitedLeanQuery([learner]));
+
+    await buildBatchEnrollmentTemplate(actor as never, "bat_001", { completedCourse: "only" });
+
+    expect(mocks.candidateCountDocuments).toHaveBeenCalledWith(
+      expect.objectContaining({
+        trainingStatus: "completed",
       }),
     );
   });
@@ -422,6 +438,9 @@ describe("batch enrollment workbook service", () => {
     expect(template.total).toBe(2);
     expect(workbook.getWorksheet("Instructions")?.getCell("A1").value).toBe("Fill multiple batches");
     expect(workbook.getWorksheet("Metadata")?.getCell("B2").value).toBe(BATCH_ENROLLMENT_PURPOSE_MULTI);
+    expect(mocks.candidateCountDocuments).toHaveBeenCalledWith(
+      expect.objectContaining({ trainingStatus: { $ne: "completed" } }),
+    );
   });
 
   it("allocates selected learners across remaining batch seats", async () => {

@@ -1,6 +1,7 @@
 import { apiError } from "@/lib/server/http";
 import { buildBatchEnrollmentTemplate } from "@/lib/server/services/batch-enrollment-jobs";
 import { requireAuth } from "@/lib/server/services/session";
+import { completedCourseListModeSchema } from "@/lib/server/validation";
 
 export const runtime = "nodejs";
 
@@ -16,7 +17,9 @@ export async function GET(request: Request, context: RouteContext) {
   try {
     const session = await requireAuth(request);
     const { batchId } = await context.params;
-    const { buffer, fileName, total } = await buildBatchEnrollmentTemplate(session, batchId);
+    const url = new URL(request.url);
+    const completedCourse = completedCourseListModeSchema.parse(url.searchParams.get("completedCourse") || undefined);
+    const { buffer, fileName, total } = await buildBatchEnrollmentTemplate(session, batchId, { completedCourse });
 
     return new Response(new Uint8Array(buffer), {
       status: 200,

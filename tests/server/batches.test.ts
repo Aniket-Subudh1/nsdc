@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
   candidateUpdateMany: vi.fn(),
   candidateUpdateOne: vi.fn(),
   connectToDatabase: vi.fn(),
+  courseFind: vi.fn(),
   courseFindOne: vi.fn(),
   programFindOne: vi.fn(),
   schemeFindOne: vi.fn(),
@@ -125,6 +126,7 @@ vi.mock("@/lib/server/models/candidate", () => ({
 
 vi.mock("@/lib/server/models/course", () => ({
   CourseModel: {
+    find: mocks.courseFind,
     findOne: mocks.courseFindOne,
   },
 }));
@@ -164,6 +166,7 @@ import {
   markBatchAssessedOnSidh,
   refreshBatchSidhLifecycleStatus,
   linkBatchToSidh,
+  listBatches,
   processQueuedBatchSyncJobs,
   processQueuedEnrollmentSyncJobs,
   queueBatchSync,
@@ -336,6 +339,40 @@ describe("batch services", () => {
       skillingCategoryName: "NSDC Market led programme",
       skillingCategoryScheme: "Fee Based",
     });
+  });
+
+  it("returns the linked course name in batch lists even after the course validity expired", async () => {
+    const batches = [
+      createBatchDocument({ batchId: "bat_expired", courseId: "cor_expired" }),
+      createBatchDocument({ batchId: "bat_missing", courseId: "cor_missing" }),
+    ];
+    mocks.batchFind.mockReturnValue({
+      sort: vi.fn().mockReturnValue({
+        skip: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue(batches) }),
+      }),
+    });
+    mocks.batchCountDocuments.mockResolvedValue(batches.length);
+    mocks.courseFind.mockReturnValue(
+      createSelectQuery([
+        {
+          courseId: "cor_expired",
+          courseName: "Certificate in Mushroom Farming",
+          sidhCourseId: "FeeSchCor_96678",
+          validityEndDate: new Date("2026-09-30T00:00:00.000Z"),
+        },
+      ]),
+    );
+
+    const result = await listBatches(actor as never, { page: 1, pageSize: 25 } as never);
+
+    expect(mocks.courseFind).toHaveBeenCalledWith({ courseId: { $in: ["cor_expired", "cor_missing"] } });
+    expect(result.items[0]).toMatchObject({
+      courseId: "cor_expired",
+      courseName: "Certificate in Mushroom Farming",
+      sidhCourseId: "FeeSchCor_96678",
+      courseValidityEndDate: "2026-09-30",
+    });
+    expect(result.items[1]).toMatchObject({ courseId: "cor_missing", courseName: null, sidhCourseId: null });
   });
 
   it("rejects invalid course validity windows during batch creation", async () => {

@@ -136,6 +136,10 @@ type BatchListItem = {
   candidateCount: number;
   centerId: string;
   courseId: string;
+  /** Resolved server-side, so it stays visible after the course mapping expires. */
+  courseName?: string | null;
+  courseValidityEndDate?: string | null;
+  sidhCourseId?: string | null;
   endDate: string | null;
   endTime: string;
   fee: number;
@@ -469,6 +473,18 @@ function formatDate(value: string | null | undefined) {
 
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+}
+
+/** Server-resolved name first; the portal-options course list only contains courses valid today. */
+function resolveBatchCourseName(
+  batch: Pick<BatchListItem, "courseId" | "courseName">,
+  courseMap: Map<string, CourseOption>,
+) {
+  return batch.courseName ?? courseMap.get(batch.courseId)?.courseName ?? null;
+}
+
+function isBatchCourseExpired(batch: Pick<BatchListItem, "courseValidityEndDate">) {
+  return Boolean(batch.courseValidityEndDate && batch.courseValidityEndDate < new Date().toISOString().slice(0, 10));
 }
 
 function isSidhVerifiedCandidate(candidate: CandidateOption) {
@@ -2996,7 +3012,8 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredBatches.map((batch) => {
-                    const course = courseMap.get(batch.courseId);
+                    const courseName = resolveBatchCourseName(batch, courseMap);
+                    const courseExpired = isBatchCourseExpired(batch);
                     return (
                       <tr key={batch.batchId} className="hover:bg-slate-50/60">
                         <td className="min-w-0 px-4 py-3">
@@ -3006,7 +3023,8 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                           <p className="truncate text-xs text-slate-400">{batch.batchCode}</p>
                         </td>
                         <td className="min-w-0 px-4 py-3">
-                          <p className="truncate text-slate-700" title={course?.courseName}>{course?.courseName ?? "—"}</p>
+                          <p className="truncate text-slate-700" title={courseName ?? undefined}>{courseName ?? "—"}</p>
+                          {courseExpired ? <p className="truncate text-[11px] text-slate-400">Course validity expired</p> : null}
                         </td>
                         <td className="px-4 py-3">
                           {batch.sidhBatchId ? (
@@ -3095,13 +3113,16 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
 
             <div className="space-y-2 p-3 xl:hidden">
               {filteredBatches.map((batch) => {
-                const course = courseMap.get(batch.courseId);
+                const courseName = resolveBatchCourseName(batch, courseMap);
                 return (
                   <div key={batch.batchId} className="rounded-2xl border border-slate-200 bg-white p-3">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <p className="truncate font-medium text-slate-900">{batch.batchName ?? batch.batchCode}</p>
-                        <p className="truncate text-xs text-slate-500">{course?.courseName}</p>
+                        <p className="truncate text-xs text-slate-500">
+                          {courseName ?? "—"}
+                          {isBatchCourseExpired(batch) ? " · course validity expired" : ""}
+                        </p>
                       </div>
                       <StatusBadge tone={getSyncTone(batch)} value={getSyncLabel(batch)} />
                     </div>
@@ -3592,7 +3613,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
               <div className="grid gap-2 rounded-2xl border border-sky-100 bg-sky-50/60 p-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
                 <div>
                   <p className="text-xs font-medium text-slate-500">Course</p>
-                  <p className="mt-0.5 font-semibold text-slate-900">{courseMap.get(assignBatch.courseId)?.courseName ?? assignBatch.courseId}</p>
+                  <p className="mt-0.5 font-semibold text-slate-900">{resolveBatchCourseName(assignBatch, courseMap) ?? assignBatch.courseId}</p>
                 </div>
                 <div>
                   <p className="text-xs font-medium text-slate-500">Training center</p>

@@ -303,6 +303,7 @@ const emptyCourseForm = {
   sidhCourseId: "",
   totalHours: "",
   trainingPerDayHours: "",
+  validFrom: "",
   validUntil: "",
 };
 
@@ -745,6 +746,7 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
         sidhCourseId: course.sidhCourseId || course.courseCode,
         totalHours: String(course.totalHours ?? ""),
         trainingPerDayHours: String(course.trainingPerDayHours ?? ""),
+        validFrom: course.validityStartDate ? course.validityStartDate.slice(0, 10) : "",
         validUntil: course.validityEndDate ? course.validityEndDate.slice(0, 10) : "",
       });
     }
@@ -845,7 +847,6 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
   async function handleCourseSave(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setIsSaving(true);
-    const validityStartDate = courseForm.approvalDate || new Date().toISOString().slice(0, 10);
     const payload = {
       approvalDate: courseForm.approvalDate || undefined,
       approvalStatus: courseForm.approvalStatus,
@@ -860,7 +861,8 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
       totalHours: Number(courseForm.totalHours),
       trainingPerDayHours: Number(courseForm.trainingPerDayHours),
       validityEndDate: courseForm.validUntil,
-      validityStartDate,
+      // SIDH course "Duration" start. Never derived from the approval date: SIDH validity can begin earlier.
+      validityStartDate: courseForm.validFrom,
       ...(selectedCourse ? { currentVersion: selectedCourse.version } : {}),
     };
 
@@ -3003,16 +3005,28 @@ function CourseModal({
               required
             />
           </FormField>
-          <FormField label="Valid Until">
+          <FormField label="Valid From (SIDH)">
+            <input
+              type="date"
+              value={form.validFrom}
+              max={form.validUntil || undefined}
+              onChange={(e) => setForm((current) => ({ ...current, validFrom: e.target.value }))}
+              className={inputCls}
+              required
+            />
+          </FormField>
+          <FormField label="Valid Until (SIDH)">
             <input
               type="date"
               value={form.validUntil}
+              min={form.validFrom || undefined}
               onChange={(e) => setForm((current) => ({ ...current, validUntil: e.target.value }))}
               className={inputCls}
               required
             />
             <p className="mt-1 text-xs text-slate-500">
-              Single expiry date for the SIDH course mapping. Validity starts from the approval date (or today if blank).
+              Copy both dates from the &quot;Duration&quot; on the SIDH course card. Update them whenever SIDH renews the course.
+              Batches can only be scheduled inside this window.
             </p>
           </FormField>
           <FormField label="Short Form">

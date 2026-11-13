@@ -12,6 +12,7 @@ export const COURSE_IMPORT_TEMPLATE_HEADERS = [
   "Approval Status",
   "Approval Date",
   "Total Hours",
+  "Valid From",
   "Valid Until",
   "Short Form",
 ] as const;
@@ -74,6 +75,8 @@ function buildSampleImportRow(options: CourseImportTemplateOptions) {
           return [header, "01/01/2026"];
         case "Total Hours":
           return [header, 320];
+        case "Valid From":
+          return [header, "19/10/2026"];
         case "Valid Until":
           return [header, "31/12/2028"];
         case "Short Form":

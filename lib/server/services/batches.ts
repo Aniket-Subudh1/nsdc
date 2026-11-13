@@ -457,7 +457,30 @@ function serializeBatchCandidate(batchCandidate: ServiceBatchCandidate, candidat
   };
 }
 
-function serializeBatch(batch: ServiceBatch, syncState?: ServiceBatchSyncState | null, candidates?: Array<ReturnType<typeof serializeBatchCandidate>>) {
+type BatchCourseSummary = Pick<ServiceCourse, "courseId" | "courseName" | "sidhCourseId" | "validityEndDate">;
+
+const BATCH_COURSE_SUMMARY_FIELDS = { courseId: 1, courseName: 1, sidhCourseId: 1, validityEndDate: 1 } as const;
+
+/**
+ * Course names for batch responses. Deliberately unfiltered by status/validity: a batch must keep
+ * showing its course after the course mapping expires (portal-options only lists courses valid today).
+ */
+async function loadBatchCourseSummaries(courseIds: string[]) {
+  const uniqueIds = [...new Set(courseIds.filter(Boolean))];
+  if (uniqueIds.length === 0) {
+    return new Map<string, BatchCourseSummary>();
+  }
+
+  const courses = (await CourseModel.find({ courseId: { $in: uniqueIds } }).select(BATCH_COURSE_SUMMARY_FIELDS)) as BatchCourseSummary[];
+  return new Map(courses.map((course) => [course.courseId, course]));
+}
+
+function serializeBatch(
+  batch: ServiceBatch,
+  syncState?: ServiceBatchSyncState | null,
+  candidates?: Array<ReturnType<typeof serializeBatchCandidate>>,
+  course?: BatchCourseSummary | null,
+) {
   return {
     id: batch.batchId,
     batchId: batch.batchId,
@@ -465,6 +488,9 @@ function serializeBatch(batch: ServiceBatch, syncState?: ServiceBatchSyncState |
     batchName: batch.batchName ?? null,
     batchSize: resolveBatchSize(batch.batchSize),
     courseId: batch.courseId,
+    courseName: course?.courseName ?? null,
+    sidhCourseId: course?.sidhCourseId ?? null,
+    courseValidityEndDate: toIsoDate(course?.validityEndDate)?.slice(0, 10) ?? null,
     schemeId: batch.schemeId,
     centerId: batch.centerId,
     startDate: toIsoDate(batch.startDate)?.slice(0, 10) ?? null,
@@ -1546,9 +1572,10 @@ export async function listBatches(actor: AuthSession, query: BatchListQuery): Pr
     ? ((await BatchSyncStateModel.find({ batchId: { $in: batches.map((item) => item.batchId) } })) as ServiceBatchSyncState[])
     : [];
   const syncStateMap = new Map(syncStates.map((item) => [item.batchId, item]));
+  const courseMap = await loadBatchCourseSummaries(batches.map((batch) => batch.courseId));
 
   return {
-    items: batches.map((batch) => serializeBatch(batch, syncStateMap.get(batch.batchId))),
+    items: batches.map((batch) => serializeBatch(batch, syncStateMap.get(batch.batchId), undefined, courseMap.get(batch.courseId))),
     page: query.page,
     pageSize: query.pageSize,
     total,
@@ -1560,12 +1587,13 @@ export async function getBatch(actor: AuthSession, batchId: string) {
   ensureCanReadBatches(actor);
 
   const batch = await loadBatchWithScope(actor, batchId);
-  const [syncState, roster] = await Promise.all([
+  const [syncState, roster, courseMap] = await Promise.all([
     ensureBatchSyncState(batch.batchId),
     loadBatchRoster(batch.batchId),
+    loadBatchCourseSummaries([batch.courseId]),
   ]);
 
-  return serializeBatch(batch, syncState, roster.serialized);
+  return serializeBatch(batch, syncState, roster.serialized, courseMap.get(batch.courseId));
 }
 
 export async function addCandidatesToBatch(actor: AuthSession, batchId: string, input: AddCandidatesToBatchInput, requestId?: string) {

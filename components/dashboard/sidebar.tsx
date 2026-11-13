@@ -65,8 +65,37 @@ export function SidebarDemo({
   return (
     <div className={cn("flex h-screen w-full flex-col overflow-hidden bg-slate-50 md:flex-row")}>
       <Sidebar open={open} setOpen={setOpen}>
+<<<<<<< Updated upstream
         <SidebarBody className="justify-between gap-6">
           <SidebarContent links={links} userName={userName} />
+=======
+        <SidebarBody className="justify-between gap-10">
+          <div className="flex flex-1 flex-col overflow-x-hidden overflow-y-auto">
+            {open ? <Logo /> : <LogoIcon />}
+            <div className="mt-8 flex flex-col gap-2">
+              {links.map((link, idx) => (
+                <SidebarLink key={idx} link={link} />
+              ))}
+            </div>
+          </div>
+          <div>
+            <SidebarLink
+              link={{
+                label: "Profile",
+                href: "#",
+                icon: (
+                  <Image
+                    src="/avatar-placeholder.png"
+                    className="h-7 w-7 shrink-0 rounded-full"
+                    width={50}
+                    height={50}
+                    alt="Avatar"
+                  />
+                ),
+              }}
+            />
+          </div>
+>>>>>>> Stashed changes
         </SidebarBody>
       </Sidebar>
       <main className="flex min-h-0 flex-1 flex-col overflow-y-auto">{children}</main>

@@ -21,7 +21,7 @@ const courseImportRowSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ["valid", "invalid", "duplicate", "committed", "skipped"],
+      enum: ["valid", "invalid", "duplicate", "update", "committed", "updated", "skipped"],
       default: "invalid",
       index: true,
     },
@@ -87,6 +87,11 @@ const courseImportJobSchema = new mongoose.Schema(
       default: 0,
     },
     duplicateRows: {
+      type: Number,
+      default: 0,
+    },
+    /** Rows matching an existing course whose SIDH validity dates changed (re-import renews dates). */
+    updateRows: {
       type: Number,
       default: 0,
     },

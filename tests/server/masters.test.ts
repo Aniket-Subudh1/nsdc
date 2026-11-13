@@ -226,6 +226,84 @@ describe("masters service", () => {
     });
   });
 
+  it("stores the SIDH validity start date instead of the later approval date", async () => {
+    mocks.courseFindOne.mockReturnValueOnce(createSelectQuery(null)).mockResolvedValueOnce(null);
+    mocks.courseCreate.mockImplementation(async (doc: Record<string, unknown>) => ({
+      ...doc,
+      createdAt: new Date("2026-11-12T00:00:00.000Z"),
+      updatedAt: new Date("2026-11-12T00:00:00.000Z"),
+      version: 1,
+    }));
+
+    const result = await createCourse(actor as never, {
+      approvalDate: "2026-11-12",
+      approvalStatus: "approved",
+      associatedQpOrJobRole: "Qp-Nos Not Matching",
+      courseName: "Certificate in Maize Cultivator",
+      jobRoleMappingType: "JOB_ROLE",
+      minimumAge: 0,
+      nsqfLevel: "N/A",
+      price: 0,
+      programIds: ["prg_001"],
+      schemeIds: ["sch_001"],
+      sectorId: "sec_001",
+      shortForm: "MC",
+      sidhCourseId: "FeeSchCor_96662",
+      status: "active",
+      trainingHours: 12,
+      trainingPerDayHours: 6,
+      validityEndDate: "2027-01-19",
+      validityStartDate: "2026-10-19",
+    } as never);
+
+    expect(mocks.courseCreate.mock.calls[0]?.[0]).toMatchObject({
+      approvalDate: new Date("2026-11-12"),
+      validityEndDate: new Date("2027-01-19"),
+      validityStartDate: new Date("2026-10-19"),
+    });
+    expect(result.validityStartDate?.slice(0, 10)).toBe("2026-10-19");
+  });
+
+  it("renews course validity dates on update and keeps them independent of the approval date", async () => {
+    const save = vi.fn().mockResolvedValue(undefined);
+    const courseDocument = {
+      approvalDate: new Date("2026-11-12T00:00:00.000Z"),
+      approvalStatus: "approved",
+      associatedQpOrJobRole: "Qp-Nos Not Matching",
+      courseId: "cor_maize",
+      courseName: "Certificate in Maize Cultivator",
+      createdAt: new Date("2026-11-12T00:00:00.000Z"),
+      internalCourseCode: "FeeSchCor_96662",
+      jobRoleMappingType: "JOB_ROLE",
+      minimumAge: 0,
+      nsqfLevel: "N/A",
+      price: 0,
+      programIds: ["prg_001"],
+      qpCode: "Qp-Nos Not Matching",
+      save,
+      schemeIds: ["sch_001"],
+      sectorId: "sec_001",
+      sidhCourseId: "FeeSchCor_96662",
+      status: "active",
+      trainingHours: 12,
+      updatedAt: new Date("2026-11-12T00:00:00.000Z"),
+      validityEndDate: new Date("2027-01-19T00:00:00.000Z"),
+      validityStartDate: new Date("2026-11-12T00:00:00.000Z"),
+      validity: 69,
+      version: 1,
+    };
+
+    mocks.courseFindOne.mockResolvedValueOnce(courseDocument).mockReturnValueOnce(createSelectQuery(null));
+
+    await updateCourse(actor as never, "cor_maize", { validityStartDate: "2026-10-19" });
+
+    expect(courseDocument.validityStartDate).toEqual(new Date("2026-10-19"));
+    expect(courseDocument.validityEndDate).toEqual(new Date("2027-01-19T00:00:00.000Z"));
+    expect(courseDocument.approvalDate).toEqual(new Date("2026-11-12T00:00:00.000Z"));
+    expect(courseDocument.validity).toBe(93);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects overlapping active course mappings", async () => {
     mocks.courseFindOne.mockReturnValueOnce(createSelectQuery({ courseId: "cor_existing" }));
 

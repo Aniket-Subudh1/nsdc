@@ -25,6 +25,7 @@ function buildSampleImportRow(options: CourseImportTemplateOptions) {
     "Approved",
     "01/01/2026",
     320,
+    "19/10/2026",
     "31/12/2028",
     "MC",
   ];

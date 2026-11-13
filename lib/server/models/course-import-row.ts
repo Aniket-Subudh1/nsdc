@@ -28,7 +28,7 @@ const courseImportRowSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ["valid", "invalid", "duplicate", "committed", "skipped"],
+      enum: ["valid", "invalid", "duplicate", "update", "committed", "updated", "skipped"],
       default: "invalid",
       index: true,
     },

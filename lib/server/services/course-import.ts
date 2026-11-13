@@ -9,7 +9,7 @@ import { SchemeModel } from "@/lib/server/models/scheme";
 import { SectorModel } from "@/lib/server/models/sector";
 import { canManageMasters, getPermissionsForRoles } from "@/lib/server/rbac";
 import { writeAuditLog } from "@/lib/server/services/audit";
-import { createCourse } from "@/lib/server/services/masters";
+import { createCourse, updateCourse } from "@/lib/server/services/masters";
 import { type AuthSession } from "@/lib/server/services/session";
 import { parseUserDateInput } from "@/lib/server/sidh-payload";
 import { readWorkbookSheetsFromArrayBuffer } from "@/lib/spreadsheet/node";
@@ -27,6 +27,7 @@ type CourseImportJobLike = {
   duplicateRows: number;
   fileName: string;
   importJobId: string;
+  updateRows?: number | null;
   invalidRows: number;
   rows?: unknown;
   status: string;
@@ -205,7 +206,18 @@ function mapImportRowToCourseInput(row: Record<string, unknown>, maps: MasterLoo
 
   const sidhCourseId = normalizeWhitespace(getCellValue(row, ["SIDH Course ID", "SidhCourseId", "Course ID", "CourseId"]));
   const approvalDate = parseImportDate(getCellValue(row, ["Approval Date", "ApprovalDate"]));
+  const validityStartDate = parseImportDate(getCellValue(row, ["Valid From", "ValidFrom", "Validity Start Date", "ValidityStartDate"]));
   const validityEndDate = parseImportDate(getCellValue(row, ["Valid Until", "ValidUntil", "Validity End Date", "ValidityEndDate"]));
+
+  // SIDH course "Duration" start. Never fall back to the approval date: SIDH validity often starts earlier,
+  // and batches dated before the stored start are rejected.
+  if (!validityStartDate) {
+    throw new ApiError(
+      400,
+      "IMPORT_FIELD_REQUIRED",
+      "Valid From is required (start of the SIDH course Duration). Re-download the latest template if the column is missing.",
+    );
+  }
 
   return createCourseSchema.parse({
     sectorId,
@@ -221,6 +233,7 @@ function mapImportRowToCourseInput(row: Record<string, unknown>, maps: MasterLoo
     totalHours: getCellValue(row, ["Total Hours", "TotalHours", "Training Hours", "TrainingHours"]),
     approvalStatus: normalizeApprovalStatus(getCellValue(row, ["Approval Status", "ApprovalStatus"])),
     approvalDate: approvalDate || undefined,
+    validityStartDate,
     validityEndDate,
     shortForm: normalizeWhitespace(getCellValue(row, ["Short Form", "ShortForm"])),
   });
@@ -237,22 +250,34 @@ function buildDuplicateKey(input: Pick<CreateCourseInput, "sidhCourseId" | "cour
   };
 }
 
-async function findExistingCourseDuplicate(input: CreateCourseInput) {
+/**
+ * Existing course for an import row, matched by course code only (not by dates), so a re-import with
+ * renewed SIDH validity dates finds the course and updates it instead of skipping it.
+ */
+async function findExistingCourseForImport(input: CreateCourseInput) {
   const sidhCourseId = normalizeWhitespace(input.sidhCourseId ?? input.courseCode);
   const internalCourseCode = normalizeWhitespace(input.internalCourseCode) || sidhCourseId;
-  const validityStartDate = parseImportDate(input.validityStartDate ?? input.approvalDate) || new Date().toISOString().slice(0, 10);
-  const validityEndDate = parseImportDate(input.validityEndDate);
 
   return CourseModel.findOne({
-    $or: [
-      { internalCourseCode },
-      {
-        sidhCourseId,
-        validityStartDate: new Date(`${validityStartDate}T00:00:00.000Z`),
-        validityEndDate: new Date(`${validityEndDate}T00:00:00.000Z`),
-      },
-    ],
-  }).select({ courseId: 1 });
+    $or: [{ internalCourseCode }, { sidhCourseId }],
+  })
+    .sort({ validityEndDate: -1 })
+    .select({ courseId: 1, validityStartDate: 1, validityEndDate: 1 }) as unknown as Promise<{
+    courseId: string;
+    validityEndDate: Date;
+    validityStartDate: Date;
+  } | null>;
+}
+
+function toDateKey(value: Date | null | undefined) {
+  return value ? value.toISOString().slice(0, 10) : "";
+}
+
+function hasValidityChanged(
+  existing: { validityEndDate: Date; validityStartDate: Date },
+  input: Pick<CreateCourseInput, "validityEndDate" | "validityStartDate">,
+) {
+  return toDateKey(existing.validityStartDate) !== input.validityStartDate || toDateKey(existing.validityEndDate) !== input.validityEndDate;
 }
 
 function serializeImportJob(job: CourseImportJobLike) {
@@ -265,6 +290,7 @@ function serializeImportJob(job: CourseImportJobLike) {
     validRows: job.validRows,
     invalidRows: job.invalidRows,
     duplicateRows: job.duplicateRows,
+    updateRows: job.updateRows ?? 0,
     committedRows: job.committedRows,
     committedAt: toIsoDate(job.committedAt),
     createdAt: toIsoDate(job.createdAt),
@@ -399,6 +425,7 @@ export async function createCourseImportJob(
   let validRows = 0;
   let invalidRows = 0;
   let duplicateRows = 0;
+  let updateRows = 0;
 
   for (const [index, rawRow] of rawRows.entries()) {
     const rowNumber = index + 2;
@@ -408,9 +435,8 @@ export async function createCourseImportJob(
     try {
       courseInput = mapImportRowToCourseInput(rawRow, lookupMaps);
       const duplicateKey = buildDuplicateKey(courseInput);
-      const existing = await findExistingCourseDuplicate(courseInput);
 
-      if (existing || seenDuplicateKeys.has(duplicateKey.mappingKey) || seenDuplicateKeys.has(duplicateKey.internalCourseCode.toLowerCase())) {
+      if (seenDuplicateKeys.has(duplicateKey.mappingKey) || seenDuplicateKeys.has(duplicateKey.internalCourseCode.toLowerCase())) {
         duplicateRows += 1;
         rows.push({
           rowId,
@@ -418,13 +444,8 @@ export async function createCourseImportJob(
           raw: rawRow,
           normalized: courseInput,
           status: "duplicate",
-          errors: [{
-            field: "sidhCourseId",
-            message: existing
-              ? `Matches existing course ${existing.courseId}`
-              : "Matches another row in this import",
-          }],
-          duplicateOfCourseId: existing?.courseId ?? null,
+          errors: [{ field: "sidhCourseId", message: "Matches another row in this import" }],
+          duplicateOfCourseId: null,
           courseId: null,
         });
         continue;
@@ -432,6 +453,34 @@ export async function createCourseImportJob(
 
       seenDuplicateKeys.add(duplicateKey.mappingKey);
       seenDuplicateKeys.add(duplicateKey.internalCourseCode.toLowerCase());
+
+      const existing = await findExistingCourseForImport(courseInput);
+
+      if (existing) {
+        const changed = hasValidityChanged(existing, courseInput);
+        if (changed) {
+          updateRows += 1;
+        } else {
+          duplicateRows += 1;
+        }
+        rows.push({
+          rowId,
+          rowNumber,
+          raw: rawRow,
+          normalized: courseInput,
+          status: changed ? "update" : "duplicate",
+          errors: [{
+            field: "validityStartDate",
+            message: changed
+              ? `Will update validity of existing course ${existing.courseId}: ${toDateKey(existing.validityStartDate)} → ${toDateKey(existing.validityEndDate)} becomes ${courseInput.validityStartDate} → ${courseInput.validityEndDate}`
+              : `Matches existing course ${existing.courseId} with the same validity dates`,
+          }],
+          duplicateOfCourseId: existing.courseId,
+          courseId: null,
+        });
+        continue;
+      }
+
       validRows += 1;
       rows.push({
         rowId,
@@ -466,6 +515,7 @@ export async function createCourseImportJob(
     validRows,
     invalidRows,
     duplicateRows,
+    updateRows,
     committedRows: 0,
     rows: [],
     createdByUserId: actor.user.id,
@@ -478,7 +528,7 @@ export async function createCourseImportJob(
     actorUserId: actor.user.id,
     entityType: "course_import",
     entityId: job.importJobId,
-    metadata: { fileName, totalRows: rawRows.length, validRows, invalidRows, duplicateRows },
+    metadata: { fileName, totalRows: rawRows.length, validRows, invalidRows, duplicateRows, updateRows },
     requestId,
   });
 
@@ -537,6 +587,28 @@ export async function listCourseImportRows(
   return listEmbeddedImportRows(job, page, pageSize, status);
 }
 
+/** "valid" rows create a course; "update" rows only renew validity (and approval date) on the matched course. */
+async function commitImportRow(actor: AuthSession, row: { duplicateOfCourseId?: unknown; normalized?: unknown; status?: unknown }) {
+  const courseInput = createCourseSchema.parse(row.normalized);
+
+  if (row.status === "update") {
+    const courseId = typeof row.duplicateOfCourseId === "string" ? row.duplicateOfCourseId : "";
+    if (!courseId) {
+      throw new ApiError(400, "IMPORT_UPDATE_TARGET_MISSING", "Matched course is missing for this update row");
+    }
+
+    await updateCourse(actor, courseId, {
+      validityStartDate: courseInput.validityStartDate,
+      validityEndDate: courseInput.validityEndDate,
+      ...(courseInput.approvalDate ? { approvalDate: courseInput.approvalDate } : {}),
+    });
+    return { courseId, status: "updated" as const };
+  }
+
+  const createdCourse = await createCourse(actor, courseInput);
+  return { courseId: createdCourse.courseId, status: "committed" as const };
+}
+
 export async function commitCourseImportJob(actor: AuthSession, importJobId: string, requestId?: string) {
   await connectToDatabase();
   ensureCanWriteMasters(actor);
@@ -557,7 +629,7 @@ export async function commitCourseImportJob(actor: AuthSession, importJobId: str
     const COMMIT_BATCH_SIZE = 100;
 
     while (true) {
-      const batch = await CourseImportRowModel.find({ importJobId, status: "valid" })
+      const batch = await CourseImportRowModel.find({ importJobId, status: { $in: ["valid", "update"] } })
         .sort({ rowNumber: 1 })
         .limit(COMMIT_BATCH_SIZE)
         .lean();
@@ -568,16 +640,15 @@ export async function commitCourseImportJob(actor: AuthSession, importJobId: str
 
       for (const row of batch) {
         try {
-          const courseInput = createCourseSchema.parse(row.normalized);
-          const createdCourse = await createCourse(actor, courseInput);
+          const outcome = await commitImportRow(actor, row);
 
           committedRows += 1;
           await CourseImportRowModel.updateOne(
             { rowId: row.rowId },
             {
               $set: {
-                status: "committed",
-                courseId: createdCourse.courseId,
+                status: outcome.status,
+                courseId: outcome.courseId,
               },
             },
           );
@@ -603,19 +674,18 @@ export async function commitCourseImportJob(actor: AuthSession, importJobId: str
     const updatedRows: Array<Record<string, unknown>> = [];
 
     for (const row of Array.from(job.rows as unknown as Array<Record<string, unknown>>)) {
-      if (row.status !== "valid") {
+      if (row.status !== "valid" && row.status !== "update") {
         updatedRows.push(row);
         continue;
       }
 
       try {
-        const courseInput = createCourseSchema.parse(row.normalized);
-        const createdCourse = await createCourse(actor, courseInput);
+        const outcome = await commitImportRow(actor, row);
         committedRows += 1;
         updatedRows.push({
           ...row,
-          status: "committed",
-          courseId: createdCourse.courseId,
+          status: outcome.status,
+          courseId: outcome.courseId,
         });
       } catch (error) {
         updatedRows.push({

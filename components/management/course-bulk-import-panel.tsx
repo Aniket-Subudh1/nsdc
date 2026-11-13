@@ -30,6 +30,8 @@ type CourseImportJobRecord = {
   invalidRows: number;
   status: string;
   totalRows: number;
+  /** Rows matching an existing course whose SIDH validity dates changed. */
+  updateRows?: number;
   validRows: number;
 };
 
@@ -50,7 +52,7 @@ type PagedImportRows = {
   total: number;
 };
 
-type ImportRowStatusFilter = "" | "duplicate" | "invalid" | "valid";
+type ImportRowStatusFilter = "" | "duplicate" | "invalid" | "update" | "valid";
 
 const pageSizeOptions = [10, 25, 50, 100];
 const inputClassName =
@@ -70,6 +72,7 @@ const IMPORT_FIELD_LABELS: Record<string, string> = {
   totalHours: "Total hours",
   trainingPerDayHours: "Training per day (hours)",
   validityEndDate: "Valid until",
+  validityStartDate: "Valid from",
 };
 
 function formatImportError(error: { field?: string; message: string }) {
@@ -86,10 +89,16 @@ function formatImportStatusLabel(status: string) {
   const labels: Record<string, string> = {
     duplicate: "Duplicate",
     invalid: "Has errors",
+    update: "Updates dates",
+    updated: "Dates updated",
     valid: "Ready to save",
   };
 
   return labels[status] ?? status.split("_").map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(" ");
+}
+
+function isValidityUpdateRow(row: Pick<CourseImportRowRecord, "status">) {
+  return row.status === "update" || row.status === "updated";
 }
 
 function formatImportDisplayRowNumber(rowNumber: number) {
@@ -108,6 +117,7 @@ function extractCourseImportPreview(normalized: Record<string, unknown>) {
     totalHours: String(normalized.totalHours ?? "Not provided"),
     trainingPerDayHours: String(normalized.trainingPerDayHours ?? "Not provided"),
     validityEndDate: String(normalized.validityEndDate ?? "Not provided"),
+    validityStartDate: String(normalized.validityStartDate ?? "Not provided"),
   };
 }
 
@@ -339,7 +349,7 @@ export default function CourseBulkImportPanel({ onImportCommitted }: CourseBulkI
               ) : (
                 <IconCircleCheck className="h-4 w-4" />
               )}
-              Save valid rows
+              Save ready rows
             </button>
           ) : null}
         </div>
@@ -353,7 +363,7 @@ export default function CourseBulkImportPanel({ onImportCommitted }: CourseBulkI
               <p className="text-xs text-slate-500">
                 {currentImportJob.status === "committed"
                   ? `${currentImportJob.committedRows} course${currentImportJob.committedRows === 1 ? "" : "s"} saved to the catalog`
-                  : `${currentImportJob.validRows} of ${currentImportJob.totalRows} rows are ready to save`}
+                  : `${currentImportJob.validRows} new and ${currentImportJob.updateRows ?? 0} validity update${(currentImportJob.updateRows ?? 0) === 1 ? "" : "s"} ready out of ${currentImportJob.totalRows} rows`}
               </p>
             </div>
             {currentImportJob.status === "committed" ? (
@@ -362,9 +372,10 @@ export default function CourseBulkImportPanel({ onImportCommitted }: CourseBulkI
               </span>
             ) : null}
           </div>
-          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
             <ImportStat label="Total in file" value={currentImportJob.totalRows} />
             <ImportStat label="Ready to save" value={currentImportJob.validRows} tone="success" />
+            <ImportStat label="Updates dates" value={currentImportJob.updateRows ?? 0} tone="info" />
             <ImportStat label="Need fixes" value={currentImportJob.invalidRows} tone="danger" />
             <ImportStat label="Duplicates" value={currentImportJob.duplicateRows} tone="warning" />
           </div>
@@ -400,6 +411,7 @@ export default function CourseBulkImportPanel({ onImportCommitted }: CourseBulkI
               [
                 { count: currentImportJob.totalRows, label: "All rows", value: "" },
                 { count: currentImportJob.validRows, label: "Ready to save", value: "valid" },
+                { count: currentImportJob.updateRows ?? 0, label: "Updates dates", value: "update" },
                 { count: currentImportJob.invalidRows, label: "Need fixes", value: "invalid" },
                 { count: currentImportJob.duplicateRows, label: "Duplicates", value: "duplicate" },
               ] as const
@@ -464,7 +476,9 @@ export default function CourseBulkImportPanel({ onImportCommitted }: CourseBulkI
                     </div>
                   </div>
                   {row.errors.length > 0 ? (
-                    <p className="text-xs text-rose-600">{formatImportError(row.errors[0])}</p>
+                    <p className={cn("text-xs", isValidityUpdateRow(row) ? "text-sky-700" : "text-rose-600")}>
+                      {formatImportError(row.errors[0])}
+                    </p>
                   ) : null}
                 </button>
               );
@@ -495,7 +509,7 @@ function ImportStat({
   value,
 }: {
   label: string;
-  tone?: "danger" | "success" | "warning";
+  tone?: "danger" | "info" | "success" | "warning";
   value: React.ReactNode;
 }) {
   const toneClass =
@@ -505,7 +519,9 @@ function ImportStat({
         ? "border-emerald-200 bg-emerald-50"
         : tone === "warning"
           ? "border-amber-200 bg-amber-50"
-          : "border-slate-200 bg-slate-50";
+          : tone === "info"
+            ? "border-sky-200 bg-sky-50"
+            : "border-slate-200 bg-slate-50";
 
   return (
     <div className={cn("rounded-xl border px-3 py-2.5", toneClass)}>
@@ -517,13 +533,15 @@ function ImportStat({
 
 function ImportStatusPill({ status }: { status: string }) {
   const toneClass =
-    status === "valid"
+    status === "valid" || status === "committed"
       ? "bg-emerald-100 text-emerald-700"
-      : status === "duplicate"
-        ? "bg-amber-100 text-amber-700"
-        : status === "invalid"
-          ? "bg-rose-100 text-rose-700"
-          : "bg-slate-100 text-slate-700";
+      : status === "update" || status === "updated"
+        ? "bg-sky-100 text-sky-700"
+        : status === "duplicate"
+          ? "bg-amber-100 text-amber-700"
+          : status === "invalid"
+            ? "bg-rose-100 text-rose-700"
+            : "bg-slate-100 text-slate-700";
 
   return (
     <span className={cn("rounded-full px-2.5 py-1 text-xs font-medium", toneClass)}>
@@ -631,11 +649,19 @@ function CourseImportRowModal({ onClose, row }: { onClose: () => void; row: Cour
               <DetailField label="Total hours" value={details.totalHours} />
               <DetailField label="Approval status" value={details.approvalStatus} />
               <DetailField label="Approval date" value={details.approvalDate} />
+              <DetailField label="Valid from" value={details.validityStartDate} />
               <DetailField label="Valid until" value={details.validityEndDate} />
               <DetailField label="Short form" value={details.shortForm} />
             </div>
 
-            {row.errors.length > 0 ? (
+            {isValidityUpdateRow(row) ? (
+              <div className="rounded-xl border border-sky-200 bg-sky-50 px-3 py-3 text-sm text-sky-800">
+                {row.errors.map((error, index) => (
+                  <p key={`${row.rowId}-modal-update-${index}`}>{error.message}</p>
+                ))}
+                <p className="mt-1 text-xs text-sky-700">Only the validity dates (and approval date, if given) are changed on save.</p>
+              </div>
+            ) : row.errors.length > 0 ? (
               <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-3">
                 <p className="text-xs font-semibold uppercase tracking-wider text-rose-800">Issues to fix</p>
                 <ul className="mt-2 space-y-1.5 text-sm text-rose-700">

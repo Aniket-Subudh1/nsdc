@@ -90,7 +90,7 @@ export default function BulkSidhLinkPanel({ onLinked }: { onLinked: () => Promis
           onClick={() =>
             void run("template", async () => {
               const options = await apiFetch<CandidateImportTemplateOptions>("/api/v1/candidates/imports/template/options");
-              await downloadCandidateLinkTemplateWorkbook("link_sidh_learners.xlsx", options.centerNames);
+              await downloadCandidateLinkTemplateWorkbook("link_sidh_learners.xlsx", options);
             })
           }
           className="mt-3 inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition hover:border-sky-300 hover:text-sky-700 disabled:opacity-60"

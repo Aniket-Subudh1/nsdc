@@ -3,6 +3,7 @@ import type { CandidateImportTemplateOptions } from "@/lib/candidate-import-temp
 import { CourseModel } from "@/lib/server/models/course";
 import { SectorModel } from "@/lib/server/models/sector";
 import { TrainingCenterModel } from "@/lib/server/models/training-center";
+import { listLearnerProgramNames } from "@/lib/server/services/learner-programs";
 import { type AuthSession } from "@/lib/server/services/session";
 
 export type { CandidateImportTemplateOptions };
@@ -34,7 +35,8 @@ function uniqueSortedNames(values: string[]) {
 }
 
 export async function listCandidateImportTemplateOptions(actor: AuthSession): Promise<CandidateImportTemplateOptions> {
-  const [centers, courses, sectors] = await Promise.all([
+  const [programNames, centers, courses, sectors] = await Promise.all([
+    listLearnerProgramNames(),
     TrainingCenterModel.find({
       ...getTemplateCenterFilter(actor),
       status: "active",
@@ -86,6 +88,7 @@ export async function listCandidateImportTemplateOptions(actor: AuthSession): Pr
   const sectorNames = Object.keys(coursesBySector).sort((left, right) => left.localeCompare(right));
 
   return {
+    programNames,
     centerNames: uniqueSortedNames(centers.map((center) => String(center.centerName ?? ""))),
     courseNames: uniqueSortedNames(courses.map((course) => String(course.courseName ?? ""))),
     sectorNames,

@@ -2,6 +2,7 @@
 
 import { useMemo } from "react";
 
+import { CANDIDATE_PROGRAM_OPTIONS } from "@/lib/candidate-field-options";
 import { useApiSWR } from "@/lib/client/use-api-swr";
 
 export type PortalOptionsProgram = {
@@ -46,6 +47,7 @@ export type PortalOptionsCenter = {
 };
 
 export type PortalOptions = {
+  learnerPrograms?: string[];
   programs: PortalOptionsProgram[];
   sectors: PortalOptionsSector[];
   schemes: PortalOptionsScheme[];
@@ -66,6 +68,10 @@ export function usePortalOptions() {
     revalidateOnMount: true,
   });
 
+  const learnerPrograms = useMemo<string[]>(
+    () => data?.learnerPrograms ?? [...CANDIDATE_PROGRAM_OPTIONS],
+    [data?.learnerPrograms],
+  );
   const programs = useMemo(() => data?.programs ?? [], [data?.programs]);
   const sectors = useMemo(() => data?.sectors ?? [], [data?.sectors]);
   const schemes = useMemo(() => data?.schemes ?? [], [data?.schemes]);
@@ -80,6 +86,7 @@ export function usePortalOptions() {
     error,
     isLoading,
     isValidating,
+    learnerPrograms,
     mutate,
     programs,
     schemes,

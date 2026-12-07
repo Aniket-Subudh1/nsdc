@@ -9,6 +9,7 @@ import { CourseModel } from "@/lib/server/models/course";
 import { SectorModel } from "@/lib/server/models/sector";
 import { TrainingCenterModel } from "@/lib/server/models/training-center";
 import { ApiError } from "@/lib/server/http";
+import { listLearnerProgramNames } from "@/lib/server/services/learner-programs";
 import { type AuthSession } from "@/lib/server/services/session";
 
 type CountMap = Record<string, number>;
@@ -1597,6 +1598,7 @@ export function buildProgramLearnerBreakdown(
     ongoingLearners?: number;
     syncedLearners?: number;
   }>,
+  programNames: readonly string[] = CANDIDATE_PROGRAM_OPTIONS,
 ) {
   const counts = new Map<string, { completedLearners: number; learnerCount: number; ongoingLearners: number; syncedLearners: number }>();
   for (const row of rows) {
@@ -1604,7 +1606,7 @@ export function buildProgramLearnerBreakdown(
     counts.set(key, addProgramCounts(counts.get(key) ?? emptyProgramCounts(), row));
   }
 
-  const programs = CANDIDATE_PROGRAM_OPTIONS.map((program) => {
+  const programs = programNames.map((program) => {
     const row = counts.get(program) ?? emptyProgramCounts();
     return {
       completedLearners: row.completedLearners,
@@ -1654,6 +1656,7 @@ async function computeDashboardSummary(actor: AuthSession): Promise<DashboardSum
     recentActivity,
     centerOverview,
     platformOverview,
+    programNames,
   ] = await Promise.all([
     CandidateModel.countDocuments(centerFilter),
     BatchModel.countDocuments({ ...centerFilter, status: "active" }),
@@ -1715,6 +1718,7 @@ async function computeDashboardSummary(actor: AuthSession): Promise<DashboardSum
     loadRecentActivity(scopedCenterFilter, centerFilter),
     scopedCenterFilter ? buildCenterOverview(centerFilter) : Promise.resolve(null),
     scopedCenterFilter ? Promise.resolve(null) : buildPlatformOverview(),
+    listLearnerProgramNames(),
   ]);
 
   const centerNameById = await resolveCenterDisplayNames(topCenterRows.map((row) => row._id));
@@ -1743,7 +1747,7 @@ async function computeDashboardSummary(actor: AuthSession): Promise<DashboardSum
     learnerProgress,
     enrollmentStatus,
     topCenters,
-    programs: buildProgramLearnerBreakdown(programRows),
+    programs: buildProgramLearnerBreakdown(programRows, programNames),
     centerOverview,
     platformOverview,
     recentActivity: recentActivity.map((entry) => ({

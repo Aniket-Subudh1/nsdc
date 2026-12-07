@@ -1,4 +1,4 @@
-import { CANDIDATE_PROGRAM_OPTIONS, toCandidateProgram } from "@/lib/candidate-field-options";
+import { matchLearnerProgram } from "@/lib/candidate-field-options";
 import { buildCacheKey, buildCacheScope, cachedJson, resolveCacheTtlSeconds } from "@/lib/server/cache/redis-cache";
 import { connectToDatabase } from "@/lib/server/mongodb";
 import { BatchCandidateModel } from "@/lib/server/models/batch-candidate";
@@ -9,6 +9,7 @@ import { ProgramModel } from "@/lib/server/models/program";
 import { SectorModel } from "@/lib/server/models/sector";
 import { TrainingCenterModel } from "@/lib/server/models/training-center";
 import { ApiError } from "@/lib/server/http";
+import { listLearnerProgramNames } from "@/lib/server/services/learner-programs";
 import { type AuthSession } from "@/lib/server/services/session";
 
 export type EnrollmentAnalyticsFilters = {
@@ -104,16 +105,20 @@ type BatchProgramEnrollmentRow = {
   synced: number;
 };
 
-function resolveLearnerProgramId(programId: string | null, masterProgramNameById: Map<string, string>) {
+function resolveLearnerProgramId(
+  programId: string | null,
+  masterProgramNameById: Map<string, string>,
+  programs: readonly string[],
+) {
   const id = String(programId ?? "").trim();
-  return toCandidateProgram(masterProgramNameById.get(id) ?? id) ?? OTHER_LEARNER_PROGRAM.programId;
+  return matchLearnerProgram(masterProgramNameById.get(id) ?? id, programs) ?? OTHER_LEARNER_PROGRAM.programId;
 }
 
 /**
  * Counts enrollments per batch and learner program. The program saved on the enrollment wins, so a learner
  * who later moves to another program keeps their earlier batches under the program they were in at the time.
  */
-async function loadEnrollmentsByBatchAndProgram(batchIds: string[]) {
+export async function loadEnrollmentsByBatchAndProgram(batchIds: string[], programs: readonly string[]) {
   const enrollmentsByBatch = new Map<string, Map<string, EnrollmentCounts>>();
   if (batchIds.length === 0) {
     return enrollmentsByBatch;
@@ -153,7 +158,7 @@ async function loadEnrollmentsByBatchAndProgram(batchIds: string[]) {
     ...new Set(
       rows
         .map((row) => String(row._id.programId ?? "").trim())
-        .filter((id) => id && !toCandidateProgram(id)),
+        .filter((id) => id && !matchLearnerProgram(id, programs)),
     ),
   ];
   const masterPrograms =
@@ -165,7 +170,7 @@ async function loadEnrollmentsByBatchAndProgram(batchIds: string[]) {
   const masterProgramNameById = new Map(masterPrograms.map((program) => [program.programId, program.name]));
 
   for (const row of rows) {
-    const programId = resolveLearnerProgramId(row._id.programId, masterProgramNameById);
+    const programId = resolveLearnerProgramId(row._id.programId, masterProgramNameById, programs);
     const byProgram = enrollmentsByBatch.get(row._id.batchId) ?? new Map<string, EnrollmentCounts>();
     const existing = byProgram.get(programId) ?? { enrolled: 0, synced: 0 };
     byProgram.set(programId, {
@@ -178,7 +183,7 @@ async function loadEnrollmentsByBatchAndProgram(batchIds: string[]) {
   return enrollmentsByBatch;
 }
 
-function sumEnrollments(byProgram: Map<string, EnrollmentCounts> | undefined, programId?: string): EnrollmentCounts {
+export function sumEnrollments(byProgram: Map<string, EnrollmentCounts> | undefined, programId?: string): EnrollmentCounts {
   const total = { enrolled: 0, synced: 0 };
   for (const [key, counts] of byProgram ?? []) {
     if (!programId || key === programId) {
@@ -264,7 +269,8 @@ export async function computeDashboardEnrollmentAnalytics(
     ...new Set(allBatches.map((b) => b.centerId).filter((id) => !isSyntheticCenter(id))),
   ];
 
-  const [allCourses, allCenters] = await Promise.all([
+  const [programs, allCourses, allCenters] = await Promise.all([
+    listLearnerProgramNames(),
     allCourseIds.length > 0
       ? CourseModel.find({ courseId: { $in: allCourseIds } })
           .select({ courseId: 1, courseName: 1, sectorId: 1 })
@@ -288,7 +294,7 @@ export async function computeDashboardEnrollmentAnalytics(
           .select({ sectorId: 1, name: 1, code: 1 })
           .lean()
       : Promise.resolve([]),
-    loadEnrollmentsByBatchAndProgram(allBatches.map((b) => b.batchId)),
+    loadEnrollmentsByBatchAndProgram(allBatches.map((b) => b.batchId), programs),
   ]);
 
   const sectorById = new Map(allSectors.map((s) => [s.sectorId, s]));
@@ -304,7 +310,7 @@ export async function computeDashboardEnrollmentAnalytics(
     byProgram.has(OTHER_LEARNER_PROGRAM.programId),
   );
   const availablePrograms: Array<{ programId: string; programName: string }> = [
-    ...CANDIDATE_PROGRAM_OPTIONS.map((program) => ({ programId: program, programName: program })),
+    ...programs.map((program) => ({ programId: program, programName: program })),
     ...(hasOtherProgramLearners ? [{ ...OTHER_LEARNER_PROGRAM }] : []),
   ];
 

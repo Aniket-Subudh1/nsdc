@@ -904,16 +904,7 @@ export function getOpenApiDocument() {
             program: {
               type: "string",
               nullable: true,
-              enum: [
-                "NSQF School",
-                "Fee-Based",
-                "CSR",
-                "SFS - Skill for Success",
-                "ITI",
-                "Diploma",
-                "Farmer",
-                "Farmer - Upskilling",
-              ],
+              description: "Learner program name: a default such as Farmer or CSR, or one added through /masters/learner-programs.",
             },
             programId: { type: "string" },
             centerId: { type: "string" },
@@ -943,16 +934,7 @@ export function getOpenApiDocument() {
           properties: {
             program: {
               type: "string",
-              enum: [
-                "NSQF School",
-                "Fee-Based",
-                "CSR",
-                "SFS - Skill for Success",
-                "ITI",
-                "Diploma",
-                "Farmer",
-                "Farmer - Upskilling",
-              ],
+              description: "Learner program name: a default such as Farmer or CSR, or one added through /masters/learner-programs.",
             },
             personalDetails: ref("CandidateRegistrationPersonalDetails"),
             contactDetails: ref("CandidateRegistrationContactDetails"),
@@ -985,6 +967,15 @@ export function getOpenApiDocument() {
             total: { type: "integer", minimum: 0 },
           },
         },
+        LearnerProgram: {
+          type: "object",
+          required: ["learnerProgramId", "name", "learnerCount"],
+          properties: {
+            learnerProgramId: { type: "string", nullable: true, description: "Null for default programs." },
+            name: { type: "string" },
+            learnerCount: { type: "integer", minimum: 0 },
+          },
+        },
         LinkExistingSidhCandidateRequest: {
           type: "object",
           required: ["programId", "centerId", "sidhCandidateId", "mobileNumber", "fullName", "dateOfBirth"],
@@ -1003,7 +994,7 @@ export function getOpenApiDocument() {
         CandidateImportRequest: {
           type: "object",
           required: ["file"],
-          description: "Upload the Skill India candidate workbook. The current UI downloads a generated candidate_details.xlsx template; the accepted headers are Name Prefix, Full Name, Gender, DOB, Father's Name, Guardian's Name, Email, Phone, Country Code, State, District, Program, Center Name, Sector (reference only), and Course (reference only). Full Name maps to personalDetails.firstName (legacy First Name headers are still accepted). Name Prefix must be Mr, Mrs, Ms, or Mx. Gender must be Male, Female, or Transgender. Program must be one of the eight supported program categories. Sector and Course are reference-only fields; after choosing a sector, the course dropdown lists only courses for that sector.",
+          description: "Upload the Skill India candidate workbook. The current UI downloads a generated candidate_details.xlsx template; the accepted headers are Name Prefix, Full Name, Gender, DOB, Father's Name, Guardian's Name, Email, Phone, Country Code, State, District, Program, Center Name, Sector (reference only), and Course (reference only). Full Name maps to personalDetails.firstName (legacy First Name headers are still accepted). Name Prefix must be Mr, Mrs, Ms, or Mx. Gender must be Male, Female, or Transgender. Program must be one of the learner programs (see /masters/learner-programs). Sector and Course are reference-only fields; after choosing a sector, the course dropdown lists only courses for that sector.",
           properties: {
             file: { type: "string", format: "binary" },
             programId: { type: "string", description: "Optional internal program scope. Defaults to candidate_registration when omitted." },
@@ -2069,6 +2060,57 @@ export function getOpenApiDocument() {
           },
         },
       },
+      "/masters/learner-programs": {
+        get: {
+          tags: ["Masters"],
+          summary: "List learner programs with their learner counts (admin only)",
+          security: [{ cookieAuth: [] }],
+          responses: {
+            200: successResponse("Learner programs loaded", { type: "array", items: ref("LearnerProgram") }),
+            401: errorResponse("Authentication required"),
+            403: errorResponse("Forbidden"),
+          },
+        },
+        post: {
+          tags: ["Masters"],
+          summary: "Add a learner program (admin only)",
+          security: [{ cookieAuth: [] }],
+          requestBody: {
+            required: true,
+            content: jsonContent({
+              type: "object",
+              required: ["name"],
+              properties: { name: { type: "string", minLength: 2, maxLength: 60 } },
+            }),
+          },
+          responses: {
+            201: successResponse("Learner program added", ref("LearnerProgram")),
+            400: errorResponse("Validation failed"),
+            401: errorResponse("Authentication required"),
+            403: errorResponse("Forbidden"),
+            409: errorResponse("Program already exists"),
+          },
+        },
+      },
+      "/masters/learner-programs/{learnerProgramId}": {
+        delete: {
+          tags: ["Masters"],
+          summary: "Delete an added learner program that has no learners (admin only)",
+          security: [{ cookieAuth: [] }],
+          parameters: [{ name: "learnerProgramId", in: "path", required: true, schema: { type: "string" } }],
+          responses: {
+            200: successResponse("Learner program deleted", {
+              type: "object",
+              required: ["learnerProgramId", "name"],
+              properties: { learnerProgramId: { type: "string" }, name: { type: "string" } },
+            }),
+            401: errorResponse("Authentication required"),
+            403: errorResponse("Forbidden"),
+            404: errorResponse("Program not found"),
+            409: errorResponse("Program has learners"),
+          },
+        },
+      },
       "/masters/programs/{programId}": {
         patch: {
           tags: ["Masters"],
@@ -2842,6 +2884,25 @@ export function getOpenApiDocument() {
             403: errorResponse("Forbidden"),
             404: errorResponse("Candidate not found"),
             409: errorResponse("Sync already queued or not required"),
+          },
+        },
+      },
+      "/batches/exports": {
+        get: {
+          tags: ["Batches"],
+          summary: "Download every batch in the caller's visible scope as an Excel list",
+          security: [{ cookieAuth: [] }],
+          responses: {
+            200: {
+              description: "Excel batch list",
+              content: {
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+                  schema: { type: "string", format: "binary" },
+                },
+              },
+            },
+            401: errorResponse("Authentication required"),
+            403: errorResponse("Forbidden"),
           },
         },
       },

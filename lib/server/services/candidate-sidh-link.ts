@@ -1,4 +1,4 @@
-import { CANDIDATE_PROGRAM_ERROR, toCandidateProgram } from "@/lib/candidate-field-options";
+import { buildCandidateProgramError, matchLearnerProgram, toCandidateProgram } from "@/lib/candidate-field-options";
 import { MAX_CANDIDATE_LINK_ROWS } from "@/lib/candidate-link-template-excel";
 import type { CandidateLinkOutcome, CandidateLinkResult, CandidateLinkRowResult } from "@/lib/candidate-link-types";
 import { bustDashboardCaches } from "@/lib/server/cache/invalidation";
@@ -26,6 +26,7 @@ import {
   resolveScopedCenterFilter,
   serializeCandidate,
 } from "@/lib/server/services/candidates";
+import { listLearnerProgramNames } from "@/lib/server/services/learner-programs";
 import { type AuthSession } from "@/lib/server/services/session";
 import { parseUserDateInput } from "@/lib/server/sidh-payload";
 import { type LinkExistingSidhCandidateInput } from "@/lib/server/validation";
@@ -201,14 +202,21 @@ function buildLinkedLearner(actor: AuthSession, input: LinkInput) {
 }
 
 /** Keeps a learner's earlier batches under the program they were in before it changes. */
-async function keepProgramOnEarlierEnrollments(existing: ExistingLearner, nextProgramId: string) {
+async function keepProgramOnEarlierEnrollments(
+  existing: ExistingLearner,
+  nextProgramId: string,
+  programs: readonly string[],
+) {
   if (existing.programId === nextProgramId) {
     return;
   }
 
   const previousProgram =
     toCandidateProgram(existing.programId) ??
-    toCandidateProgram((await ProgramModel.findOne({ programId: existing.programId }).select({ name: 1 }))?.name);
+    matchLearnerProgram(
+      (await ProgramModel.findOne({ programId: existing.programId }).select({ name: 1 }))?.name,
+      programs,
+    );
 
   if (previousProgram) {
     await BatchCandidateModel.updateMany(
@@ -222,6 +230,7 @@ async function applyLink(
   actor: AuthSession,
   input: LinkInput,
   decision: LinkChange,
+  programs: readonly string[],
   requestId?: string,
 ) {
   let saved;
@@ -230,7 +239,7 @@ async function applyLink(
     saved = await CandidateModel.create(buildLinkedLearner(actor, input));
   } else {
     const { existing } = decision;
-    await keepProgramOnEarlierEnrollments(existing, input.programId);
+    await keepProgramOnEarlierEnrollments(existing, input.programId, programs);
 
     const placement = {
       programId: input.programId,
@@ -294,7 +303,8 @@ export async function linkExistingSidhCandidate(actor: AuthSession, body: LinkEx
   ensureCanWriteCandidates(actor);
   resolveScopedCenterFilter(actor, body.centerId);
 
-  const learnerProgram = toCandidateProgram(body.programId);
+  const programs = await listLearnerProgramNames();
+  const learnerProgram = matchLearnerProgram(body.programId, programs);
   const [center] = await Promise.all([
     ensureTrainingCenterExists(body.centerId),
     learnerProgram ? null : ensureProgramExists(body.programId),
@@ -324,7 +334,7 @@ export async function linkExistingSidhCandidate(actor: AuthSession, body: LinkEx
 
   let saved;
   try {
-    saved = await applyLink(actor, input, decision, requestId);
+    saved = await applyLink(actor, input, decision, programs, requestId);
   } catch (error) {
     if (isDuplicateKeyError(error)) {
       throw new ApiError(409, "DUPLICATE_CANDIDATE", "This learner is already in the portal");
@@ -427,7 +437,8 @@ export async function bulkLinkExistingSidhCandidates(
   const sidhIds = [...new Set(rows.map((row) => row.sidhCandidateId).filter(Boolean))];
   const mobileNumbers = [...new Set(rows.map((row) => row.mobileNumber).filter(Boolean))];
 
-  const [centersByName, learners] = await Promise.all([
+  const [programs, centersByName, learners] = await Promise.all([
+    listLearnerProgramNames(),
     loadCentersByName(),
     CandidateModel.find({ $or: [{ sidhCandidateId: { $in: sidhIds } }, { mobileNumber: { $in: mobileNumbers } }] })
       .select(EXISTING_LEARNER_FIELDS)
@@ -465,9 +476,9 @@ export async function bulkLinkExistingSidhCandidates(
       problems.push("DOB must be a valid date like 25/06/1990");
     }
 
-    const programId = toCandidateProgram(row.program);
+    const programId = matchLearnerProgram(row.program, programs);
     if (!programId) {
-      problems.push(CANDIDATE_PROGRAM_ERROR);
+      problems.push(buildCandidateProgramError(programs));
     }
 
     const namedCenters = centersByName.get(normalizeFullName(row.centerName)) ?? [];
@@ -524,7 +535,7 @@ export async function bulkLinkExistingSidhCandidates(
     }
 
     try {
-      await applyLink(actor, input, decision, requestId);
+      await applyLink(actor, input, decision, programs, requestId);
       return result;
     } catch (error) {
       if (!(error instanceof ApiError) && !isDuplicateKeyError(error)) {

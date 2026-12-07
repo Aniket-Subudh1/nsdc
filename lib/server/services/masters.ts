@@ -31,6 +31,7 @@ import {
 } from "@/lib/server/course-export";
 import { canManageCoreMasters, canManageMasters, getPermissionsForRoles } from "@/lib/server/rbac";
 import { writeAuditLog } from "@/lib/server/services/audit";
+import { listLearnerProgramNames } from "@/lib/server/services/learner-programs";
 import { type AuthSession } from "@/lib/server/services/session";
 
 type PagedList<T> = {
@@ -1618,7 +1619,7 @@ export async function listCourseVersions(actor: AuthSession, courseId: string) {
 
 export async function getPortalOptions(actor: AuthSession) {
   return cachedJson(
-    buildCacheKey("options:portal", buildCacheScope(actor)),
+    buildCacheKey("options:portal:v2", buildCacheScope(actor)),
     resolveCacheTtlSeconds("options"),
     () => computePortalOptions(actor),
   );
@@ -1637,7 +1638,8 @@ async function computePortalOptions(actor: AuthSession) {
     ? { status: "active" }
     : { centerId: { $in: actor.user.centerIds }, status: "active" };
 
-  const [programs, sectors, schemes, centers, courses, referenceValues] = await Promise.all([
+  const [learnerPrograms, programs, sectors, schemes, centers, courses, referenceValues] = await Promise.all([
+    listLearnerProgramNames(),
     ProgramModel.find({ status: "active" }).sort({ name: 1 }),
     SectorModel.find({ status: "active" }).sort({ name: 1 }),
     SchemeModel.find({ status: "active" }).sort({ name: 1 }),
@@ -1658,6 +1660,7 @@ async function computePortalOptions(actor: AuthSession) {
   );
 
   return {
+    learnerPrograms,
     programs: programs.map((item) => serializeProgram(item)),
     sectors: sectors.map((item) => serializeSector(item)),
     schemes: schemes.map((item) => serializeScheme(item)),

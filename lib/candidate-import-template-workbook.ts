@@ -1,7 +1,6 @@
 import {
   CANDIDATE_GENDER_OPTIONS,
   CANDIDATE_NAME_PREFIX_OPTIONS,
-  CANDIDATE_PROGRAM_OPTIONS,
 } from "@/lib/candidate-field-options";
 import {
   CANDIDATE_STATE_DISTRICT_MAP,
@@ -27,6 +26,7 @@ export const CANDIDATE_IMPORT_TEMPLATE_HEADERS = [
 ] as const;
 
 export type CandidateImportTemplateOptions = {
+  programNames: string[];
   centerNames: string[];
   /** Flat course list kept for compatibility and fallbacks. */
   courseNames: string[];
@@ -45,7 +45,7 @@ function buildListReferenceRows(options: CandidateImportTemplateOptions) {
   const rowCount = Math.max(
     CANDIDATE_NAME_PREFIX_OPTIONS.length,
     CANDIDATE_GENDER_OPTIONS.length,
-    CANDIDATE_PROGRAM_OPTIONS.length,
+    options.programNames.length,
     options.centerNames.length,
     options.sectorNames.length,
     options.courseNames.length,
@@ -59,7 +59,7 @@ function buildListReferenceRows(options: CandidateImportTemplateOptions) {
   return Array.from({ length: rowCount }, (_, index) => ({
     "Name Prefix": CANDIDATE_NAME_PREFIX_OPTIONS[index] ?? "",
     Gender: CANDIDATE_GENDER_OPTIONS[index] ?? "",
-    Program: CANDIDATE_PROGRAM_OPTIONS[index] ?? "",
+    Program: options.programNames[index] ?? "",
     "Center Name": options.centerNames[index] ?? "",
     "Sector (reference only)": options.sectorNames[index] ?? "",
     "Course (reference only)": options.courseNames[index] ?? "",
@@ -106,7 +106,7 @@ function buildSampleImportRow(options: CandidateImportTemplateOptions) {
     "Country Code": "91",
     State: sampleState,
     District: sampleDistrict,
-    Program: CANDIDATE_PROGRAM_OPTIONS[0] ?? "NSQF School",
+    Program: options.programNames[0] ?? "NSQF School",
     "Center Name": options.centerNames[0] ?? "Center One",
     "Sector (reference only)": sectorName,
     "Course (reference only)": courseName,

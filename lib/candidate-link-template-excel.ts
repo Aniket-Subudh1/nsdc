@@ -1,6 +1,5 @@
 import type { Workbook } from "exceljs";
 
-import { CANDIDATE_PROGRAM_OPTIONS } from "@/lib/candidate-field-options";
 import { addListValidation, downloadExcelWorkbook, writeListColumn } from "@/lib/spreadsheet/excel-template";
 
 export const MAX_CANDIDATE_LINK_ROWS = 2_000;
@@ -14,14 +13,16 @@ export const CANDIDATE_LINK_TEMPLATE_HEADERS = [
   "Center Name",
 ] as const;
 
+type CandidateLinkTemplateOptions = { centerNames: string[]; programNames: string[] };
+
 // No sample row: every filled row is a real learner, so a left-over sample would be linked as one.
-export function buildCandidateLinkTemplateWorkbook(workbook: Workbook, centerNames: string[]) {
+export function buildCandidateLinkTemplateWorkbook(workbook: Workbook, options: CandidateLinkTemplateOptions) {
   const sheet = workbook.addWorksheet("Link Learners", { views: [{ state: "frozen", ySplit: 1 }] });
   const listsSheet = workbook.addWorksheet("Lists");
   listsSheet.state = "veryHidden";
 
-  const programSource = writeListColumn(listsSheet, 1, [...CANDIDATE_PROGRAM_OPTIONS]);
-  const centerSource = writeListColumn(listsSheet, 2, centerNames);
+  const programSource = writeListColumn(listsSheet, 1, options.programNames);
+  const centerSource = writeListColumn(listsSheet, 2, options.centerNames);
 
   sheet.addRow([...CANDIDATE_LINK_TEMPLATE_HEADERS]);
   sheet.getRow(1).font = { bold: true };
@@ -42,7 +43,7 @@ export function buildCandidateLinkTemplateWorkbook(workbook: Workbook, centerNam
   return workbook;
 }
 
-export async function downloadCandidateLinkTemplateWorkbook(fileName: string, centerNames: string[]) {
+export async function downloadCandidateLinkTemplateWorkbook(fileName: string, options: CandidateLinkTemplateOptions) {
   const ExcelJS = (await import("exceljs")).default;
-  await downloadExcelWorkbook(fileName, buildCandidateLinkTemplateWorkbook(new ExcelJS.Workbook(), centerNames));
+  await downloadExcelWorkbook(fileName, buildCandidateLinkTemplateWorkbook(new ExcelJS.Workbook(), options));
 }

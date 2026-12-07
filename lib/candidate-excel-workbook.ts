@@ -3,7 +3,6 @@ import type { Workbook, Worksheet } from "exceljs";
 import {
   CANDIDATE_GENDER_OPTIONS,
   CANDIDATE_NAME_PREFIX_OPTIONS,
-  CANDIDATE_PROGRAM_OPTIONS,
 } from "@/lib/candidate-field-options";
 import {
   CANDIDATE_IMPORT_TEMPLATE_HEADERS,
@@ -23,6 +22,7 @@ import {
 
 const FIRST_STATE_DISTRICT_COLUMN = 7;
 const PROGRAM_DEFINED_NAME = "CandidatePrograms";
+const MAX_INLINE_LIST_LENGTH = 255;
 export const CANDIDATE_DOB_EXCEL_FORMAT = "dd/mm/yyyy";
 
 export type CandidateExcelRow = Partial<
@@ -100,7 +100,7 @@ function setupCandidateListSources(
 ): CandidateListSources {
   const prefixSource = writeListColumn(listsSheet, 1, [...CANDIDATE_NAME_PREFIX_OPTIONS]);
   const genderSource = writeListColumn(listsSheet, 2, [...CANDIDATE_GENDER_OPTIONS]);
-  const programSource = writeListColumn(listsSheet, 3, [...CANDIDATE_PROGRAM_OPTIONS]);
+  const programSource = writeListColumn(listsSheet, 3, options.programNames);
   const centerSource = writeListColumn(listsSheet, 4, options.centerNames);
 
   const sectorNames =
@@ -192,9 +192,18 @@ function setupCandidateListSources(
   };
 }
 
-function applyCandidateSheetValidations(sheet: Worksheet, sources: CandidateListSources, lastRow = MAX_TEMPLATE_DATA_ROW) {
+function applyCandidateSheetValidations(
+  sheet: Worksheet,
+  sources: CandidateListSources,
+  programNames: string[],
+  lastRow = MAX_TEMPLATE_DATA_ROW,
+) {
+  // Excel refuses to open a file whose inline list is too long, so a long list comes from the Lists sheet.
+  const inlineProgramList = buildInlineListFormula(programNames);
   const programListFormula =
-    buildInlineListFormula([...CANDIDATE_PROGRAM_OPTIONS]) ?? sources.programSource ?? PROGRAM_DEFINED_NAME;
+    inlineProgramList && inlineProgramList.length <= MAX_INLINE_LIST_LENGTH
+      ? inlineProgramList
+      : (sources.programSource ?? PROGRAM_DEFINED_NAME);
 
   addListValidation(sheet, `A2:A${lastRow}`, sources.prefixSource, { allowBlank: false });
   addListValidation(sheet, `C2:C${lastRow}`, sources.genderSource, { allowBlank: false });
@@ -246,7 +255,7 @@ export function buildCandidateExcelWorkbook(
     sheet.addRow(mapCandidateExcelRowToArray(row));
   }
 
-  applyCandidateSheetValidations(sheet, sources);
+  applyCandidateSheetValidations(sheet, sources, options.programNames);
   applyDobColumnFormat(sheet);
 
   return workbook;

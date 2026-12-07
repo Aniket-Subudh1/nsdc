@@ -13,6 +13,11 @@ const mocks = vi.hoisted(() => ({
   trainingCenterFind: vi.fn(),
 }));
 
+vi.mock("@/lib/server/services/learner-programs", async () => {
+  const { CANDIDATE_PROGRAM_OPTIONS } = await import("@/lib/candidate-field-options");
+  return { listLearnerProgramNames: async () => [...CANDIDATE_PROGRAM_OPTIONS, "Women SHG"] };
+});
+
 vi.mock("@/lib/server/mongodb", () => ({
   connectToDatabase: mocks.connectToDatabase,
 }));
@@ -141,8 +146,8 @@ describe("enrollment analytics by learner program", () => {
       { programId: "Farmer", programName: "Farmer", enrolled: 40, synced: 38, batches: 2 },
       { programId: "Farmer - Upskilling", programName: "Farmer - Upskilling", enrolled: 25, synced: 20, batches: 1 },
     ]);
-    expect(data.programwise).toHaveLength(CANDIDATE_PROGRAM_OPTIONS.length);
-    expect(data.availablePrograms.map((program) => program.programId)).toEqual([...CANDIDATE_PROGRAM_OPTIONS]);
+    expect(data.programwise).toHaveLength(CANDIDATE_PROGRAM_OPTIONS.length + 1);
+    expect(data.availablePrograms.map((program) => program.programId)).toEqual([...CANDIDATE_PROGRAM_OPTIONS, "Women SHG"]);
     expect(data).toMatchObject({ totalEnrolled: 65, totalSynced: 58, totalBatchSize: 90, totalOccupied: 65 });
     expect(data.programwise.reduce((sum, program) => sum + program.enrolled, 0)).toBe(data.totalEnrolled);
   });
@@ -158,7 +163,7 @@ describe("enrollment analytics by learner program", () => {
     expect(data.sectorwise[0].enrolled).toBe(25);
     expect(data.coursewise[0].enrolled).toBe(25);
     expect(data.centerwise.map((center) => [center.centerId, center.enrolled])).toEqual([["tc_001", 25]]);
-    expect(data.availablePrograms).toHaveLength(CANDIDATE_PROGRAM_OPTIONS.length);
+    expect(data.availablePrograms).toHaveLength(CANDIDATE_PROGRAM_OPTIONS.length + 1);
   });
 
   it("keeps other years in the trend when a year and program are selected", async () => {
@@ -191,6 +196,7 @@ describe("enrollment analytics by learner program", () => {
       enrollmentRow("bat_mixed", "prg_market", 3),
       enrollmentRow("bat_mixed", "candidate_registration", 2),
       enrollmentRow("bat_mixed", null, 1),
+      enrollmentRow("bat_mixed", "Women SHG", 5),
     ]);
 
     const data = await computeDashboardEnrollmentAnalytics(actor, {});
@@ -199,6 +205,7 @@ describe("enrollment analytics by learner program", () => {
       { programId: "Farmer", programName: "Farmer", enrolled: 10, synced: 10, batches: 1 },
       { programId: "other", programName: "Other / not set", enrolled: 6, synced: 6, batches: 1 },
     ]);
+    expect(data.programwise[2]).toMatchObject({ programId: "Women SHG", enrolled: 5 });
     expect(data.availablePrograms.at(-1)).toEqual({ programId: "other", programName: "Other / not set" });
   });
 });

@@ -1,11 +1,14 @@
 import { createHash } from "node:crypto";
 
+import { z } from "zod";
+
 import {
+  buildCandidateProgramError,
   getCandidateProgramLabel,
+  matchLearnerProgram,
   normalizeCandidateGender,
   normalizeCandidateNamePrefix,
   normalizeCandidateProgram,
-  resolveCandidateProgramId,
 } from "@/lib/candidate-field-options";
 import { normalizeCandidateDistrict, normalizeCandidateState } from "@/lib/candidate-location-options";
 import { bustDashboardCaches } from "@/lib/server/cache/invalidation";
@@ -33,6 +36,7 @@ import { writeAuditLog } from "@/lib/server/services/audit";
 import { applyBatchEnrollmentEligibilityFilters } from "@/lib/server/services/batch-enrollment-jobs";
 import { applyCompletedCourseEligibility } from "@/lib/server/services/completed-course-learners";
 import { notifyCandidateSyncQueue } from "@/lib/server/services/candidate-sync-worker";
+import { listLearnerProgramNames } from "@/lib/server/services/learner-programs";
 import { writeSyncEvent } from "@/lib/server/services/sync-events";
 import { type AuthSession } from "@/lib/server/services/session";
 import { parseUserDateInput } from "@/lib/server/sidh-payload";
@@ -550,7 +554,7 @@ function expandCandidateRegistrationInput(
   context: { centerId: string; programId: string; registrationMode: "internal_registration" | "existing_sidh_link" },
 ): CreateCandidateInput {
   return {
-    programId: resolveCandidateProgramId(registrationInput.program) || context.programId,
+    programId: registrationInput.program || context.programId,
     centerId: context.centerId,
     registrationMode: context.registrationMode,
     personalDetails: {
@@ -619,9 +623,28 @@ function expandCandidateRegistrationInput(
   };
 }
 
+/** Validates a registration and its program together, so every problem is reported at once. */
+function parseCandidateRegistration(input: unknown, programs: readonly string[]): CreateCandidateRegistrationInput {
+  const result = createCandidateRegistrationSchema.safeParse(input);
+  const issues = result.success ? [] : [...result.error.issues];
+  const rawProgram = input && typeof input === "object" && "program" in input ? input.program : undefined;
+  const program = matchLearnerProgram(rawProgram, programs);
+
+  if (!program && !issues.some((issue) => issue.path[0] === "program")) {
+    issues.unshift({ code: "custom", input: rawProgram, message: buildCandidateProgramError(programs), path: ["program"] });
+  }
+
+  if (!result.success || !program) {
+    throw new z.ZodError(issues);
+  }
+
+  return { ...result.data, program };
+}
+
 function normalizeImportedRowToCandidateInput(
   row: Record<string, unknown>,
   context: { centerId: string; programId: string; registrationMode: "internal_registration" | "existing_sidh_link" },
+  programs: readonly string[],
 ) {
   const contactDetails =
     row.contactDetails && typeof row.contactDetails === "object"
@@ -629,7 +652,7 @@ function normalizeImportedRowToCandidateInput(
       : null;
 
   if (contactDetails && (typeof contactDetails.phone === "string" || typeof contactDetails.phone === "number")) {
-    return expandCandidateRegistrationInput(createCandidateRegistrationSchema.parse(row), context);
+    return expandCandidateRegistrationInput(parseCandidateRegistration(row, programs), context);
   }
 
   return createCandidateSchema.parse(row);
@@ -1344,7 +1367,7 @@ function mapImportRowToCandidateInput(row: Record<string, unknown>): CreateCandi
   ).trim();
 
   return {
-    program: normalizeCandidateProgram(getCellValue(row, ["Program"])) as CreateCandidateRegistrationInput["program"],
+    program: normalizeCandidateProgram(getCellValue(row, ["Program"])),
     personalDetails: {
       namePrefix: normalizeCandidateNamePrefix(
         getCellValue(row, ["Name Prefix", "NamePrefix", "Salutation"]),
@@ -1381,7 +1404,7 @@ function mapImportRowToCandidateInput(row: Record<string, unknown>): CreateCandi
 
 export async function createCandidate(actor: AuthSession, input: CreateCandidateRegistrationInput, options?: CandidateCreateOptions) {
   await connectToDatabase();
-  const registrationInput = createCandidateRegistrationSchema.parse(input);
+  const registrationInput = parseCandidateRegistration(input, await listLearnerProgramNames());
   const context = await resolveCandidateRegistrationContext(actor, {
     centerId: registrationInput.locationDetails?.centerId,
     centerName: registrationInput.locationDetails?.centerName,
@@ -1411,6 +1434,8 @@ export async function updateCandidate(actor: AuthSession, candidateId: string, p
   assertLearnerMutableBeforeSidh(candidate as never);
 
   const mergedInput = createCandidateSchema.parse(mergeCandidateInput(buildCandidateInputFromDocument(candidate as never), patch));
+  const learnerProgram = matchLearnerProgram(mergedInput.programId, await listLearnerProgramNames());
+  mergedInput.programId = learnerProgram ?? mergedInput.programId;
   const normalized = buildCandidateRecord(mergedInput);
   const referenceCourse =
     patch.referenceDetails !== undefined
@@ -1421,7 +1446,10 @@ export async function updateCandidate(actor: AuthSession, candidateId: string, p
           sectorName: candidate.referenceSectorName ?? null,
         };
 
-  await Promise.all([ensureProgramExists(mergedInput.programId), ensureTrainingCenterExists(mergedInput.centerId)]);
+  await Promise.all([
+    learnerProgram ? null : ensureProgramExists(mergedInput.programId),
+    ensureTrainingCenterExists(mergedInput.centerId),
+  ]);
   await ensureUniqueMobileNumber(normalized.mobileNumber, { excludeCandidateId: candidateId });
 
   Object.assign(candidate, normalized, {
@@ -1736,6 +1764,7 @@ export async function createCandidateImportJob(
   }
 
   const rawRows = importSheet.rows;
+  const programs = await listLearnerProgramNames();
   const seenMobileNumbers = new Set<string>();
   const rows: Array<Record<string, unknown>> = [];
   let validRows = 0;
@@ -1748,7 +1777,7 @@ export async function createCandidateImportJob(
     const registrationInput = mapImportRowToCandidateInput(rawRow);
 
     try {
-      const parsedRegistrationInput = createCandidateRegistrationSchema.parse(registrationInput);
+      const parsedRegistrationInput = parseCandidateRegistration(registrationInput, programs);
       const resolvedReferenceCourse = parsedRegistrationInput.referenceDetails
         ? await resolveReferenceCourseDetails(parsedRegistrationInput.referenceDetails)
         : null;
@@ -1939,6 +1968,7 @@ export async function commitCandidateImportJob(
     throw new ApiError(409, "IMPORT_ALREADY_COMMITTED", "This import job has already been committed");
   }
 
+  const programs = await listLearnerProgramNames();
   let committedInThisRun = 0;
   const sectorFilter = normalizeWhitespace(referenceFilters.sectorName);
   const courseFilter = normalizeWhitespace(referenceFilters.courseName);
@@ -1970,7 +2000,7 @@ export async function commitCandidateImportJob(
             centerId: job.centerId,
             programId: job.programId,
             registrationMode: job.registrationMode as "internal_registration" | "existing_sidh_link",
-          });
+          }, programs);
           const referenceDetails =
             normalizedRow.referenceDetails && typeof normalizedRow.referenceDetails === "object"
               ? (normalizedRow.referenceDetails as { courseId?: string; courseName?: string; sectorName?: string })
@@ -2029,7 +2059,7 @@ export async function commitCandidateImportJob(
           centerId: job.centerId,
           programId: job.programId,
           registrationMode: job.registrationMode as "internal_registration" | "existing_sidh_link",
-        });
+        }, programs);
         const referenceDetails =
           normalizedRow.referenceDetails && typeof normalizedRow.referenceDetails === "object"
             ? (normalizedRow.referenceDetails as { courseId?: string; courseName?: string; sectorName?: string })

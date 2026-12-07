@@ -2,7 +2,6 @@
 
 import { useMemo, useState } from "react";
 
-import { CANDIDATE_PROGRAM_OPTIONS } from "@/lib/candidate-field-options";
 import { cn } from "@/lib/utils";
 import {
   DualBarRow,
@@ -34,24 +33,6 @@ function isHiddenProgram(program: Pick<ProgramDashboardRow, "programId" | "progr
   );
 }
 
-function officialProgramRows(programs: ProgramDashboardRow[]) {
-  const byId = new Map(
-    programs.filter((program) => !isHiddenProgram(program)).map((program) => [program.programId, program]),
-  );
-
-  return CANDIDATE_PROGRAM_OPTIONS.map(
-    (programId) =>
-      byId.get(programId) ?? {
-        completedLearners: 0,
-        learnerCount: 0,
-        ongoingLearners: 0,
-        programId,
-        programName: programId,
-        syncedLearners: 0,
-      },
-  );
-}
-
 const PLOT_HEIGHT = 240;
 const VALUE_ROW_HEIGHT = 28;
 
@@ -62,8 +43,8 @@ export default function ProgramDashboardPanel({
   loading: boolean;
   programs: ProgramDashboardRow[];
 }) {
-  const chartPrograms = useMemo(() => officialProgramRows(programs), [programs]);
-  const [selectedProgramId, setSelectedProgramId] = useState<string>(CANDIDATE_PROGRAM_OPTIONS[0]);
+  const chartPrograms = useMemo(() => programs.filter((program) => !isHiddenProgram(program)), [programs]);
+  const [selectedProgramId, setSelectedProgramId] = useState<string | null>(null);
   const selected =
     chartPrograms.find((program) => program.programId === selectedProgramId) ?? chartPrograms[0] ?? null;
   const maxEnrolled = useMemo(
@@ -88,8 +69,8 @@ export default function ProgramDashboardPanel({
         <p className="text-xs font-semibold uppercase tracking-wider text-rose-600">Program</p>
         <h2 className="mt-1 text-xl font-bold text-neutral-900">Learners by reference program</h2>
         <p className="mt-1 text-sm text-neutral-600">
-          Farmer, Farmer - Upskilling, NSQF School, SFS, Fee-Based, CSR, ITI, and Diploma. Pink bars are enrolled
-          learners; green bars are synced to SIDH.
+          Every learner program, such as Farmer, CSR and ITI. Pink bars are enrolled learners; green bars are synced to
+          SIDH.
         </p>
         {!loading ? (
           <div className="mt-4 flex flex-wrap gap-2">

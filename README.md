@@ -174,6 +174,7 @@ Worker behavior:
 ### Master Data
 
 - `/api/v1/masters/programs`
+- `/api/v1/masters/learner-programs`
 - `/api/v1/masters/sectors`
 - `/api/v1/masters/schemes`
 - `/api/v1/masters/courses`

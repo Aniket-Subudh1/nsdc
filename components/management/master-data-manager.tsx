@@ -20,11 +20,13 @@ import {
   IconStack2,
   IconTrash,
   IconX,
+  IconUsers,
 } from "@tabler/icons-react";
 import { Save } from "lucide-react";
 import { toast } from "sonner";
 
 import CourseBulkImportPanel from "@/components/management/course-bulk-import-panel";
+import LearnerProgramsPanel from "@/components/management/learner-programs-panel";
 import { apiFetch, ClientApiError } from "@/lib/client/api";
 import { usePortalMutate } from "@/lib/client/use-api-swr";
 import { PORTAL_OPTIONS_KEY, usePortalOptions } from "@/lib/client/use-portal-options";
@@ -124,7 +126,7 @@ type PagedResponse<T> = {
   total: number;
 };
 
-type Tab = "programs" | "sectors" | "schemes" | "courses";
+type Tab = "programs" | "sectors" | "schemes" | "courses" | "learner_programs";
 type CourseViewMode = "list" | "bulk_import";
 
 const TABS: Array<{ icon: React.ReactNode; id: Tab; label: string }> = [
@@ -132,6 +134,7 @@ const TABS: Array<{ icon: React.ReactNode; id: Tab; label: string }> = [
   { icon: <IconStack2 className="h-4 w-4" />, id: "sectors", label: "Sectors" },
   { icon: <IconHierarchy className="h-4 w-4" />, id: "schemes", label: "Schemes" },
   { icon: <IconBook className="h-4 w-4" />, id: "courses", label: "Courses" },
+  { icon: <IconUsers className="h-4 w-4" />, id: "learner_programs", label: "Learner Programs" },
 ];
 
 const portalContent = {
@@ -329,7 +332,7 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
   const [schemeForm, setSchemeForm] = useState(emptySchemeForm);
   const [courseForm, setCourseForm] = useState(emptyCourseForm);
 
-  const { enums: referenceEnums } = usePortalOptions();
+  const { enums: referenceEnums, learnerPrograms } = usePortalOptions();
   const { revalidateKeys } = usePortalMutate();
   const [sidhFieldOptions, setSidhFieldOptions] = useState<SidhBatchFieldOptionsResponse | null>(null);
   const loadState = useRefreshableLoad();
@@ -950,7 +953,7 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
               </button>
             </div>
           ) : null}
-          {(canManageCoreMasters || activeTab === "courses") && courseViewMode === "list" ? (
+          {(canManageCoreMasters || activeTab === "courses") && activeTab !== "learner_programs" && courseViewMode === "list" ? (
             <button
               type="button"
               onClick={openCreateModal}
@@ -996,7 +999,7 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
         <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-slate-100 px-4 pt-3 sm:px-5">
-          {TABS.map((tab) => (
+          {TABS.filter((tab) => canManageCoreMasters || tab.id !== "learner_programs").map((tab) => (
             <button
               key={tab.id}
               type="button"
@@ -1016,13 +1019,21 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
                   activeTab === tab.id ? "bg-sky-100 text-sky-700" : "bg-neutral-100 text-neutral-500"
                 )}
               >
-                {{ programs: programs.length, sectors: sectors.length, schemes: schemes.length, courses: courseTotal }[tab.id]}
+                {
+                  {
+                    programs: programs.length,
+                    sectors: sectors.length,
+                    schemes: schemes.length,
+                    courses: courseTotal,
+                    learner_programs: learnerPrograms.length,
+                  }[tab.id]
+                }
               </span>
             </button>
           ))}
         </div>
 
-        {!(activeTab === "courses" && courseViewMode === "bulk_import") ? (
+        {activeTab !== "learner_programs" && !(activeTab === "courses" && courseViewMode === "bulk_import") ? (
           <div className="shrink-0 space-y-3 border-b border-slate-100 px-4 py-4 sm:px-5">
             <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
               <div className="flex flex-wrap gap-1">
@@ -1212,7 +1223,9 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
         ) : null}
 
         <div className="min-h-0 flex-1 overflow-y-auto">
-          {activeTab === "courses" && courseViewMode === "bulk_import" ? (
+          {activeTab === "learner_programs" ? (
+            <LearnerProgramsPanel />
+          ) : activeTab === "courses" && courseViewMode === "bulk_import" ? (
             <div className="p-4 sm:p-5">
               <CourseBulkImportPanel
                 onImportCommitted={() => {

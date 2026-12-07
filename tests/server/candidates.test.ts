@@ -33,6 +33,11 @@ const mocks = vi.hoisted(() => ({
   applyCompletedCourseEligibility: vi.fn(),
 }));
 
+vi.mock("@/lib/server/services/learner-programs", async () => {
+  const { CANDIDATE_PROGRAM_OPTIONS } = await import("@/lib/candidate-field-options");
+  return { listLearnerProgramNames: async () => [...CANDIDATE_PROGRAM_OPTIONS, "Women SHG"] };
+});
+
 vi.mock("@/lib/server/mongodb", () => ({
   connectToDatabase: mocks.connectToDatabase,
 }));
@@ -138,6 +143,7 @@ import {
   listCandidates,
   queueCandidateSyncBulk,
   queueCandidateSync,
+  updateCandidate,
 } from "@/lib/server/services/candidates";
 import { candidateImportSchema, candidateListQuerySchema, createCandidateSchema } from "@/lib/server/validation";
 
@@ -604,6 +610,7 @@ describe("candidate services", () => {
   it("builds a candidate import template with sector-dependent course columns", async () => {
     const { buildCandidateImportTemplateBuffer } = await import("@/lib/candidate-import-template-excel");
     const workbookBuffer = await buildCandidateImportTemplateBuffer({
+      programNames: ["Farmer", "CSR"],
       centerNames: ["Center One"],
       courseNames: ["Retail Sales Associate", "Yoga Instructor"],
       sectorNames: ["Healthcare", "Retail"],
@@ -637,6 +644,86 @@ describe("candidate services", () => {
     const courseValidation = sheet?.dataValidations?.model?.O2;
     expect(courseValidation?.formulae?.[0] ?? "").toContain("VLOOKUP($N2");
     expect(courseValidation?.formulae?.[0] ?? "").toContain('IF($N2=""');
+  });
+
+  it.each([
+    [["Farmer", "Women SHG"], '"Farmer,Women SHG"'],
+    [Array.from({ length: 20 }, (_, index) => `Long program name ${index}`), "Lists!$C$1:$C$20"],
+  ])("keeps the Program dropdown within Excel's list limit", async (programNames, formula) => {
+    const { createCandidateImportTemplateWorkbook } = await import("@/lib/candidate-import-template-excel");
+    const workbook = await createCandidateImportTemplateWorkbook({
+      programNames,
+      centerNames: [],
+      courseNames: [],
+      sectorNames: [],
+      coursesBySector: {},
+    });
+    const validations = (workbook.getWorksheet("Candidates") as unknown as {
+      dataValidations: { model: Record<string, { formulae: string[] }> };
+    }).dataValidations.model;
+
+    expect(Object.entries(validations).find(([range]) => range.startsWith("L2"))?.[1].formulae).toEqual([formula]);
+  });
+
+  it("imports learners under an admin-added program and reports unknown ones", async () => {
+    mocks.candidateFindOne.mockReturnValue(createSelectQuery(null));
+    mocks.importJobCreate.mockImplementation(async (value: Record<string, unknown>) => value);
+    mocks.importRowInsertMany.mockResolvedValue([]);
+    const row = {
+      "Name Prefix": "Mr",
+      "Full Name": "Rohit Kumar",
+      Gender: "Male",
+      DOB: "10/06/2005",
+      "Father's Name": "Suresh Kumar",
+      Phone: "9876543210",
+      "Country Code": "91",
+      Program: "women shg",
+      "Center Name": "Center One",
+    };
+
+    const result = await createCandidateImportJob(
+      actor as never,
+      undefined,
+      "candidates.xlsx",
+      (await buildWorkbook([row, { ...row, Phone: "9876543211", Program: "Farming" }])) as ArrayBuffer,
+    );
+
+    expect(result).toMatchObject({ validRows: 1, invalidRows: 1 });
+    const rows = mocks.importRowInsertMany.mock.calls[0][0];
+    expect(rows[0].normalized.program).toBe("Women SHG");
+    expect(JSON.stringify(rows[1])).toContain("Program must be one of: NSQF School");
+  });
+
+  it("edits a learner whose program is not a Master Data program", async () => {
+    const save = vi.fn();
+    mocks.programFindOne.mockReturnValue(createSelectQuery(null));
+    mocks.candidateFindOne
+      .mockResolvedValueOnce({
+        candidateId: "cand_001",
+        centerId: "tc_001",
+        registrationMode: "internal_registration",
+        programId: "Farmer",
+        fullName: "Rohit Kumar",
+        salutation: "Mr",
+        gender: "Male",
+        dateOfBirth: new Date("2005-06-10T00:00:00.000Z"),
+        disability: false,
+        fathersName: "Suresh Kumar",
+        idType: "Alternate ID",
+        typeOfAlternateId: "Voter ID Card",
+        idNumber: "ABC1234567",
+        mobileNumber: "9876543210",
+        permanentAddress: { state: "ODISHA", district: "Khordha" },
+        communicationAddress: { sameAsPermanent: true },
+        syncState: { status: "not_queued" },
+        save,
+      })
+      .mockReturnValue(createSelectQuery(null));
+
+    const result = await updateCandidate(actor as never, "cand_001", { programId: "Women SHG" });
+
+    expect(result.programId).toBe("Women SHG");
+    expect(save).toHaveBeenCalledTimes(1);
   });
 
   it("imports from the Candidates sheet even when Lists appears first", async () => {

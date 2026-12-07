@@ -59,7 +59,7 @@ import { getSidhBatchFieldDefault, resolveSidhBatchFieldOptions } from "@/lib/si
 import { formatDisplayDate, formatDisplayDateTime, formatDisplayTime } from "@/lib/sidh-display";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { CANDIDATE_GENDER_OPTIONS, CANDIDATE_PROGRAM_OPTIONS } from "@/lib/candidate-field-options";
+import { CANDIDATE_GENDER_OPTIONS } from "@/lib/candidate-field-options";
 import { CANDIDATE_STATE_OPTIONS, listCandidateDistrictsForState } from "@/lib/candidate-location-options";
 
 type BatchesManagerProps = {
@@ -933,11 +933,28 @@ function FieldSelect({
   );
 }
 
+async function downloadBatchList() {
+  const response = await fetch("/api/v1/batches/exports", { credentials: "include" });
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as { message?: string } | null;
+    throw new ClientApiError(payload?.message ?? "Unable to download the batch list", response.status);
+  }
+
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `batch_list_${new Date().toISOString().slice(0, 10)}.xlsx`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
 const BATCHES_LIST_KEY = "/api/v1/batches?page=1&pageSize=100";
 
 export default function BatchesManager({ portal }: BatchesManagerProps) {
   const content = portalContent[portal];
-  const { data: portalOptions, isValidating: optionsValidating } = usePortalOptions();
+  const { data: portalOptions, isValidating: optionsValidating, learnerPrograms } = usePortalOptions();
   const referenceData = (portalOptions as ReferenceData | undefined) ?? null;
   const { revalidateKeys } = usePortalMutate();
   const {
@@ -961,6 +978,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     isRefreshing: (batchesValidating || optionsValidating) && Boolean(batchesPage),
   };
   const [isSaving, setIsSaving] = useState(false);
+  const [isExportingBatches, setIsExportingBatches] = useState(false);
   const [syncingBatchId, setSyncingBatchId] = useState<string | null>(null);
   const [refreshingStatusBatchId, setRefreshingStatusBatchId] = useState<string | null>(null);
   const [syncingEnrollmentBatchId, setSyncingEnrollmentBatchId] = useState<string | null>(null);
@@ -2616,6 +2634,17 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     return "slate" as const;
   }
 
+  async function handleExportBatches() {
+    setIsExportingBatches(true);
+    try {
+      await downloadBatchList();
+    } catch (error) {
+      toast.error(error instanceof ClientApiError ? error.message : "Unable to download the batch list");
+    } finally {
+      setIsExportingBatches(false);
+    }
+  }
+
   function getSyncLabel(batch: BatchListItem) {
     if (hasIncompleteSidhLink(batch)) {
       return "missing sidh id";
@@ -2928,6 +2957,15 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
           >
             <IconRefresh className={cn("h-4 w-4", loadState.isRefreshing && "animate-spin")} />
             Refresh
+          </button>
+          <button
+            type="button"
+            disabled={isExportingBatches || batches.length === 0}
+            onClick={() => void handleExportBatches()}
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:border-sky-300 disabled:opacity-60 sm:w-auto"
+          >
+            {isExportingBatches ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconDownload className="h-4 w-4" />}
+            Download all (Excel)
           </button>
           <button
             type="button"
@@ -3895,7 +3933,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     >
                       <option value="">All programs</option>
                       <optgroup label="Registration programs">
-                        {CANDIDATE_PROGRAM_OPTIONS.map((program) => (
+                        {learnerPrograms.map((program) => (
                           <option key={program} value={program}>{program}</option>
                         ))}
                       </optgroup>

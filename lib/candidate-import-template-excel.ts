@@ -1,6 +1,5 @@
 import type { Workbook } from "exceljs";
 
-import { CANDIDATE_PROGRAM_OPTIONS } from "@/lib/candidate-field-options";
 import { buildCandidateExcelWorkbook } from "@/lib/candidate-excel-workbook";
 import {
   CANDIDATE_IMPORT_TEMPLATE_HEADERS,
@@ -34,7 +33,7 @@ function buildSampleImportRow(options: CandidateImportTemplateOptions) {
     "Country Code": "91",
     State: sampleState,
     District: sampleDistrict,
-    Program: CANDIDATE_PROGRAM_OPTIONS[0] ?? "NSQF School",
+    Program: options.programNames[0] ?? "NSQF School",
     "Center Name": options.centerNames[0] ?? "Center One",
     "Sector (reference only)": sampleSector,
     "Course (reference only)": sampleCourse,

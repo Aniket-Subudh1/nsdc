@@ -1,5 +1,6 @@
 export const CANDIDATE_NAME_PREFIX_OPTIONS = ["Mr", "Mrs", "Ms", "Mx"] as const;
 export const CANDIDATE_GENDER_OPTIONS = ["Male", "Female", "Transgender"] as const;
+/** Default learner programs. Admins can add more; on the server use listLearnerProgramNames for the full list. */
 export const CANDIDATE_PROGRAM_OPTIONS = [
   "NSQF School",
   "Fee-Based",
@@ -13,7 +14,6 @@ export const CANDIDATE_PROGRAM_OPTIONS = [
 
 export type CandidateNamePrefix = (typeof CANDIDATE_NAME_PREFIX_OPTIONS)[number];
 export type CandidateGender = (typeof CANDIDATE_GENDER_OPTIONS)[number];
-export type CandidateProgram = (typeof CANDIDATE_PROGRAM_OPTIONS)[number];
 
 export function normalizeCandidateNamePrefix(value: unknown) {
   const trimmed = String(value ?? "").trim();
@@ -45,14 +45,16 @@ export function normalizeCandidateProgram(value: unknown) {
   return match ?? trimmed;
 }
 
-/** Returns the learner program label, or null for anything else (Master Data IDs, blanks, old values). */
-export function toCandidateProgram(value: unknown): CandidateProgram | null {
-  const normalized = normalizeCandidateProgram(value);
-  return CANDIDATE_PROGRAM_OPTIONS.find((option) => option === normalized) ?? null;
+/** Finds a program in the list, ignoring case and extra spaces. Returns the name as saved in the list, or null. */
+export function matchLearnerProgram(value: unknown, programs: readonly string[]): string | null {
+  const key = String(value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+  return programs.find((program) => program.toLowerCase() === key) ?? null;
 }
 
-export function resolveCandidateProgramId(program: CandidateProgram) {
-  return program;
+/** A learner's saved program, or null when it is blank or a Master Data program ID (prg_...). */
+export function toCandidateProgram(value: unknown): string | null {
+  const normalized = normalizeCandidateProgram(value);
+  return !normalized || normalized === "candidate_registration" || /^prg_[a-z0-9]+$/i.test(normalized) ? null : normalized;
 }
 
 export function getCandidateProgramLabel(programId?: string | null) {
@@ -66,4 +68,7 @@ export function getCandidateProgramLabel(programId?: string | null) {
 
 export const CANDIDATE_NAME_PREFIX_ERROR = `Name prefix must be one of: ${CANDIDATE_NAME_PREFIX_OPTIONS.join(", ")}`;
 export const CANDIDATE_GENDER_ERROR = `Gender must be one of: ${CANDIDATE_GENDER_OPTIONS.join(", ")}`;
-export const CANDIDATE_PROGRAM_ERROR = `Program must be one of: ${CANDIDATE_PROGRAM_OPTIONS.join(", ")}`;
+
+export function buildCandidateProgramError(programs: readonly string[]) {
+  return `Program must be one of: ${programs.join(", ")}`;
+}

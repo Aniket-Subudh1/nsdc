@@ -38,7 +38,6 @@ import type { CandidateImportTemplateOptions } from "@/lib/candidate-import-temp
 import {
   CANDIDATE_GENDER_OPTIONS,
   CANDIDATE_NAME_PREFIX_OPTIONS,
-  CANDIDATE_PROGRAM_OPTIONS,
   getCandidateProgramLabel,
   toCandidateProgram,
 } from "@/lib/candidate-field-options";
@@ -1113,6 +1112,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
   const [linkError, setLinkError] = useState<string | null>(null);
   const {
     courses: portalCourses,
+    learnerPrograms,
     programs: portalPrograms,
     sectors: portalSectors,
     trainingCenters: portalCenters,
@@ -2115,11 +2115,22 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                           className={inputClassName}
                         >
                           <option value="">All programs</option>
-                          {programs.map((program) => (
-                            <option key={program.programId} value={program.programId}>
-                              {program.name}
-                            </option>
-                          ))}
+                          <optgroup label="Learner programs">
+                            {learnerPrograms.map((program) => (
+                              <option key={program} value={program}>
+                                {program}
+                              </option>
+                            ))}
+                          </optgroup>
+                          {programs.length > 0 ? (
+                            <optgroup label="Linked SIDH programs">
+                              {programs.map((program) => (
+                                <option key={program.programId} value={program.programId}>
+                                  {program.name}
+                                </option>
+                              ))}
+                            </optgroup>
+                          ) : null}
                         </select>
                       </FormField>
 
@@ -3009,7 +3020,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                     required
                   >
                     <option value="">Select program</option>
-                    {CANDIDATE_PROGRAM_OPTIONS.map((option) => (
+                    {learnerPrograms.map((option) => (
                       <option key={option} value={option}>
                         {option}
                       </option>
@@ -3307,7 +3318,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                 required
               >
                 <option value="">Select program</option>
-                {CANDIDATE_PROGRAM_OPTIONS.map((program) => (
+                {learnerPrograms.map((program) => (
                   <option key={program} value={program}>
                     {program}
                   </option>

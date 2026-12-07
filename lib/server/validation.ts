@@ -3,8 +3,6 @@ import {
   CANDIDATE_GENDER_OPTIONS,
   CANDIDATE_NAME_PREFIX_ERROR,
   CANDIDATE_NAME_PREFIX_OPTIONS,
-  CANDIDATE_PROGRAM_ERROR,
-  CANDIDATE_PROGRAM_OPTIONS,
   normalizeCandidateProgram,
   normalizeCandidateGender,
   normalizeCandidateNamePrefix,
@@ -191,6 +189,23 @@ export const updateSidhBatchFieldOptionSchema = z.object({
   label: z.string().trim().min(1).max(120).optional(),
   sortOrder: z.coerce.number().int().min(0).optional(),
   status: z.enum(["active", "inactive"]).optional(),
+});
+
+const RESERVED_LEARNER_PROGRAM_NAMES = new Set(["candidate_registration", "other", "other / not set", "unassigned"]);
+
+export const createLearnerProgramSchema = z.object({
+  name: z
+    .string()
+    .transform((value) => value.trim().replace(/\s+/g, " "))
+    .pipe(
+      z
+        .string()
+        .min(2, "Enter a program name")
+        .max(60, "Program name can be up to 60 characters")
+        // Commas and quotes would break the Program dropdown in the Excel templates.
+        .regex(/^[\p{L}\p{N}][\p{L}\p{M}\p{N} &()/.+-]*$/u, "Use only letters, numbers, spaces and & ( ) / . + -")
+        .refine((value) => !RESERVED_LEARNER_PROGRAM_NAMES.has(value.toLowerCase()), "Choose a different name"),
+    ),
 });
 
 export const createProgramSchema = z.object({
@@ -559,10 +574,8 @@ const candidateGenderSchema = z.preprocess(
   z.enum(CANDIDATE_GENDER_OPTIONS, { message: CANDIDATE_GENDER_ERROR }),
 );
 
-const candidateProgramSchema = z.preprocess(
-  normalizeCandidateProgram,
-  z.enum(CANDIDATE_PROGRAM_OPTIONS, { message: CANDIDATE_PROGRAM_ERROR }),
-);
+// Admins can add programs, so the services check the name against the saved list.
+const candidateProgramSchema = z.preprocess(normalizeCandidateProgram, z.string().min(1, "Program is required"));
 
 const candidateRegistrationPersonalDetailsSchema = z.object({
   namePrefix: candidateNamePrefixSchema,

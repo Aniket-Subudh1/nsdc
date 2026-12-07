@@ -17,6 +17,11 @@ const mocks = vi.hoisted(() => ({
   writeAuditLog: vi.fn(),
 }));
 
+vi.mock("@/lib/server/services/learner-programs", async () => {
+  const { CANDIDATE_PROGRAM_OPTIONS } = await import("@/lib/candidate-field-options");
+  return { listLearnerProgramNames: async () => [...CANDIDATE_PROGRAM_OPTIONS, "Women SHG"] };
+});
+
 vi.mock("@/lib/server/mongodb", () => ({ connectToDatabase: vi.fn() }));
 vi.mock("@/lib/server/cache/invalidation", () => ({ bustDashboardCaches: mocks.bustDashboardCaches }));
 vi.mock("@/lib/server/services/audit", () => ({ writeAuditLog: mocks.writeAuditLog }));
@@ -142,6 +147,12 @@ describe("bulk SIDH link", () => {
       centerId: "tc_002",
       programId: "Farmer - Upskilling",
     });
+  });
+
+  it("accepts a program added by an admin, whatever the letter case", async () => {
+    await run([{ ...row, Program: "women shg" }]);
+
+    expect(mocks.candidateCreate).toHaveBeenCalledWith(expect.objectContaining({ programId: "Women SHG" }));
   });
 
   it("leaves a learner alone when nothing is different", async () => {
@@ -299,7 +310,10 @@ describe("single SIDH link", () => {
 describe("link template", () => {
   it("has the expected columns, dropdowns and text cells, and no sample learner", async () => {
     const ExcelJS = (await import("exceljs")).default;
-    const built = buildCandidateLinkTemplateWorkbook(new ExcelJS.Workbook(), ["GTET Jatni", "Balangir"]);
+    const built = buildCandidateLinkTemplateWorkbook(new ExcelJS.Workbook(), {
+      centerNames: ["GTET Jatni", "Balangir"],
+      programNames: ["Farmer", "CSR", "Women SHG"],
+    });
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load((await workbookToArrayBuffer(built)) as never);
     const sheet = workbook.getWorksheet("Link Learners")!;
@@ -308,7 +322,7 @@ describe("link template", () => {
     expect(sheet.getCell("A2").value).toBeNull();
     expect(sheet.getColumn(1).numFmt).toBe("@");
     expect(sheet.getColumn(3).numFmt).toBe("@");
-    expect(sheet.getCell("E2").dataValidation?.formulae).toEqual(["Lists!$A$1:$A$8"]);
+    expect(sheet.getCell("E2").dataValidation?.formulae).toEqual(["Lists!$A$1:$A$3"]);
     expect(sheet.getCell("F2001").dataValidation?.formulae).toEqual(["Lists!$B$1:$B$2"]);
   });
 });

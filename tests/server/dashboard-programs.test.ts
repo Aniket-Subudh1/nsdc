@@ -31,6 +31,15 @@ describe("buildProgramLearnerBreakdown", () => {
     expect(programs.find((program) => program.programId === "Farmer - Upskilling")?.learnerCount).toBe(15);
   });
 
+  it("includes programs added by an admin", () => {
+    const programs = buildProgramLearnerBreakdown([{ _id: "Women SHG", learnerCount: 7 }], ["Farmer", "Women SHG"]);
+
+    expect(programs.map((program) => [program.programName, program.learnerCount])).toEqual([
+      ["Farmer", 0],
+      ["Women SHG", 7],
+    ]);
+  });
+
   it("omits unassigned, candidate_registration, and unknown program values", () => {
     const programs = buildProgramLearnerBreakdown([
       { _id: "", completedLearners: 0, learnerCount: 5, ongoingLearners: 0 },

@@ -18,6 +18,11 @@ const mocks = vi.hoisted(() => ({
   referenceValueFind: vi.fn(),
 }));
 
+vi.mock("@/lib/server/services/learner-programs", async () => {
+  const { CANDIDATE_PROGRAM_OPTIONS } = await import("@/lib/candidate-field-options");
+  return { listLearnerProgramNames: async () => [...CANDIDATE_PROGRAM_OPTIONS, "Women SHG"] };
+});
+
 vi.mock("@/lib/server/mongodb", () => ({
   connectToDatabase: mocks.connectToDatabase,
 }));

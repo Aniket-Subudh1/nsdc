@@ -18,6 +18,12 @@ const batchCandidateSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    // Learner program when they joined this batch. Null on older rows, which use the learner's current program.
+    programId: {
+      type: String,
+      trim: true,
+      default: null,
+    },
     enrollmentStatus: {
       type: String,
       enum: ["not_enrolled", "queued", "processing", "synced", "failed", "manual_review", "cancelled"],

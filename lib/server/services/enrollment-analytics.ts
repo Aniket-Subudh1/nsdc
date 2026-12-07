@@ -1,14 +1,9 @@
-import {
-  MARKET_LED_DASHBOARD_CATEGORY,
-  courseMatchesDashboardProgram,
-  resolveCourseDashboardCategories,
-  resolveDashboardProgramCategory,
-  type DashboardProgramSource,
-} from "@/lib/dashboard-program-category";
+import { CANDIDATE_PROGRAM_OPTIONS, toCandidateProgram } from "@/lib/candidate-field-options";
 import { buildCacheKey, buildCacheScope, cachedJson, resolveCacheTtlSeconds } from "@/lib/server/cache/redis-cache";
 import { connectToDatabase } from "@/lib/server/mongodb";
 import { BatchCandidateModel } from "@/lib/server/models/batch-candidate";
 import { BatchModel } from "@/lib/server/models/batch";
+import { CandidateModel } from "@/lib/server/models/candidate";
 import { CourseModel } from "@/lib/server/models/course";
 import { ProgramModel } from "@/lib/server/models/program";
 import { SectorModel } from "@/lib/server/models/sector";
@@ -20,6 +15,7 @@ export type EnrollmentAnalyticsFilters = {
   financialYear?: string; // "2024-25" or "all"
   district?: string;
   sectorId?: string;
+  /** Learner program label (e.g. "Farmer") or OTHER_LEARNER_PROGRAM.programId. */
   programId?: string;
   centerId?: string;
 };
@@ -71,10 +67,8 @@ export type CenterwiseRow = {
 export type ProgramwiseRow = {
   programId: string;
   programName: string;
-  programCode: string;
   enrolled: number;
   synced: number;
-  batchSize: number;
   batches: number;
 };
 
@@ -92,8 +86,108 @@ export type EnrollmentAnalyticsData = {
   totalEnrolled: number;
   totalSynced: number;
   totalBatchSize: number;
+  /** Seats taken in the matching batches by learners of any program. */
+  totalOccupied: number;
   asOf: string;
 };
+
+export const OTHER_LEARNER_PROGRAM = {
+  programId: "other",
+  programName: "Other / not set",
+} as const;
+
+type EnrollmentCounts = { enrolled: number; synced: number };
+
+type BatchProgramEnrollmentRow = {
+  _id: { batchId: string; programId: string | null };
+  enrolled: number;
+  synced: number;
+};
+
+function resolveLearnerProgramId(programId: string | null, masterProgramNameById: Map<string, string>) {
+  const id = String(programId ?? "").trim();
+  return toCandidateProgram(masterProgramNameById.get(id) ?? id) ?? OTHER_LEARNER_PROGRAM.programId;
+}
+
+/**
+ * Counts enrollments per batch and learner program. The program saved on the enrollment wins, so a learner
+ * who later moves to another program keeps their earlier batches under the program they were in at the time.
+ */
+async function loadEnrollmentsByBatchAndProgram(batchIds: string[]) {
+  const enrollmentsByBatch = new Map<string, Map<string, EnrollmentCounts>>();
+  if (batchIds.length === 0) {
+    return enrollmentsByBatch;
+  }
+
+  const rows = await BatchCandidateModel.aggregate<BatchProgramEnrollmentRow>([
+    {
+      $match: {
+        batchId: { $in: batchIds },
+        enrollmentStatus: { $ne: "cancelled" },
+      },
+    },
+    {
+      $lookup: {
+        from: CandidateModel.collection.name,
+        localField: "candidateId",
+        foreignField: "candidateId",
+        as: "candidate",
+      },
+    },
+    {
+      $group: {
+        _id: {
+          batchId: "$batchId",
+          programId: { $ifNull: ["$programId", { $arrayElemAt: ["$candidate.programId", 0] }] },
+        },
+        enrolled: { $sum: 1 },
+        synced: {
+          $sum: { $cond: [{ $eq: ["$enrollmentStatus", "synced"] }, 1, 0] },
+        },
+      },
+    },
+  ]);
+
+  // Learners linked before the popup used learner programs carry a Master Data program ID instead of a label.
+  const unresolvedProgramIds = [
+    ...new Set(
+      rows
+        .map((row) => String(row._id.programId ?? "").trim())
+        .filter((id) => id && !toCandidateProgram(id)),
+    ),
+  ];
+  const masterPrograms =
+    unresolvedProgramIds.length > 0
+      ? await ProgramModel.find({ programId: { $in: unresolvedProgramIds } })
+          .select({ programId: 1, name: 1 })
+          .lean()
+      : [];
+  const masterProgramNameById = new Map(masterPrograms.map((program) => [program.programId, program.name]));
+
+  for (const row of rows) {
+    const programId = resolveLearnerProgramId(row._id.programId, masterProgramNameById);
+    const byProgram = enrollmentsByBatch.get(row._id.batchId) ?? new Map<string, EnrollmentCounts>();
+    const existing = byProgram.get(programId) ?? { enrolled: 0, synced: 0 };
+    byProgram.set(programId, {
+      enrolled: existing.enrolled + row.enrolled,
+      synced: existing.synced + row.synced,
+    });
+    enrollmentsByBatch.set(row._id.batchId, byProgram);
+  }
+
+  return enrollmentsByBatch;
+}
+
+function sumEnrollments(byProgram: Map<string, EnrollmentCounts> | undefined, programId?: string): EnrollmentCounts {
+  const total = { enrolled: 0, synced: 0 };
+  for (const [key, counts] of byProgram ?? []) {
+    if (!programId || key === programId) {
+      total.enrolled += counts.enrolled;
+      total.synced += counts.synced;
+    }
+  }
+  return total;
+}
 
 function getBatchFinancialYear(date: Date): string {
   const month = date.getMonth() + 1;
@@ -125,7 +219,7 @@ export async function getDashboardEnrollmentAnalytics(
   filters: EnrollmentAnalyticsFilters,
 ): Promise<EnrollmentAnalyticsData> {
   return cachedJson(
-    buildCacheKey("dash:enrollment-analytics", buildCacheScope(actor), filters),
+    buildCacheKey("dash:enrollment-analytics:v2", buildCacheScope(actor), filters),
     resolveCacheTtlSeconds("analytics"),
     () => computeDashboardEnrollmentAnalytics(actor, filters),
   );
@@ -173,12 +267,12 @@ export async function computeDashboardEnrollmentAnalytics(
   const [allCourses, allCenters] = await Promise.all([
     allCourseIds.length > 0
       ? CourseModel.find({ courseId: { $in: allCourseIds } })
-          .select({ courseId: 1, courseName: 1, sectorId: 1, programIds: 1 })
+          .select({ courseId: 1, courseName: 1, sectorId: 1 })
           .lean()
       : Promise.resolve([]),
     allCenterIds.length > 0
       ? TrainingCenterModel.find({ centerId: { $in: allCenterIds } })
-          .select({ centerId: 1, centerName: 1, district: 1, state: 1, programIds: 1 })
+          .select({ centerId: 1, centerName: 1, district: 1, state: 1 })
           .lean()
       : Promise.resolve([]),
   ]);
@@ -187,25 +281,17 @@ export async function computeDashboardEnrollmentAnalytics(
   const centerById = new Map(allCenters.map((c) => [c.centerId, c]));
 
   const allSectorIds = [...new Set(allCourses.map((c) => c.sectorId))];
-  const allProgramIds = [...new Set([...allCourses.flatMap((c) => c.programIds ?? [])])];
 
-  const [allSectors, allPrograms] = await Promise.all([
+  const [allSectors, enrollmentsByBatch] = await Promise.all([
     allSectorIds.length > 0
       ? SectorModel.find({ sectorId: { $in: allSectorIds } })
           .select({ sectorId: 1, name: 1, code: 1 })
           .lean()
       : Promise.resolve([]),
-    allProgramIds.length > 0
-      ? ProgramModel.find({ programId: { $in: allProgramIds } })
-          .select({ programId: 1, name: 1, code: 1, skillingCategoryId: 1, skillingCategoryName: 1 })
-          .lean()
-      : Promise.resolve([]),
+    loadEnrollmentsByBatchAndProgram(allBatches.map((b) => b.batchId)),
   ]);
 
   const sectorById = new Map(allSectors.map((s) => [s.sectorId, s]));
-  const programById = new Map<string, DashboardProgramSource>(
-    allPrograms.map((p) => [p.programId, p]),
-  );
 
   // Build available filter options
   const availableDistricts = [
@@ -214,70 +300,32 @@ export async function computeDashboardEnrollmentAnalytics(
   const availableSectors = allSectors
     .map((s) => ({ sectorId: s.sectorId, sectorName: s.name }))
     .sort((a, b) => a.sectorName.localeCompare(b.sectorName));
-  const availableProgramMap = new Map<string, { programId: string; programName: string }>();
-  if (allBatches.length > 0) {
-    availableProgramMap.set(MARKET_LED_DASHBOARD_CATEGORY.programId, {
-      programId: MARKET_LED_DASHBOARD_CATEGORY.programId,
-      programName: MARKET_LED_DASHBOARD_CATEGORY.programName,
-    });
-  }
-  for (const program of allPrograms) {
-    const category = resolveDashboardProgramCategory(program);
-    availableProgramMap.set(category.programId, {
-      programId: category.programId,
-      programName: category.programName,
-    });
-  }
-  for (const course of allCourses) {
-    for (const category of resolveCourseDashboardCategories(course.programIds, programById)) {
-      availableProgramMap.set(category.programId, {
-        programId: category.programId,
-        programName: category.programName,
-      });
-    }
-  }
-  const availablePrograms = [...availableProgramMap.values()].sort((a, b) =>
-    a.programName.localeCompare(b.programName),
+  const hasOtherProgramLearners = [...enrollmentsByBatch.values()].some((byProgram) =>
+    byProgram.has(OTHER_LEARNER_PROGRAM.programId),
   );
+  const availablePrograms: Array<{ programId: string; programName: string }> = [
+    ...CANDIDATE_PROGRAM_OPTIONS.map((program) => ({ programId: program, programName: program })),
+    ...(hasOtherProgramLearners ? [{ ...OTHER_LEARNER_PROGRAM }] : []),
+  ];
 
-  // Apply filters to get filtered batch set
-  let filteredBatches = allBatches;
+  // Counts for a batch, limited to the selected program's learners when the program filter is on
+  const countEnrollments = (batchId: string) => sumEnrollments(enrollmentsByBatch.get(batchId), filters.programId);
 
-  // Financial year filter
+  // Everything except the financial year, which the trend ignores so it can compare years
+  const trendBatches = allBatches.filter((batch) => {
+    if (filters.centerId && batch.centerId !== filters.centerId) return false;
+    if (filters.sectorId && courseById.get(batch.courseId)?.sectorId !== filters.sectorId) return false;
+    if (filters.district && centerById.get(batch.centerId)?.district !== filters.district) return false;
+    if (filters.programId && countEnrollments(batch.batchId).enrolled === 0) return false;
+    return true;
+  });
+
+  let filteredBatches = trendBatches;
   if (filters.financialYear && filters.financialYear !== "all") {
     const { start, end } = getFinancialYearDates(filters.financialYear);
-    filteredBatches = filteredBatches.filter((b) => {
+    filteredBatches = trendBatches.filter((b) => {
       const d = new Date(b.startDate);
       return d >= start && d <= end;
-    });
-  }
-
-  // Center filter
-  if (filters.centerId) {
-    filteredBatches = filteredBatches.filter((b) => b.centerId === filters.centerId);
-  }
-
-  // Sector filter
-  if (filters.sectorId) {
-    const allowedCourseIds = new Set(
-      allCourses.filter((c) => c.sectorId === filters.sectorId).map((c) => c.courseId),
-    );
-    filteredBatches = filteredBatches.filter((b) => allowedCourseIds.has(b.courseId));
-  }
-
-  // District filter
-  if (filters.district) {
-    const centersInDistrict = new Set(
-      allCenters.filter((c) => c.district === filters.district).map((c) => c.centerId),
-    );
-    filteredBatches = filteredBatches.filter((b) => centersInDistrict.has(b.centerId));
-  }
-
-  // Program filter (SIDH skilling category)
-  if (filters.programId) {
-    filteredBatches = filteredBatches.filter((b) => {
-      const course = courseById.get(b.courseId);
-      return courseMatchesDashboardProgram(course?.programIds, programById, filters.programId!);
     });
   }
 
@@ -296,65 +344,10 @@ export async function computeDashboardEnrollmentAnalytics(
       totalEnrolled: 0,
       totalSynced: 0,
       totalBatchSize: 0,
+      totalOccupied: 0,
       asOf: new Date().toISOString(),
     };
   }
-
-  // Load enrollment counts for filtered batches
-  const filteredBatchIds = filteredBatches.map((b) => b.batchId);
-  const enrollmentRows = await BatchCandidateModel.aggregate<{
-    _id: string;
-    enrolled: number;
-    synced: number;
-  }>([
-    {
-      $match: {
-        batchId: { $in: filteredBatchIds },
-        enrollmentStatus: { $ne: "cancelled" },
-      },
-    },
-    {
-      $group: {
-        _id: "$batchId",
-        enrolled: { $sum: 1 },
-        synced: {
-          $sum: { $cond: [{ $eq: ["$enrollmentStatus", "synced"] }, 1, 0] },
-        },
-      },
-    },
-  ]);
-
-  const enrollmentByBatch = new Map(
-    enrollmentRows.map((r) => [r._id, { enrolled: r.enrolled, synced: r.synced }]),
-  );
-
-  // For district trend: load enrollment for ALL batches (not just filtered FY)
-  // to show multi-year trend (reuse enrollmentByBatch for filtered, compute trend separately)
-  const allBatchIds = allBatches.map((b) => b.batchId);
-  const trendEnrollmentRows = await BatchCandidateModel.aggregate<{
-    _id: string;
-    enrolled: number;
-    synced: number;
-  }>([
-    {
-      $match: {
-        batchId: { $in: allBatchIds },
-        enrollmentStatus: { $ne: "cancelled" },
-      },
-    },
-    {
-      $group: {
-        _id: "$batchId",
-        enrolled: { $sum: 1 },
-        synced: {
-          $sum: { $cond: [{ $eq: ["$enrollmentStatus", "synced"] }, 1, 0] },
-        },
-      },
-    },
-  ]);
-  const trendEnrollmentByBatch = new Map(
-    trendEnrollmentRows.map((r) => [r._id, { enrolled: r.enrolled, synced: r.synced }]),
-  );
 
   // --- District Summary ---
   const districtMap = new Map<
@@ -364,7 +357,7 @@ export async function computeDashboardEnrollmentAnalytics(
   for (const batch of filteredBatches) {
     const center = centerById.get(batch.centerId);
     const district = center?.district ?? "Unknown";
-    const enrollment = enrollmentByBatch.get(batch.batchId) ?? { enrolled: 0, synced: 0 };
+    const enrollment = countEnrollments(batch.batchId);
     const existing = districtMap.get(district) ?? { enrolled: 0, synced: 0, batchSize: 0, batches: 0 };
     districtMap.set(district, {
       enrolled: existing.enrolled + enrollment.enrolled,
@@ -380,33 +373,11 @@ export async function computeDashboardEnrollmentAnalytics(
   // --- District Trend (all FYs, applying non-FY filters) ---
   const districtYearMap = new Map<string, Map<string, { enrolled: number; synced: number }>>();
 
-  const trendBatches = filters.district || filters.sectorId || filters.programId || filters.centerId
-    ? allBatches.filter((b) => {
-        // Apply non-FY filters for trend
-        if (filters.centerId && b.centerId !== filters.centerId) return false;
-        if (filters.sectorId) {
-          const course = courseById.get(b.courseId);
-          if (!course || course.sectorId !== filters.sectorId) return false;
-        }
-        if (filters.district) {
-          const center = centerById.get(b.centerId);
-          if (!center || center.district !== filters.district) return false;
-        }
-        if (filters.programId) {
-          const course = courseById.get(b.courseId);
-          if (!courseMatchesDashboardProgram(course?.programIds, programById, filters.programId!)) {
-            return false;
-          }
-        }
-        return true;
-      })
-    : allBatches;
-
   for (const batch of trendBatches) {
     const center = centerById.get(batch.centerId);
     const district = center?.district ?? "Unknown";
     const fy = getBatchFinancialYear(new Date(batch.startDate));
-    const enrollment = trendEnrollmentByBatch.get(batch.batchId) ?? { enrolled: 0, synced: 0 };
+    const enrollment = countEnrollments(batch.batchId);
 
     if (!districtYearMap.has(district)) {
       districtYearMap.set(district, new Map());
@@ -439,7 +410,7 @@ export async function computeDashboardEnrollmentAnalytics(
     const sector = sectorById.get(course.sectorId);
     const sectorId = course.sectorId;
     const sectorName = sector?.name ?? "Unknown Sector";
-    const enrollment = enrollmentByBatch.get(batch.batchId) ?? { enrolled: 0, synced: 0 };
+    const enrollment = countEnrollments(batch.batchId);
     const existing = sectorMap.get(sectorId) ?? {
       sectorName,
       enrolled: 0,
@@ -474,7 +445,7 @@ export async function computeDashboardEnrollmentAnalytics(
     if (!course) continue;
     const sector = sectorById.get(course.sectorId);
     const sectorName = sector?.name ?? "Unknown";
-    const enrollment = enrollmentByBatch.get(batch.batchId) ?? { enrolled: 0, synced: 0 };
+    const enrollment = countEnrollments(batch.batchId);
     const existing = courseMap.get(batch.courseId) ?? {
       courseName: course.courseName,
       sectorName,
@@ -503,7 +474,7 @@ export async function computeDashboardEnrollmentAnalytics(
     const centerName = center?.centerName ?? "Direct Registration";
     const district = center?.district ?? "—";
     const state = center?.state ?? "—";
-    const enrollment = enrollmentByBatch.get(batch.batchId) ?? { enrolled: 0, synced: 0 };
+    const enrollment = countEnrollments(batch.batchId);
     const existing = centerMap.get(batch.centerId) ?? {
       centerName,
       district,
@@ -523,45 +494,35 @@ export async function computeDashboardEnrollmentAnalytics(
     .map(([centerId, stats]) => ({ centerId, ...stats }))
     .sort((a, b) => b.enrolled - a.enrolled);
 
-  // --- Program-wise (SIDH skilling category; all GT programs roll up to Market Led) ---
-  const programMap = new Map<
-    string,
-    { programName: string; programCode: string; enrolled: number; synced: number; batchSize: number; batches: number }
-  >();
-  for (const batch of filteredBatches) {
-    const course = courseById.get(batch.courseId);
-    const categories = resolveCourseDashboardCategories(course?.programIds, programById);
-    const enrollment = enrollmentByBatch.get(batch.batchId) ?? { enrolled: 0, synced: 0 };
-
-    for (const category of categories) {
-      const existing = programMap.get(category.programId) ?? {
-        programName: category.programName,
-        programCode: category.programCode,
-        enrolled: 0,
-        synced: 0,
-        batchSize: 0,
-        batches: 0,
-      };
-      existing.enrolled += enrollment.enrolled;
-      existing.synced += enrollment.synced;
-      existing.batchSize += batch.batchSize ?? 0;
-      existing.batches += 1;
-      programMap.set(category.programId, existing);
-    }
-  }
-  const programwise: ProgramwiseRow[] = [...programMap.entries()]
-    .map(([programId, stats]) => ({ programId, ...stats }))
+  // --- Program-wise (by learner, so a batch with two programs is split between them) ---
+  const programwise: ProgramwiseRow[] = availablePrograms
+    .filter((program) => !filters.programId || program.programId === filters.programId)
+    .map((program) => {
+      const row = { ...program, enrolled: 0, synced: 0, batches: 0 };
+      for (const batch of filteredBatches) {
+        const counts = enrollmentsByBatch.get(batch.batchId)?.get(program.programId);
+        if (counts) {
+          row.enrolled += counts.enrolled;
+          row.synced += counts.synced;
+          row.batches += 1;
+        }
+      }
+      return row;
+    })
+    .filter((row) => row.programId !== OTHER_LEARNER_PROGRAM.programId || row.enrolled > 0)
     .sort((a, b) => b.enrolled - a.enrolled);
 
-  const totalEnrolled = filteredBatches.reduce(
-    (sum, b) => sum + (enrollmentByBatch.get(b.batchId)?.enrolled ?? 0),
-    0,
-  );
-  const totalSynced = filteredBatches.reduce(
-    (sum, b) => sum + (enrollmentByBatch.get(b.batchId)?.synced ?? 0),
-    0,
-  );
-  const totalBatchSize = filteredBatches.reduce((sum, b) => sum + (b.batchSize ?? 0), 0);
+  let totalEnrolled = 0;
+  let totalSynced = 0;
+  let totalBatchSize = 0;
+  let totalOccupied = 0;
+  for (const batch of filteredBatches) {
+    const counts = countEnrollments(batch.batchId);
+    totalEnrolled += counts.enrolled;
+    totalSynced += counts.synced;
+    totalBatchSize += batch.batchSize ?? 0;
+    totalOccupied += sumEnrollments(enrollmentsByBatch.get(batch.batchId)).enrolled;
+  }
 
   return {
     availableFinancialYears,
@@ -577,6 +538,7 @@ export async function computeDashboardEnrollmentAnalytics(
     totalEnrolled,
     totalSynced,
     totalBatchSize,
+    totalOccupied,
     asOf: new Date().toISOString(),
   };
 }

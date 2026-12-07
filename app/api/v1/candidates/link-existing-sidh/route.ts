@@ -1,6 +1,6 @@
 import { handleRoute } from "@/lib/server/http";
 import { requireAuth } from "@/lib/server/services/session";
-import { linkExistingSidhCandidate } from "@/lib/server/services/candidates";
+import { linkExistingSidhCandidate } from "@/lib/server/services/candidate-sidh-link";
 import { linkExistingSidhCandidateSchema } from "@/lib/server/validation";
 
 export const runtime = "nodejs";

@@ -21,6 +21,16 @@ describe("buildProgramLearnerBreakdown", () => {
     expect(programs.find((program) => program.programId === "SFS - Skill for Success")?.learnerCount).toBe(0);
   });
 
+  it("counts Farmer and Farmer - Upskilling learners separately", () => {
+    const programs = buildProgramLearnerBreakdown([
+      { _id: "Farmer", learnerCount: 40 },
+      { _id: "Farmer - Upskilling", learnerCount: 15 },
+    ]);
+
+    expect(programs.find((program) => program.programId === "Farmer")?.learnerCount).toBe(40);
+    expect(programs.find((program) => program.programId === "Farmer - Upskilling")?.learnerCount).toBe(15);
+  });
+
   it("omits unassigned, candidate_registration, and unknown program values", () => {
     const programs = buildProgramLearnerBreakdown([
       { _id: "", completedLearners: 0, learnerCount: 5, ongoingLearners: 0 },

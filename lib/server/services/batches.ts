@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { resolveBatchSize } from "@/lib/batch-size";
+import { toCandidateProgram } from "@/lib/candidate-field-options";
 import { buildCertificateFileName, uniqueCertificateFileName } from "@/lib/certificate-file-name";
 import { bustDashboardCaches } from "@/lib/server/cache/invalidation";
 import { getEnv, getSidhBatchContext } from "@/lib/server/env";
@@ -969,6 +970,7 @@ async function insertBatchCandidates(
       batchCandidateId: createPrefixedId("batc"),
       batchId,
       candidateId: candidate.candidateId,
+      programId: toCandidateProgram(candidate.programId),
     })),
     { ordered: options.ordered ?? false },
   );

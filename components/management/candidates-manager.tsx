@@ -40,6 +40,7 @@ import {
   CANDIDATE_NAME_PREFIX_OPTIONS,
   CANDIDATE_PROGRAM_OPTIONS,
   getCandidateProgramLabel,
+  toCandidateProgram,
 } from "@/lib/candidate-field-options";
 import {
   CANDIDATE_STATE_OPTIONS,
@@ -53,6 +54,7 @@ import {
 } from "@/lib/completed-course-list-filter";
 import { cn } from "@/lib/utils";
 import { formatUserDateTime } from "@/lib/format-datetime";
+import BulkSidhLinkPanel from "@/components/management/bulk-sidh-link-panel";
 
 type CandidatesManagerProps = {
   portal: "admin" | "training_partner";
@@ -1107,6 +1109,8 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
   const [isExportingCandidates, setIsExportingCandidates] = useState(false);
   const [isLinkingCandidate, setIsLinkingCandidate] = useState(false);
   const [linkForm, setLinkForm] = useState(emptyLinkForm);
+  const [linkMode, setLinkMode] = useState<"single" | "bulk">("single");
+  const [linkError, setLinkError] = useState<string | null>(null);
   const {
     courses: portalCourses,
     programs: portalPrograms,
@@ -1575,12 +1579,14 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
   }
 
   function openLinkModal(candidate?: CandidateRecord) {
+    setLinkMode("single");
+    setLinkError(null);
     setLinkForm({
-      centerId: centers[0]?.centerId ?? "",
+      centerId: centers.find((center) => center.centerId === candidate?.centerId)?.centerId ?? "",
       dateOfBirth: candidate?.personalDetails.dateOfBirth?.slice(0, 10) ?? "",
       fullName: candidate?.personalDetails.fullName ?? "",
       mobileNumber: candidate?.contactDetails.mobileNumber ?? "",
-      programId: programs[0]?.programId ?? "",
+      programId: toCandidateProgram(candidate?.programId) ?? "",
       sidhCandidateId: candidate?.sidhCandidateId ?? "",
     });
     setShowLinkModal(true);
@@ -1590,6 +1596,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
     event.preventDefault();
     setIsLinkingCandidate(true);
     setErrorMessage(null);
+    setLinkError(null);
     setSuccessMessage(null);
 
     try {
@@ -1602,7 +1609,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
       setSuccessMessage("Learner linked to existing NSDC_SIDH ID");
       await refreshVisibleData();
     } catch (error) {
-      setErrorMessage(error instanceof ClientApiError ? error.message : "Unable to link existing NSDC_SIDH ID");
+      setLinkError(error instanceof ClientApiError ? error.message : "Unable to link existing NSDC_SIDH ID");
     } finally {
       setIsLinkingCandidate(false);
     }
@@ -3223,10 +3230,37 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
           icon={<IconLink className="h-5 w-5 text-sky-600" />}
           iconBg="bg-sky-50"
           title="Link existing NSDC_SIDH ID"
-          subtitle="Connect a learner who is already registered on the NSDC_SIDH portal."
+          subtitle="Connect learners who are already registered on the NSDC_SIDH portal."
           onClose={() => setShowLinkModal(false)}
         >
-          <form className="space-y-4" onSubmit={handleLinkExistingCandidate}>
+          <div className="mb-4 flex gap-1 rounded-xl bg-slate-100 p-1">
+            {(
+              [
+                { id: "single", label: "Single" },
+                { id: "bulk", label: "Bulk (Excel)" },
+              ] as const
+            ).map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                aria-pressed={linkMode === option.id}
+                onClick={() => setLinkMode(option.id)}
+                className={cn(
+                  "flex-1 rounded-lg px-3 py-2 text-sm font-medium transition",
+                  linkMode === option.id ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-700",
+                )}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          {linkMode === "bulk" ? <BulkSidhLinkPanel onLinked={refreshVisibleData} /> : null}
+          <form className={cn("space-y-4", linkMode === "bulk" && "hidden")} onSubmit={handleLinkExistingCandidate}>
+            {linkError ? (
+              <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+                {linkError}
+              </div>
+            ) : null}
             <FormField label="NSDC_SIDH candidate ID *">
               <input
                 value={linkForm.sidhCandidateId}
@@ -3265,7 +3299,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                 />
               </FormField>
             </div>
-            <FormField label="Training program *">
+            <FormField label="Program *">
               <select
                 value={linkForm.programId}
                 onChange={(event) => setLinkForm((current) => ({ ...current, programId: event.target.value }))}
@@ -3273,9 +3307,9 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                 required
               >
                 <option value="">Select program</option>
-                {programs.map((program) => (
-                  <option key={program.programId} value={program.programId}>
-                    {program.name}
+                {CANDIDATE_PROGRAM_OPTIONS.map((program) => (
+                  <option key={program} value={program}>
+                    {program}
                   </option>
                 ))}
               </select>

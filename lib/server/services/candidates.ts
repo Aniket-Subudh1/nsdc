@@ -48,7 +48,6 @@ import {
   type BulkQueueCandidateSyncInput,
   type CreateCandidateInput,
   type CreateCandidateRegistrationInput,
-  type LinkExistingSidhCandidateInput,
   type SyncJobsQuery,
   type UpdateCandidateInput,
 } from "@/lib/server/validation";
@@ -172,7 +171,7 @@ function ensureCanReadCandidates(actor: AuthSession) {
   }
 }
 
-function ensureCanWriteCandidates(actor: AuthSession) {
+export function ensureCanWriteCandidates(actor: AuthSession) {
   if (!canManageCandidates(actor.user.roles)) {
     throw new ApiError(403, "FORBIDDEN", "You do not have access to manage candidates");
   }
@@ -190,15 +189,15 @@ function ensureCanWriteSyncJobs(actor: AuthSession) {
   }
 }
 
-function normalizeWhitespace(value?: string | null) {
+export function normalizeWhitespace(value?: string | null) {
   return value?.trim().replace(/\s+/g, " ") ?? "";
 }
 
-function normalizeFullName(value: string) {
+export function normalizeFullName(value: string) {
   return normalizeWhitespace(value).toLowerCase();
 }
 
-function normalizeIdValue(value?: string | null) {
+export function normalizeIdValue(value?: string | null) {
   return value ? value.replace(/\s+/g, "").toUpperCase() : "";
 }
 
@@ -225,7 +224,7 @@ function toIsoDate(value?: Date | string | null) {
   return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
 }
 
-function parseDate(value: string) {
+export function parseDate(value: string) {
   const normalized = parseUserDateInput(value);
 
   if (!normalized) {
@@ -239,11 +238,11 @@ function parseTemplateDate(value: unknown) {
   return parseUserDateInput(value);
 }
 
-function normalizeMobileNumber(value: string) {
+export function normalizeMobileNumber(value: string) {
   return value.replace(/\D/g, "");
 }
 
-function createDuplicateHash(input: {
+export function createDuplicateHash(input: {
   dateOfBirth: string;
   fullName: string;
   idNumber: string;
@@ -284,7 +283,7 @@ function createSearchRegex(search?: string) {
   return new RegExp(escaped, "i");
 }
 
-function resolveScopedCenterFilter(actor: AuthSession, centerId?: string) {
+export function resolveScopedCenterFilter(actor: AuthSession, centerId?: string) {
   const isPlatformAdmin = actor.user.roles.includes("platform_admin");
 
   if (centerId) {
@@ -302,7 +301,7 @@ function resolveScopedCenterFilter(actor: AuthSession, centerId?: string) {
   return actor.user.centerIds;
 }
 
-async function ensureProgramExists(programId: string) {
+export async function ensureProgramExists(programId: string) {
   const program = await ProgramModel.findOne({ programId }).select({ programId: 1, name: 1, status: 1 });
 
   if (!program) {
@@ -312,7 +311,7 @@ async function ensureProgramExists(programId: string) {
   return program;
 }
 
-async function ensureTrainingCenterExists(centerId: string) {
+export async function ensureTrainingCenterExists(centerId: string) {
   const center = await TrainingCenterModel.findOne({ centerId }).select({ centerId: 1, centerName: 1, status: 1 });
 
   if (!center) {
@@ -636,7 +635,7 @@ function normalizeImportedRowToCandidateInput(
   return createCandidateSchema.parse(row);
 }
 
-function serializeCandidate(candidate: CandidateLike) {
+export function serializeCandidate(candidate: CandidateLike) {
   return {
     id: candidate.candidateId,
     candidateId: candidate.candidateId,
@@ -1266,7 +1265,7 @@ async function createCandidateRecord(actor: AuthSession, input: CreateCandidateI
   return serialized;
 }
 
-function normalizeImportHeader(header: string) {
+export function normalizeImportHeader(header: string) {
   return header.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
@@ -1286,7 +1285,7 @@ function coerceImportCellValue(value: unknown): unknown {
   return String(value);
 }
 
-function getCellValue(row: Record<string, unknown>, keys: string[]) {
+export function getCellValue(row: Record<string, unknown>, keys: string[]) {
   const keyMap = new Map(Object.keys(row).map((key) => [normalizeImportHeader(key), row[key]]));
 
   for (const key of keys) {
@@ -1695,111 +1694,6 @@ export async function exportCandidates(actor: AuthSession, query: CandidateExpor
     buffer,
     total,
   };
-}
-
-export async function linkExistingSidhCandidate(actor: AuthSession, input: LinkExistingSidhCandidateInput, requestId?: string) {
-  await connectToDatabase();
-  ensureCanWriteCandidates(actor);
-  resolveScopedCenterFilter(actor, input.centerId);
-
-  await Promise.all([ensureProgramExists(input.programId), ensureTrainingCenterExists(input.centerId)]);
-
-  const existingSidhCandidate = await CandidateModel.findOne({ sidhCandidateId: input.sidhCandidateId }).select({ candidateId: 1 });
-
-  if (existingSidhCandidate) {
-    throw new ApiError(409, "SIDH_CANDIDATE_ALREADY_LINKED", "This SIDH candidate is already linked internally");
-  }
-
-  const duplicateHash = createDuplicateHash({
-    dateOfBirth: input.dateOfBirth,
-    fullName: input.fullName,
-    idNumber: input.sidhCandidateId,
-    idType: "SIDH_CANDIDATE_ID",
-    mobileNumber: input.mobileNumber,
-  });
-
-  await ensureUniqueMobileNumber(input.mobileNumber, { registrationField: "mobileNumber" });
-
-  const candidate = await CandidateModel.create({
-    candidateId: createPrefixedId("cand"),
-    registrationMode: "existing_sidh_link",
-    fullName: normalizeWhitespace(input.fullName),
-    normalizedFullName: normalizeFullName(input.fullName),
-    salutation: null,
-    gender: null,
-    dateOfBirth: parseDate(input.dateOfBirth),
-    email: null,
-    maritalStatus: null,
-    fathersName: null,
-    mothersName: null,
-    guardiansName: "Linked from SIDH",
-    religion: null,
-    category: null,
-    disability: false,
-    typeOfDisability: null,
-    domicileState: null,
-    domicileDistrict: null,
-    idType: "SIDH_CANDIDATE_ID",
-    typeOfAlternateId: null,
-    aadhaarReferenceNo: null,
-    idNumber: input.sidhCandidateId,
-    normalizedIdNumber: normalizeIdValue(input.sidhCandidateId),
-    countryCode: "91",
-    mobileNumber: input.mobileNumber,
-    educationLevel: null,
-    permanentAddress: {
-      address: null,
-      state: null,
-      district: null,
-      pinCode: null,
-      city: null,
-      tehsil: null,
-      constituency: null,
-    },
-    communicationAddress: {
-      sameAsPermanent: true,
-      address: null,
-      state: null,
-      district: null,
-      pinCode: null,
-      city: null,
-      tehsil: null,
-      constituency: null,
-    },
-    trainingStatus: null,
-    previousExperienceSector: null,
-    monthsOfPreviousExperience: null,
-    employed: null,
-    employmentStatus: null,
-    employmentDetails: null,
-    heardAboutUs: null,
-    programId: input.programId,
-    centerId: input.centerId,
-    duplicateHash,
-    sidhCandidateId: input.sidhCandidateId,
-    syncState: {
-      status: "linked",
-      lastJobId: null,
-      lastAttemptAt: null,
-      lastSuccessAt: new Date(),
-      lastFailureCode: null,
-      lastFailureMessage: null,
-      retryCount: 0,
-    },
-    createdByUserId: actor.user.id,
-    updatedByUserId: actor.user.id,
-  });
-
-  await writeAuditLog({
-    action: "candidate.sidh_linked",
-    actorUserId: actor.user.id,
-    entityType: "candidate",
-    entityId: candidate.candidateId,
-    metadata: { sidhCandidateId: input.sidhCandidateId },
-    requestId,
-  });
-
-  return serializeCandidate(candidate);
 }
 
 export async function createCandidateImportJob(
@@ -2453,6 +2347,11 @@ export async function retrySyncJob(actor: AuthSession, syncJobId: string, reques
 
   if (job.status === "processing") {
     throw new ApiError(409, "SYNC_JOB_BUSY", "Sync job is currently processing");
+  }
+
+  // A failed learner may have been linked to an existing SIDH ID since; retrying would register them twice.
+  if (candidate.sidhCandidateId) {
+    throw new ApiError(409, "SYNC_NOT_REQUIRED", "Candidate is already linked with Skill India");
   }
 
   job.status = "queued";

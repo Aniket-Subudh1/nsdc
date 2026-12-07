@@ -912,6 +912,7 @@ export function getOpenApiDocument() {
                 "ITI",
                 "Diploma",
                 "Farmer",
+                "Farmer - Upskilling",
               ],
             },
             programId: { type: "string" },
@@ -950,6 +951,7 @@ export function getOpenApiDocument() {
                 "ITI",
                 "Diploma",
                 "Farmer",
+                "Farmer - Upskilling",
               ],
             },
             personalDetails: ref("CandidateRegistrationPersonalDetails"),
@@ -987,7 +989,10 @@ export function getOpenApiDocument() {
           type: "object",
           required: ["programId", "centerId", "sidhCandidateId", "mobileNumber", "fullName", "dateOfBirth"],
           properties: {
-            programId: { type: "string" },
+            programId: {
+              type: "string",
+              description: "Learner program such as Farmer or Farmer - Upskilling. A Master Data program ID is also accepted.",
+            },
             centerId: { type: "string" },
             sidhCandidateId: { type: "string" },
             mobileNumber: { type: "string" },
@@ -998,7 +1003,7 @@ export function getOpenApiDocument() {
         CandidateImportRequest: {
           type: "object",
           required: ["file"],
-          description: "Upload the Skill India candidate workbook. The current UI downloads a generated candidate_details.xlsx template; the accepted headers are Name Prefix, Full Name, Gender, DOB, Father's Name, Guardian's Name, Email, Phone, Country Code, State, District, Program, Center Name, Sector (reference only), and Course (reference only). Full Name maps to personalDetails.firstName (legacy First Name headers are still accepted). Name Prefix must be Mr, Mrs, Ms, or Mx. Gender must be Male, Female, or Transgender. Program must be one of the seven supported program categories. Sector and Course are reference-only fields; after choosing a sector, the course dropdown lists only courses for that sector.",
+          description: "Upload the Skill India candidate workbook. The current UI downloads a generated candidate_details.xlsx template; the accepted headers are Name Prefix, Full Name, Gender, DOB, Father's Name, Guardian's Name, Email, Phone, Country Code, State, District, Program, Center Name, Sector (reference only), and Course (reference only). Full Name maps to personalDetails.firstName (legacy First Name headers are still accepted). Name Prefix must be Mr, Mrs, Ms, or Mx. Gender must be Male, Female, or Transgender. Program must be one of the eight supported program categories. Sector and Course are reference-only fields; after choosing a sector, the course dropdown lists only courses for that sector.",
           properties: {
             file: { type: "string", format: "binary" },
             programId: { type: "string", description: "Optional internal program scope. Defaults to candidate_registration when omitted." },
@@ -2635,6 +2640,67 @@ export function getOpenApiDocument() {
             401: errorResponse("Authentication required"),
             403: errorResponse("Forbidden"),
             409: errorResponse("SIDH candidate already linked or duplicate found"),
+          },
+        },
+      },
+      "/candidates/link-existing-sidh/bulk": {
+        post: {
+          tags: ["Candidates"],
+          summary: "Link many already-registered SIDH candidates from an Excel file",
+          description: "Columns: SIDH Candidate ID, Full Name, Mobile, DOB (DD/MM/YYYY), Program, Center Name. Up to 2,000 rows. Use mode=preview to check the file without saving and mode=commit to link. Rows with errors are skipped and the rest are saved. Nothing is sent to SIDH.",
+          security: [{ cookieAuth: [] }],
+          requestBody: {
+            required: true,
+            content: {
+              "multipart/form-data": {
+                schema: {
+                  type: "object",
+                  required: ["file", "mode"],
+                  properties: {
+                    file: { type: "string", format: "binary" },
+                    mode: { type: "string", enum: ["preview", "commit"] },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            200: successResponse("Learner link file processed", {
+              type: "object",
+              required: ["mode", "totalRows", "counts", "rows"],
+              properties: {
+                mode: { type: "string", enum: ["preview", "commit"] },
+                totalRows: { type: "integer", minimum: 0 },
+                counts: {
+                  type: "object",
+                  required: ["create", "attach", "move", "unchanged", "error"],
+                  properties: {
+                    create: { type: "integer", minimum: 0 },
+                    attach: { type: "integer", minimum: 0 },
+                    move: { type: "integer", minimum: 0 },
+                    unchanged: { type: "integer", minimum: 0 },
+                    error: { type: "integer", minimum: 0 },
+                  },
+                },
+                rows: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    required: ["rowNumber", "sidhCandidateId", "fullName", "outcome", "message"],
+                    properties: {
+                      rowNumber: { type: "integer", minimum: 2 },
+                      sidhCandidateId: { type: "string" },
+                      fullName: { type: "string" },
+                      outcome: { type: "string", enum: ["create", "attach", "move", "unchanged", "error"] },
+                      message: { type: "string" },
+                    },
+                  },
+                },
+              },
+            }),
+            400: errorResponse("File missing, unreadable, or over the row limit"),
+            401: errorResponse("Authentication required"),
+            403: errorResponse("Forbidden"),
           },
         },
       },

@@ -518,6 +518,78 @@ describe("batch services", () => {
     expect(mocks.batchSyncStateCreate).not.toHaveBeenCalled();
   });
 
+  it("saves the learner program on the enrollment", async () => {
+    mocks.batchFindOne.mockReturnValue(createSelectQuery(null));
+    mocks.courseFindOne.mockReturnValue(
+      createSelectQuery({
+        approvalStatus: "approved",
+        associatedQpOrJobRole: "Retail Sales Associate",
+        courseId: "course_001",
+        courseName: "Retail Course",
+        minimumAge: 18,
+        nsqfLevel: 4,
+        programIds: ["prg_001"],
+        qpCode: "QP001",
+        schemeIds: ["scheme_001"],
+        sidhCourseId: "SIDH_COURSE_001",
+        status: "active",
+        trainingHours: 240,
+        validityEndDate: new Date("2026-12-31T00:00:00.000Z"),
+        validityStartDate: new Date("2025-01-01T00:00:00.000Z"),
+      }),
+    );
+    mocks.batchCandidateFind.mockReturnValue(createSelectQuery([]));
+    mocks.batchFind.mockReturnValue(createSelectQuery([]));
+    mocks.candidateFind.mockReturnValue(
+      createSelectQuery([
+        {
+          candidateId: "cand_001",
+          centerId: "tc_001",
+          dateOfBirth: new Date("2000-01-01T00:00:00.000Z"),
+          fullName: "Asha",
+          mobileNumber: "9876543210",
+          programId: "Farmer - Upskilling",
+          registrationMode: "internal_registration",
+          sidhCandidateId: "CAN_001",
+          syncState: { status: "synced" },
+          trainingStatus: "ongoing",
+        },
+      ]),
+    );
+
+    mocks.programFindOne.mockReturnValue(createSelectQuery(null));
+    mocks.batchCreate.mockResolvedValue(createBatchDocument());
+    mocks.batchCandidateInsertMany.mockRejectedValue(new Error("stop after insert"));
+
+    await expect(
+      createBatch(actor as never, {
+        assessmentDate: "2026-02-05",
+        assessmentEligibilityThreshold: 70,
+        allowAssessmentBeforeBatchEnd: false,
+        allowCandidateOverlap: false,
+        batchCode: "BAT-001",
+        batchName: "Retail Batch",
+        batchSize: 80,
+        candidateIds: ["cand_001"],
+        centerId: "tc_001",
+        courseId: "course_001",
+        endDate: "2026-02-01",
+        endTime: "17:00",
+        fee: 500,
+        schemeId: "scheme_001",
+        startDate: "2026-01-01",
+        startTime: "09:00",
+        status: "draft",
+        syncEnabled: false,
+        trainingHoursPerDay: 8,
+      }),
+    ).rejects.toThrow("stop after insert");
+
+    expect(mocks.batchCandidateInsertMany.mock.calls[0][0]).toEqual([
+      expect.objectContaining({ candidateId: "cand_001", programId: "Farmer - Upskilling" }),
+    ]);
+  });
+
   it("builds SIDH batch creation payloads with default NSDC metadata", async () => {
     const batch = createBatchDocument({ sidhBatchId: null });
     const claimedState = createSyncState({

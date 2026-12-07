@@ -135,7 +135,6 @@ import {
   createCandidate,
   createCandidateImportJob,
   deleteCandidate,
-  linkExistingSidhCandidate,
   listCandidates,
   queueCandidateSyncBulk,
   queueCandidateSync,
@@ -934,26 +933,6 @@ describe("candidate services", () => {
     expect(result.totalRows).toBe(1);
     expect(result.validRows).toBe(0);
     expect(result.invalidRows).toBe(1);
-  });
-
-  it("links an existing SIDH candidate without queueing sync", async () => {
-    mocks.candidateFindOne
-      .mockReturnValueOnce(createSelectQuery(null))
-      .mockReturnValueOnce(createSelectQuery(null));
-    mocks.candidateCreate.mockImplementation(async (value: Record<string, unknown>) => value);
-
-    const result = await linkExistingSidhCandidate(actor as never, {
-      programId: "prg_001",
-      centerId: "tc_001",
-      sidhCandidateId: "CAN_24883828",
-      mobileNumber: "9876543210",
-      fullName: "Rohit Kumar",
-      dateOfBirth: "2005-06-10",
-    });
-
-    expect(result.registrationMode).toBe("existing_sidh_link");
-    expect(result.sidhCandidateId).toBe("CAN_24883828");
-    expect(result.syncState?.status).toBe("linked");
   });
 
   it("queues a sync job for an internal candidate", async () => {

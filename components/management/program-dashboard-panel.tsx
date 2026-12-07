@@ -88,8 +88,8 @@ export default function ProgramDashboardPanel({
         <p className="text-xs font-semibold uppercase tracking-wider text-rose-600">Program</p>
         <h2 className="mt-1 text-xl font-bold text-neutral-900">Learners by reference program</h2>
         <p className="mt-1 text-sm text-neutral-600">
-          Farmer, NSQF School, SFS, Fee-Based, CSR, ITI, and Diploma. Pink bars are enrolled learners; green bars are
-          synced to SIDH.
+          Farmer, Farmer - Upskilling, NSQF School, SFS, Fee-Based, CSR, ITI, and Diploma. Pink bars are enrolled
+          learners; green bars are synced to SIDH.
         </p>
         {!loading ? (
           <div className="mt-4 flex flex-wrap gap-2">

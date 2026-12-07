@@ -185,6 +185,7 @@ Worker behavior:
 - `/api/v1/candidates/:candidateId`
 - `/api/v1/candidates/:candidateId/sync`
 - `/api/v1/candidates/link-existing-sidh`
+- `/api/v1/candidates/link-existing-sidh/bulk`
 - `/api/v1/candidates/imports`
 - `/api/v1/candidates/imports/:jobId`
 - `/api/v1/candidates/imports/:jobId/rows`

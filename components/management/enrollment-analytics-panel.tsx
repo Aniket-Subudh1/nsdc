@@ -85,10 +85,8 @@ type CenterwiseRow = {
 type ProgramwiseRow = {
   programId: string;
   programName: string;
-  programCode: string;
   enrolled: number;
   synced: number;
-  batchSize: number;
   batches: number;
 };
 
@@ -106,6 +104,7 @@ type EnrollmentAnalyticsData = {
   totalEnrolled: number;
   totalSynced: number;
   totalBatchSize: number;
+  totalOccupied: number;
   asOf: string;
 };
 
@@ -117,7 +116,7 @@ function formatDate(iso: string): string {
 
 const TABLE_PAGE_SIZE = 15;
 
-function exportToCSV(data: EnrollmentAnalyticsData, financialYear: string) {
+function exportToCSV(data: EnrollmentAnalyticsData, financialYear: string, programName: string | null) {
   const dateStamp = new Date().toISOString().slice(0, 10);
   const fyLabel = financialYear === "all" ? "All Years" : `FY ${financialYear}`;
   const generatedOn = formatUserDateTime(new Date());
@@ -127,8 +126,19 @@ function exportToCSV(data: EnrollmentAnalyticsData, financialYear: string) {
   sections.push(`Enrollment Analytics Report`);
   sections.push(`Generated on: ${generatedOn}`);
   sections.push(`Financial Year: ${fyLabel}`);
+  sections.push(`Program: ${programName ?? "All programs"}`);
   sections.push(`Total Enrolled: ${data.totalEnrolled}`);
   sections.push(`Total Synced to SIDH: ${data.totalSynced}`);
+  sections.push(``);
+
+  // Program-wise
+  sections.push(`--- PROGRAM-WISE ENROLLMENT ---`);
+  sections.push(`Program,Enrolled,Synced to SIDH,Batches,Sync Rate`);
+  for (const row of data.programwise) {
+    sections.push(
+      `"${row.programName}",${row.enrolled},${row.synced},${row.batches},${pct(row.synced, row.enrolled)}`,
+    );
+  }
   sections.push(``);
 
   // District Summary
@@ -173,16 +183,6 @@ function exportToCSV(data: EnrollmentAnalyticsData, financialYear: string) {
   }
   sections.push(``);
 
-  // Program-wise
-  sections.push(`--- PROGRAM-WISE ENROLLMENT ---`);
-  sections.push(`Program,Code,Enrolled,Synced to SIDH,Batches,Batch Capacity,Sync Rate`);
-  for (const row of data.programwise) {
-    sections.push(
-      `"${row.programName}",${row.programCode},${row.enrolled},${row.synced},${row.batches},${row.batchSize},${pct(row.synced, row.enrolled)}`,
-    );
-  }
-  sections.push(``);
-
   // Center-wise
   sections.push(`--- TRAINING CENTER-WISE ENROLLMENT ---`);
   sections.push(`Center,District,State,Enrolled,Synced to SIDH,Batches,Batch Capacity,Sync Rate`);
@@ -197,7 +197,8 @@ function exportToCSV(data: EnrollmentAnalyticsData, financialYear: string) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `enrollment_analytics_${financialYear === "all" ? "all_years" : financialYear}_${dateStamp}.csv`;
+  const programSlug = programName ? `_${programName.toLowerCase().replace(/[^a-z0-9]+/g, "_")}` : "";
+  link.download = `enrollment_analytics_${financialYear === "all" ? "all_years" : financialYear}${programSlug}_${dateStamp}.csv`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
@@ -213,7 +214,7 @@ export default function EnrollmentAnalyticsPanel() {
   const [programId, setProgramId] = useState("");
   const [centerId, setCenterId] = useState("");
 
-  const [activeSection, setActiveSection] = useState<"district" | "sector" | "course" | "center">("district");
+  const [activeSection, setActiveSection] = useState<"district" | "program" | "sector" | "course" | "center">("district");
 
   const analyticsKey = swrKey("/api/v1/dashboard/enrollment-analytics", {
     financialYear,
@@ -248,8 +249,11 @@ export default function EnrollmentAnalyticsPanel() {
   const hasFilters = financialYear !== "all" || !!district || !!sectorId || !!programId || !!centerId;
   const filterKey = `${financialYear}|${district}|${sectorId}|${programId}|${centerId}`;
 
+  const programName = data?.availablePrograms.find((program) => program.programId === programId)?.programName ?? null;
+
   const sections = [
     { id: "district" as const, label: "District", icon: <IconBuildingCommunity className="h-4 w-4" /> },
+    { id: "program" as const, label: "Program", icon: <IconUsers className="h-4 w-4" /> },
     { id: "sector" as const, label: "Sector", icon: <IconStack2 className="h-4 w-4" /> },
     { id: "course" as const, label: "Course", icon: <IconSchool className="h-4 w-4" /> },
     { id: "center" as const, label: "Training Center", icon: <IconBuildingCommunity className="h-4 w-4" /> },
@@ -264,8 +268,8 @@ export default function EnrollmentAnalyticsPanel() {
             <p className="text-xs font-semibold uppercase tracking-wider text-sky-600">Enrollment Analytics</p>
             <h2 className="mt-1 text-xl font-bold text-neutral-900">Enrollment insights across all dimensions</h2>
             <p className="mt-1 text-sm text-neutral-600">
-              Drill into enrollment by district, sector, course, and training center. Use filters to slice by
-              financial year or location.
+              Drill into enrollment by district, program, sector, course, and training center. Use filters to slice by
+              financial year, location, or program.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -286,7 +290,7 @@ export default function EnrollmentAnalyticsPanel() {
             {data && data.totalEnrolled > 0 ? (
               <button
                 type="button"
-                onClick={() => exportToCSV(data, financialYear)}
+                onClick={() => exportToCSV(data, financialYear, programName)}
                 className="flex items-center gap-1.5 rounded-full bg-sky-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-sky-700"
               >
                 <IconDownload className="h-3.5 w-3.5" />
@@ -344,14 +348,14 @@ export default function EnrollmentAnalyticsPanel() {
           sub={
             loading || !data
               ? ""
-              : `${pct(data.totalEnrolled, data.totalBatchSize)} fill rate`
+              : `${pct(data.totalOccupied, data.totalBatchSize)} fill rate${programId ? " (all programs)" : ""}`
           }
           color="violet"
           icon={<IconSchool className="h-5 w-5" />}
         />
         <SummaryCard
           label="Remaining seats"
-          value={loading ? null : Math.max(0, (data?.totalBatchSize ?? 0) - (data?.totalEnrolled ?? 0))}
+          value={loading ? null : Math.max(0, (data?.totalBatchSize ?? 0) - (data?.totalOccupied ?? 0))}
           sub="Available capacity"
           color="amber"
           icon={<IconBuildingCommunity className="h-5 w-5" />}
@@ -384,6 +388,7 @@ export default function EnrollmentAnalyticsPanel() {
       {activeSection === "district" ? (
         <DistrictSection data={data} loading={loading} financialYear={financialYear} filterKey={filterKey} />
       ) : null}
+      {activeSection === "program" ? <ProgramSection data={data} loading={loading} /> : null}
       {activeSection === "sector" ? <SectorSection data={data} loading={loading} filterKey={filterKey} /> : null}
       {activeSection === "course" ? <CourseSection data={data} loading={loading} filterKey={filterKey} /> : null}
       {activeSection === "center" ? <CenterSection data={data} loading={loading} filterKey={filterKey} /> : null}
@@ -976,6 +981,85 @@ function DistrictTrendTable({
           </tr>
         </tfoot>
       </table>
+    </div>
+  );
+}
+
+// ─── Program Section ──────────────────────────────────────────────────────────
+
+function ProgramSection({ data, loading }: { data: EnrollmentAnalyticsData | null; loading: boolean }) {
+  const rows = data?.programwise ?? [];
+  const hasEnrollments = rows.some((row) => row.enrolled > 0);
+
+  return (
+    <div className="grid gap-4">
+      <SectionPanel title="Program-wise Enrollment">
+        {loading ? (
+          <ColumnChartSkeleton columns={8} />
+        ) : !hasEnrollments ? (
+          <EmptyMsg message="No enrollment data found for the selected filters." />
+        ) : (
+          <div className="p-5">
+            <ColumnBarChart
+              bars={rows.map((row) => ({
+                label: row.programName,
+                primary: row.enrolled,
+                secondary: row.synced,
+              }))}
+              colorClass="bg-rose-500"
+              secondaryColorClass="bg-emerald-400"
+            />
+          </div>
+        )}
+      </SectionPanel>
+
+      <SectionPanel title="Program Enrollment Summary" badge={rows.length}>
+        {loading ? (
+          <TableSkeleton cols={5} />
+        ) : !rows.length ? (
+          <EmptyMsg message="No program data available." />
+        ) : (
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[560px] text-sm">
+                <thead className="bg-slate-50/70">
+                  <tr className="border-b border-slate-100">
+                    {["Program", "Batches", "Enrolled", "Synced to SIDH", "Sync Rate"].map((heading) => (
+                      <th
+                        key={heading}
+                        className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-wider text-slate-500"
+                      >
+                        {heading}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((row) => (
+                    <tr key={row.programId} className="border-b border-neutral-50 last:border-0 hover:bg-slate-50/50">
+                      <td className="px-4 py-3 font-medium text-neutral-900">{row.programName}</td>
+                      <td className="px-4 py-3 text-neutral-600">{row.batches.toLocaleString("en-IN")}</td>
+                      <td className="px-4 py-3 font-semibold text-rose-700">{row.enrolled.toLocaleString("en-IN")}</td>
+                      <td className="px-4 py-3 font-semibold text-emerald-700">{row.synced.toLocaleString("en-IN")}</td>
+                      <td className="px-4 py-3">
+                        {row.enrolled > 0 ? (
+                          <SyncRateBadge synced={row.synced} enrolled={row.enrolled} />
+                        ) : (
+                          <span className="text-neutral-300">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="border-t border-slate-100 px-4 py-3 text-xs text-slate-500">
+              Counted by each learner&apos;s program when they joined the batch. A batch with learners from two programs
+              is counted under both.
+            </p>
+          </>
+        )}
+      </SectionPanel>
     </div>
   );
 }

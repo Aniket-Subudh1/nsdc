@@ -8,6 +8,7 @@ export const CANDIDATE_PROGRAM_OPTIONS = [
   "ITI",
   "Diploma",
   "Farmer",
+  "Farmer - Upskilling",
 ] as const;
 
 export type CandidateNamePrefix = (typeof CANDIDATE_NAME_PREFIX_OPTIONS)[number];
@@ -42,6 +43,12 @@ export function normalizeCandidateProgram(value: unknown) {
 
   const match = CANDIDATE_PROGRAM_OPTIONS.find((option) => option.toLowerCase() === trimmed.toLowerCase());
   return match ?? trimmed;
+}
+
+/** Returns the learner program label, or null for anything else (Master Data IDs, blanks, old values). */
+export function toCandidateProgram(value: unknown): CandidateProgram | null {
+  const normalized = normalizeCandidateProgram(value);
+  return CANDIDATE_PROGRAM_OPTIONS.find((option) => option === normalized) ?? null;
 }
 
 export function resolveCandidateProgramId(program: CandidateProgram) {

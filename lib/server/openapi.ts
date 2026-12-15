@@ -1744,7 +1744,7 @@ export function getOpenApiDocument() {
           tags: ["Auth"],
           summary: "Authenticate a portal user and issue a session cookie",
           description:
-            "Training partner logins complete immediately. Admin logins return an OTP challenge and require `/auth/login/verify-otp` before a session cookie is issued.",
+            "Training partner logins complete immediately. Any account with an admin role gets an OTP challenge, whatever `portal` is sent or if it is left out, and needs `/auth/login/verify-otp` before a session cookie is issued.",
           requestBody: {
             required: true,
             content: jsonContent(ref("LoginRequest")),

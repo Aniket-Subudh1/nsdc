@@ -204,7 +204,8 @@ export async function loginUser(input: LoginInput) {
 
   assertPortalAccess(user.roles, input.portal);
 
-  if (input.portal === "admin") {
+  // The account decides this, not the caller: `portal` comes from the request and can be left out.
+  if (hasAnyRole(user.roles, ADMIN_PORTAL_ROLES)) {
     const otpChallenge = await initiateAdminLoginOtp({
       email: normalizedEmail,
       userId: user.userId,
@@ -234,14 +235,6 @@ export async function verifyLoginOtp(input: {
 }) {
   await connectToDatabase();
   await ensureBootstrapData();
-
-  if (input.portal !== "admin") {
-    throw new ApiError(
-      400,
-      "OTP_CHALLENGE_INVALID",
-      "Your verification session expired. Please sign in again.",
-    );
-  }
 
   const normalizedEmail = input.email.trim().toLowerCase();
   const verifiedUser = await verifyAdminLoginOtp({

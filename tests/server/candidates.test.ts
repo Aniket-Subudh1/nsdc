@@ -1,3 +1,4 @@
+import type { Worksheet } from "exceljs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { writeWorkbookToArrayBuffer } from "@/lib/spreadsheet/node";
@@ -622,9 +623,9 @@ describe("candidate services", () => {
 
     const ExcelJS = (await import("exceljs")).default;
     const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load(Buffer.from(new Uint8Array(workbookBuffer)));
+    await workbook.xlsx.load(Buffer.from(new Uint8Array(workbookBuffer)) as never);
     const sheet = workbook.getWorksheet("Candidates") as
-      | (ExcelJS.Worksheet & { dataValidations?: { model?: Record<string, { formulae?: string[] }> } })
+      | (Worksheet & { dataValidations?: { model?: Record<string, { formulae?: string[] }> } })
       | undefined;
     const headers = (sheet?.getRow(1).values as Array<string | null | undefined>).filter(Boolean);
 

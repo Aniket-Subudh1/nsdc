@@ -1338,7 +1338,7 @@ describe("enrollment sync worker", () => {
     expect(result.jobs[0]?.message).toBe(describeEnrollmentRosterWait(80, 30));
     expect(memberships.every((membership) => membership.enrollmentStatus === "queued")).toBe(true);
     expect(claimedState.enrollmentSync.status).toBe("not_synced");
-    expect(claimedState.enrollmentSync.lastFailureMessage).toBe(describeEnrollmentRosterWait(80, 30));
+    expect(claimedState.enrollmentSync).toHaveProperty("lastFailureMessage", describeEnrollmentRosterWait(80, 30));
   });
 
   it("enrolls a 30-learner batch in one SIDH request when the batch size is 30", async () => {

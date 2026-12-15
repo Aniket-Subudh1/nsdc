@@ -25,6 +25,11 @@ vi.mock("@/lib/server/mongodb", () => ({
   connectToDatabase: vi.fn().mockResolvedValue(undefined),
 }));
 
+// Mongoose types findOne as returning a Query; these tests only need the awaited document.
+function mockFindOne(findOne: (filter: unknown) => Promise<unknown>) {
+  vi.spyOn(UserModel, "findOne").mockImplementation(findOne as never);
+}
+
 describe("login otp", () => {
   const originalEnv = process.env;
 
@@ -81,13 +86,13 @@ describe("login otp", () => {
     vi.mocked(sendLoginOtpEmail).mockImplementation(async (input) => {
       sentOtp = input.otp;
     });
-    vi.spyOn(UserModel, "updateOne").mockImplementation(async (_filter, update) => {
+    vi.spyOn(UserModel, "updateOne").mockImplementation((async (_filter: unknown, update: unknown) => {
       const set = (update as { $set: Record<string, string> }).$set;
       storedChallengeId = set.loginOtpChallengeId;
       storedOtpHash = set.loginOtpHash;
-      return { matchedCount: 1 } as never;
-    });
-    vi.spyOn(UserModel, "findOne").mockImplementation(async (filter) => {
+      return { matchedCount: 1 };
+    }) as never);
+    mockFindOne(async (filter) => {
       const query = filter as {
         email?: string;
         loginOtpChallengeId?: string;
@@ -159,7 +164,7 @@ describe("login otp", () => {
       sentOtps.push(input.otp);
     });
     vi.spyOn(UserModel, "updateOne").mockResolvedValue({ matchedCount: 1 } as never);
-    vi.spyOn(UserModel, "findOne").mockImplementation(async (filter) => {
+    mockFindOne(async (filter) => {
       const query = filter as {
         email?: string;
         loginOtpChallengeId?: string;
@@ -241,7 +246,7 @@ describe("login otp", () => {
   });
 
   it("accepts the current OTP even when the browser challenge id is stale", async () => {
-    vi.spyOn(UserModel, "findOne").mockImplementation(async (filter) => {
+    mockFindOne(async (filter) => {
       const query = filter as {
         email?: string;
         loginOtpChallengeId?: string;
@@ -285,7 +290,7 @@ describe("login otp", () => {
   });
 
   it("returns a replaced OTP error for stale challenges with the wrong code", async () => {
-    vi.spyOn(UserModel, "findOne").mockImplementation(async (filter) => {
+    mockFindOne(async (filter) => {
       const query = filter as {
         email?: string;
         loginOtpChallengeId?: string;

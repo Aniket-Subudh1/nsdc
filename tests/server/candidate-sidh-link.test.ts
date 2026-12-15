@@ -265,6 +265,21 @@ describe("bulk SIDH link", () => {
   it("rejects files without the template columns", async () => {
     await expect(run([{ Name: "Ramesh" }])).rejects.toThrow("No learners found");
   });
+
+  it("ignores the reference columns, whatever they contain", async () => {
+    const result = await run([
+      {
+        ...row,
+        State: "Nowhere",
+        District: "Unknown District",
+        "Sector (reference only)": "Not A Sector",
+        "Course (reference only)": "Not A Course",
+      },
+    ]);
+
+    expect(result.counts).toEqual({ create: 1, attach: 0, move: 0, unchanged: 0, error: 0 });
+    expect(JSON.stringify(mocks.candidateCreate.mock.calls)).not.toMatch(/Nowhere|Unknown District|Not A Sector|Not A Course/);
+  });
 });
 
 describe("single SIDH link", () => {
@@ -312,17 +327,46 @@ describe("link template", () => {
     const ExcelJS = (await import("exceljs")).default;
     const built = buildCandidateLinkTemplateWorkbook(new ExcelJS.Workbook(), {
       centerNames: ["GTET Jatni", "Balangir"],
+      courseNames: ["Certificate in Modern Rice Farming", "Dairy Farmer"],
+      coursesBySector: { Agriculture: ["Certificate in Modern Rice Farming", "Dairy Farmer"] },
       programNames: ["Farmer", "CSR", "Women SHG"],
+      sectorNames: ["Agriculture"],
     });
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load((await workbookToArrayBuffer(built)) as never);
     const sheet = workbook.getWorksheet("Link Learners")!;
+    const lists = workbook.getWorksheet("Lists")!;
+    const listAt = (range: string) => {
+      const [, column, , last] = range.match(/^Lists!\$([A-Z]+)\$(\d+):\$[A-Z]+\$(\d+)$/)!;
+      return Array.from({ length: Number(last) }, (_, index) => lists.getCell(`${column}${index + 1}`).value);
+    };
 
-    expect((sheet.getRow(1).values as unknown[]).slice(1)).toEqual([...CANDIDATE_LINK_TEMPLATE_HEADERS]);
+    expect((sheet.getRow(1).values as unknown[]).slice(1)).toEqual([
+      "SIDH Candidate ID",
+      "Full Name",
+      "Mobile",
+      "DOB (DD/MM/YYYY)",
+      "Program",
+      "Center Name",
+      "State",
+      "District",
+      "Sector (reference only)",
+      "Course (reference only)",
+    ]);
+    expect(CANDIDATE_LINK_TEMPLATE_HEADERS).toHaveLength(10);
     expect(sheet.getCell("A2").value).toBeNull();
     expect(sheet.getColumn(1).numFmt).toBe("@");
     expect(sheet.getColumn(3).numFmt).toBe("@");
-    expect(sheet.getCell("E2").dataValidation?.formulae).toEqual(["Lists!$A$1:$A$3"]);
-    expect(sheet.getCell("F2001").dataValidation?.formulae).toEqual(["Lists!$B$1:$B$2"]);
+    expect(listAt(sheet.getCell("E2").dataValidation!.formulae![0])).toEqual(["Farmer", "CSR", "Women SHG"]);
+    expect(listAt(sheet.getCell("F2001").dataValidation!.formulae![0])).toEqual(["GTET Jatni", "Balangir"]);
+    expect(listAt(sheet.getCell("G2").dataValidation!.formulae![0])).toContain("ODISHA");
+    expect(sheet.getCell("H2").dataValidation?.formulae).toEqual(['INDIRECT(SUBSTITUTE($G2," ","_"))']);
+    expect(listAt(sheet.getCell("I2").dataValidation!.formulae![0])).toEqual(["Agriculture"]);
+    expect(sheet.getCell("J2").dataValidation?.formulae?.[0]).toMatch(/^IF\(\$I2="","",INDIRECT\(VLOOKUP\(\$I2,Lists!/);
+    expect(sheet.getCell("J2001").dataValidation?.formulae).toEqual(sheet.getCell("J2").dataValidation?.formulae);
+    for (const address of ["G1", "H1", "I1", "J1"]) {
+      expect(JSON.stringify(sheet.getCell(address).note)).toContain("not sent to SIDH");
+    }
+    expect(sheet.getCell("F1").note).toBeUndefined();
   });
 });

@@ -84,6 +84,10 @@ export default function BulkSidhLinkPanel({ onLinked }: { onLinked: () => Promis
           Learners already linked here move to the program and center in the file. Their earlier batches stay under the
           old program.
         </p>
+        <p className="mt-1">
+          State, District, Sector and Course are only for your reference while filling the file. They are not saved or
+          sent to SIDH.
+        </p>
         <button
           type="button"
           disabled={busy !== null}

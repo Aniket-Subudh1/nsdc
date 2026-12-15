@@ -51,7 +51,7 @@ function parseSlashDateToUtc(value: string) {
   return parsed;
 }
 
-type CandidateListSources = {
+export type CandidateListSources = {
   centerSource: string | null;
   courseSource: string | null;
   genderSource: string | null;
@@ -93,7 +93,7 @@ function applyDobColumnFormat(sheet: Worksheet) {
   }
 }
 
-function setupCandidateListSources(
+export function setupCandidateListSources(
   workbook: Workbook,
   listsSheet: Worksheet,
   options: CandidateImportTemplateOptions,
@@ -207,35 +207,48 @@ function applyCandidateSheetValidations(
 
   addListValidation(sheet, `A2:A${lastRow}`, sources.prefixSource, { allowBlank: false });
   addListValidation(sheet, `C2:C${lastRow}`, sources.genderSource, { allowBlank: false });
-
-  if (sources.stateSource) {
-    addListValidation(sheet, `J2:J${lastRow}`, sources.stateSource, { allowBlank: true });
-  }
-
-  if (CANDIDATE_STATE_OPTIONS.length > 0) {
-    addListValidation(sheet, `K2:K${lastRow}`, 'INDIRECT(SUBSTITUTE($J2," ","_"))', { allowBlank: true });
-  }
-
   addListValidation(sheet, `L2:L${lastRow}`, programListFormula, { allowBlank: false });
 
   if (sources.centerSource) {
     addListValidation(sheet, `M2:M${lastRow}`, sources.centerSource, { allowBlank: false });
   }
 
+  addLocationAndCourseValidations(sheet, sources, { state: "J", district: "K", sector: "N", course: "O" }, lastRow);
+}
+
+/** State and Sector dropdowns, with District and Course lists that follow the chosen State and Sector. */
+export function addLocationAndCourseValidations(
+  sheet: Worksheet,
+  sources: CandidateListSources,
+  columns: { course: string; district: string; sector: string; state: string },
+  lastRow: number,
+) {
+  const { course, district, sector, state } = columns;
+
+  if (sources.stateSource) {
+    addListValidation(sheet, `${state}2:${state}${lastRow}`, sources.stateSource, { allowBlank: true });
+  }
+
+  if (CANDIDATE_STATE_OPTIONS.length > 0) {
+    addListValidation(sheet, `${district}2:${district}${lastRow}`, `INDIRECT(SUBSTITUTE($${state}2," ","_"))`, {
+      allowBlank: true,
+    });
+  }
+
   if (sources.sectorSource) {
-    addListValidation(sheet, `N2:N${lastRow}`, sources.sectorSource, { allowBlank: true });
+    addListValidation(sheet, `${sector}2:${sector}${lastRow}`, sources.sectorSource, { allowBlank: true });
   }
 
   if (sources.sectorCourseLookupSource) {
     // Course stays inactive until Sector is chosen; then only that sector's courses appear.
     addListValidation(
       sheet,
-      `O2:O${lastRow}`,
-      `IF($N2="","",INDIRECT(VLOOKUP($N2,${sources.sectorCourseLookupSource},2,FALSE)))`,
+      `${course}2:${course}${lastRow}`,
+      `IF($${sector}2="","",INDIRECT(VLOOKUP($${sector}2,${sources.sectorCourseLookupSource},2,FALSE)))`,
       { allowBlank: true },
     );
   } else if (sources.courseSource) {
-    addListValidation(sheet, `O2:O${lastRow}`, sources.courseSource, { allowBlank: true });
+    addListValidation(sheet, `${course}2:${course}${lastRow}`, sources.courseSource, { allowBlank: true });
   }
 }
 

@@ -1,10 +1,10 @@
-import nodemailer from "nodemailer";
+import nodemailer, { type Transporter } from "nodemailer";
 
 import { PLATFORM_NAME } from "@/constants/branding";
 import { getEnv } from "@/lib/server/env";
 
 const globalMailer = globalThis as typeof globalThis & {
-  nodemailerTransport?: nodemailer.Transporter;
+  nodemailerTransport?: Transporter;
 };
 
 export function isMailerConfigured() {

@@ -191,7 +191,7 @@ async function claimNextSyncJob(now: Date) {
       },
     },
     {
-      new: true,
+      returnDocument: "after",
       sort: {
         createdAt: 1,
         nextRunAt: 1,

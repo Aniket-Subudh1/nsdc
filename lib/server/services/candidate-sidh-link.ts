@@ -253,7 +253,7 @@ async function applyLink(
         ? await CandidateModel.findOneAndUpdate(
             { candidateId: existing.candidateId, sidhCandidateId: existing.sidhCandidateId },
             { $set: placement },
-            { new: true },
+            { returnDocument: "after" },
           )
         : await CandidateModel.findOneAndUpdate(
             {
@@ -271,7 +271,7 @@ async function applyLink(
                 "syncState.lastFailureMessage": null,
               },
             },
-            { new: true },
+            { returnDocument: "after" },
           );
 
     if (!saved) {

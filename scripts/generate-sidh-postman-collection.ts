@@ -112,8 +112,8 @@ async function loadSeedData() {
   }
 
   const [course, center] = await Promise.all([
-    CourseModel.findOne({ courseId: batch.courseId }).lean<JsonRecord | null>(),
-    TrainingCenterModel.findOne({ centerId: batch.centerId }).lean<JsonRecord | null>(),
+    CourseModel.findOne({ courseId: batch.courseId as string }).lean<JsonRecord | null>(),
+    TrainingCenterModel.findOne({ centerId: batch.centerId as string }).lean<JsonRecord | null>(),
   ]);
 
   if (!course?.sidhCourseId) {

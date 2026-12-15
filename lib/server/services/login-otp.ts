@@ -329,7 +329,7 @@ export async function verifyAdminLoginOtp(input: VerifyAdminLoginOtpInput) {
         loginOtpSentAt: null,
       },
     },
-    { new: true },
+    { returnDocument: "after" },
   );
 
   if (!clearedUser) {

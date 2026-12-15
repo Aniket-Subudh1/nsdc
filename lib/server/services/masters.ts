@@ -1635,8 +1635,8 @@ async function computePortalOptions(actor: AuthSession) {
   ensureCanReadReferenceData(actor);
 
   const scopedCenterFilter = actor.user.roles.includes("platform_admin")
-    ? { status: "active" }
-    : { centerId: { $in: actor.user.centerIds }, status: "active" };
+    ? { status: "active" as const }
+    : { centerId: { $in: actor.user.centerIds }, status: "active" as const };
 
   const [learnerPrograms, programs, sectors, schemes, centers, courses, referenceValues] = await Promise.all([
     listLearnerProgramNames(),

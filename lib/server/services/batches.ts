@@ -1864,7 +1864,7 @@ export async function removeAllCandidatesFromBatch(actor: AuthSession, batchId: 
 
   const batch = await loadBatchWithScope(actor, batchId);
   const filter = batch.sidhBatchId
-    ? { batchId: batch.batchId, enrollmentStatus: { $ne: "synced" } }
+    ? { batchId: batch.batchId, enrollmentStatus: { $ne: "synced" as const } }
     : { batchId: batch.batchId };
   const removableCandidates = (await BatchCandidateModel.find(filter).select({ candidateId: 1 })) as Array<{ candidateId: string }>;
 
@@ -2675,7 +2675,7 @@ async function claimNextBatchSyncState(now: Date, key: "batchSync" | "enrollment
       },
     },
     {
-      new: true,
+      returnDocument: "after",
       sort: {
         [`${key}.nextRunAt`]: 1,
         createdAt: 1,

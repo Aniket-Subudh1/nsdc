@@ -95,8 +95,8 @@ export async function replayDeadLetterSyncJobs(
   const limit = Math.max(1, Math.min(input.limit ?? 100, 5_000));
   const filter =
     input.syncJobIds && input.syncJobIds.length > 0
-      ? { syncJobId: { $in: input.syncJobIds }, status: { $in: ["dead_letter", "manual_review", "failed"] } }
-      : { entityType: "candidate", status: "dead_letter" };
+      ? { syncJobId: { $in: input.syncJobIds }, status: { $in: ["dead_letter", "manual_review", "failed"] as const } }
+      : { entityType: "candidate" as const, status: "dead_letter" as const };
 
   const jobs = await SyncJobModel.find(filter).sort({ updatedAt: -1 }).limit(limit);
   const replayed: string[] = [];

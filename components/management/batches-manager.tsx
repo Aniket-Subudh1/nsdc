@@ -24,10 +24,11 @@ import {
   IconUsers,
   IconX,
 } from "@tabler/icons-react";
+import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 
 import { apiFetch, ClientApiError } from "@/lib/client/api";
-import { useApiSWR, usePortalMutate } from "@/lib/client/use-api-swr";
+import { clearLinkedFilterQuery, useAllPagesSWR, usePortalMutate } from "@/lib/client/use-api-swr";
 import { PORTAL_OPTIONS_KEY, usePortalOptions } from "@/lib/client/use-portal-options";
 import {
   BATCH_ENROLLMENT_CANDIDATE_PAGE_SIZE,
@@ -41,6 +42,25 @@ import {
   type CompletedCourseListMode,
 } from "@/lib/completed-course-list-filter";
 import { formatSidhLifecycleLabel } from "@/lib/assessment-excel";
+import {
+  BATCH_ENROLLMENT_STATUSES,
+  BATCH_ENROLLMENT_STATUS_LABELS,
+  BATCH_STATUS_LABELS,
+  batchNeedsAttention,
+  countActiveBatchListFilters,
+  describeEnrollmentProgress,
+  EMPTY_BATCH_LIST_FILTERS,
+  getEffectiveSyncStatus,
+  hasIncompleteSidhLink,
+  isBatchEnrollmentStatus,
+  isBatchSyncPending,
+  isTrulySynced,
+  matchesBatchListFilters,
+  parseBatchListFilters,
+  type BatchEnrollmentStatus,
+  type BatchListFilters,
+  type BatchSyncFilter,
+} from "@/lib/batch-list-filters";
 import { formatUserDateTime } from "@/lib/format-datetime";
 import { DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE } from "@/lib/batch-size";
 import { cn } from "@/lib/utils";
@@ -142,6 +162,8 @@ type BatchListItem = {
   sidhCourseId?: string | null;
   endDate: string | null;
   endTime: string;
+  /** Learners per SIDH enrollment status (cancelled enrollments left out). */
+  enrollmentCounts?: Record<string, number> | null;
   fee: number;
   schemeId: string;
   sidhBatchId: string | null;
@@ -305,8 +327,6 @@ type BatchSyncStatus = {
   sidhBatchId: string | null;
 };
 
-type SyncFilter = "" | "attention" | "pending" | "synced";
-
 const portalContent = {
   admin: {
     description: "Create training batches, sync them to the NSDC_SIDH portal, and enroll registered learners.",
@@ -374,22 +394,6 @@ function upsertBatchListItem(items: BatchListItem[], detail: BatchDetail) {
 
 function removeBatchFromList(items: BatchListItem[], batchId: string) {
   return items.filter((batch) => batch.batchId !== batchId);
-}
-
-/** Synced flag set but no remote SIDH batch ID (e.g. numeric ID was dropped on create). */
-function hasIncompleteSidhLink(batch: Pick<BatchListItem, "sidhBatchId" | "syncState">) {
-  return !batch.sidhBatchId && batch.syncState.batchSync.status === "synced";
-}
-
-function getEffectiveSyncStatus(batch: Pick<BatchListItem, "sidhBatchId" | "syncState">) {
-  if (hasIncompleteSidhLink(batch)) {
-    return "manual_review";
-  }
-  return batch.syncState.batchSync.status;
-}
-
-function isTrulySynced(batch: Pick<BatchListItem, "sidhBatchId" | "syncState">) {
-  return Boolean(batch.sidhBatchId) && batch.syncState.batchSync.status === "synced";
 }
 
 function canEditBatch(batch: Pick<BatchListItem, "sidhBatchId" | "syncState">) {
@@ -763,6 +767,29 @@ function SidhLifecycleBadge({ remoteStatus }: { remoteStatus?: string | null }) 
   return <span className={cn("inline-flex rounded-full border px-2.5 py-1 text-[11px] font-semibold", tone)}>{label}</span>;
 }
 
+/** How the batch's learners stand on the NSDC_SIDH portal; hidden when all are enrolled. */
+function EnrollmentProgressBadge({ batch }: { batch: Pick<BatchListItem, "enrollmentCounts" | "syncState"> }) {
+  const progress = describeEnrollmentProgress(batch);
+  if (!progress) {
+    return null;
+  }
+
+  const tones = {
+    rose: "border-rose-200 bg-rose-50 text-rose-800",
+    sky: "border-sky-200 bg-sky-50 text-sky-800",
+    slate: "border-slate-200 bg-slate-50 text-slate-600",
+  } as const;
+
+  return (
+    <span
+      title="Learner enrollment on the NSDC_SIDH portal"
+      className={cn("inline-flex whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold", tones[progress.tone])}
+    >
+      {progress.label}
+    </span>
+  );
+}
+
 function StatusBadge({ tone = "slate", value }: { tone?: "emerald" | "slate" | "amber" | "rose" | "sky"; value: string }) {
   const tones = {
     amber: "border-amber-200 bg-amber-50 text-amber-800",
@@ -950,7 +977,8 @@ async function downloadBatchList() {
   URL.revokeObjectURL(url);
 }
 
-const BATCHES_LIST_KEY = "/api/v1/batches?page=1&pageSize=100";
+// The whole batch list is loaded: the counts, search and filters on this screen run in the browser.
+const BATCHES_LIST_KEY = "/api/v1/batches";
 
 export default function BatchesManager({ portal }: BatchesManagerProps) {
   const content = portalContent[portal];
@@ -963,11 +991,15 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     isLoading: batchesLoading,
     isValidating: batchesValidating,
     mutate: mutateBatches,
-  } = useApiSWR<PagedBatches>(BATCHES_LIST_KEY);
+  } = useAllPagesSWR<BatchListItem>(BATCHES_LIST_KEY);
   const [batches, setBatches] = useState<BatchListItem[]>([]);
   const [selectedBatch, setSelectedBatch] = useState<BatchDetail | null>(null);
   const [batchForm, setBatchForm] = useState<BatchFormState>(emptyBatchForm);
-  const [syncFilter, setSyncFilter] = useState<SyncFilter>("");
+  // Dashboard numbers link here with the filter that lists exactly what they counted.
+  const searchParams = useSearchParams();
+  const [listFilters, setListFilters] = useState<BatchListFilters>(() => parseBatchListFilters(searchParams));
+  const syncFilter = listFilters.sync;
+  const activeListFilterCount = countActiveBatchListFilters(listFilters);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
   const [showDetailModal, setShowDetailModal] = useState(false);
@@ -1206,24 +1238,31 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     () => ({
       total: batches.length,
       synced: batches.filter((b) => isTrulySynced(b)).length,
-      pending: batches.filter((b) => ["queued", "processing", "not_queued", "not_synced"].includes(getEffectiveSyncStatus(b))).length,
-      attention: batches.filter((b) => ["failed", "manual_review"].includes(getEffectiveSyncStatus(b))).length,
+      pending: batches.filter((b) => isBatchSyncPending(b)).length,
+      attention: batches.filter((b) => batchNeedsAttention(b)).length,
     }),
     [batches],
   );
 
   const filteredBatches = useMemo(() => {
-    if (syncFilter === "synced") {
-      return batches.filter((b) => isTrulySynced(b));
-    }
-    if (syncFilter === "pending") {
-      return batches.filter((b) => ["queued", "processing", "not_queued", "not_synced"].includes(getEffectiveSyncStatus(b)));
-    }
-    if (syncFilter === "attention") {
-      return batches.filter((b) => ["failed", "manual_review"].includes(getEffectiveSyncStatus(b)));
-    }
-    return batches;
-  }, [batches, syncFilter]);
+    const now = new Date();
+    return batches.filter((batch) =>
+      matchesBatchListFilters({ ...batch, courseName: resolveBatchCourseName(batch, courseMap) }, listFilters, now),
+    );
+  }, [batches, courseMap, listFilters]);
+
+  // A stat card shows a count over every batch, so opening it clears the other filters.
+  function applySyncFilter(sync: BatchSyncFilter) {
+    setListFilters({ ...EMPTY_BATCH_LIST_FILTERS, sync });
+  }
+
+  function updateListFilters(patch: Partial<BatchListFilters>) {
+    setListFilters((current) => ({ ...current, ...patch }));
+  }
+
+  useEffect(() => {
+    clearLinkedFilterQuery();
+  }, []);
 
   const unpushedBatches = useMemo(() => batches.filter((batch) => canEditBatch(batch)), [batches]);
 
@@ -2997,10 +3036,10 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       </section>
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard active={syncFilter === ""} icon={<IconStack2 className="h-5 w-5" />} label="All batches" value={batchStats.total} onClick={() => setSyncFilter("")} />
-        <StatCard active={syncFilter === "synced"} icon={<IconCalendar className="h-5 w-5" />} label="Synced" value={batchStats.synced} onClick={() => setSyncFilter("synced")} />
-        <StatCard active={syncFilter === "pending"} icon={<IconLoader2 className="h-5 w-5" />} label="Pending sync" value={batchStats.pending} onClick={() => setSyncFilter("pending")} />
-        <StatCard active={syncFilter === "attention"} icon={<IconRotateClockwise className="h-5 w-5" />} label="Needs attention" value={batchStats.attention} onClick={() => setSyncFilter("attention")} />
+        <StatCard active={activeListFilterCount === 0} icon={<IconStack2 className="h-5 w-5" />} label="All batches" value={batchStats.total} onClick={() => applySyncFilter("")} />
+        <StatCard active={syncFilter === "synced"} icon={<IconCalendar className="h-5 w-5" />} label="Synced" value={batchStats.synced} onClick={() => applySyncFilter("synced")} />
+        <StatCard active={syncFilter === "pending"} icon={<IconLoader2 className="h-5 w-5" />} label="Pending sync" value={batchStats.pending} onClick={() => applySyncFilter("pending")} />
+        <StatCard active={syncFilter === "attention"} icon={<IconRotateClockwise className="h-5 w-5" />} label="Needs attention" value={batchStats.attention} onClick={() => applySyncFilter("attention")} />
       </div>
 
       <section
@@ -3027,6 +3066,69 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
               </button>
             ) : null}
           </div>
+          <div className="mt-3 flex flex-col gap-2 lg:flex-row lg:items-center">
+            <div className="relative min-w-0 flex-1">
+              <IconSearch className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                value={listFilters.search}
+                onChange={(event) => updateListFilters({ search: event.target.value })}
+                placeholder="Search by batch name, code, course or SIDH batch ID"
+                aria-label="Search batches"
+                className="h-10 w-full rounded-xl border border-slate-200 bg-white pl-9 pr-3 text-sm text-slate-900 outline-none focus:border-sky-300 focus:ring-2 focus:ring-sky-100"
+              />
+            </div>
+            <select
+              aria-label="Batch status"
+              value={listFilters.status}
+              onChange={(event) => updateListFilters({ status: event.target.value })}
+              className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none focus:border-sky-300"
+            >
+              <option value="">All batch statuses</option>
+              {Object.entries(BATCH_STATUS_LABELS).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Learner enrollment on the NSDC_SIDH portal"
+              value={listFilters.enrollmentStatus}
+              onChange={(event) => updateListFilters({ enrollmentStatus: event.target.value as BatchEnrollmentStatus | "" })}
+              className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none focus:border-sky-300"
+            >
+              <option value="">Any learner enrollment</option>
+              {BATCH_ENROLLMENT_STATUSES.map((status) => (
+                <option key={status} value={status}>
+                  Has learners: {BATCH_ENROLLMENT_STATUS_LABELS[status]}
+                </option>
+              ))}
+            </select>
+          </div>
+          {activeListFilterCount > 0 ? (
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+              <span>
+                Showing {filteredBatches.length.toLocaleString()} of {batches.length.toLocaleString()} batches
+              </span>
+              {listFilters.upcomingAssessment ? (
+                <button
+                  type="button"
+                  onClick={() => updateListFilters({ upcomingAssessment: false })}
+                  className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-1 font-medium text-sky-800"
+                >
+                  Assessment in next 30 days
+                  <IconX className="h-3 w-3" />
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => setListFilters(EMPTY_BATCH_LIST_FILTERS)}
+                className="font-medium text-sky-700 hover:underline"
+              >
+                Clear filters
+              </button>
+            </div>
+          ) : null}
         </div>
 
         {filteredBatches.length === 0 ? (
@@ -3082,7 +3184,10 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                         </td>
                         <td className="px-4 py-3 text-slate-700">{batch.candidateCount}/{batch.batchSize}</td>
                         <td className="px-4 py-3">
-                          <StatusBadge tone={getSyncTone(batch)} value={getSyncLabel(batch)} />
+                          <div className="flex flex-col items-start gap-1">
+                            <StatusBadge tone={getSyncTone(batch)} value={getSyncLabel(batch)} />
+                            <EnrollmentProgressBadge batch={batch} />
+                          </div>
                         </td>
                         <td className="px-4 py-3 align-top">
                           <BatchActionsBar className="justify-end">
@@ -3168,9 +3273,10 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                       {formatDate(batch.startDate)} – {formatDate(batch.endDate)} · {batch.candidateCount} learners ·{" "}
                       {batch.sidhBatchId ? `SIDH ${batch.sidhBatchId}` : "Not pushed"}
                     </p>
-                    {batch.sidhBatchId ? (
-                      <div className="mt-2">
-                        <SidhLifecycleBadge remoteStatus={batch.syncState.batchSync.remoteStatus} />
+                    {batch.sidhBatchId || describeEnrollmentProgress(batch) ? (
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        {batch.sidhBatchId ? <SidhLifecycleBadge remoteStatus={batch.syncState.batchSync.remoteStatus} /> : null}
+                        <EnrollmentProgressBadge batch={batch} />
                       </div>
                     ) : null}
                     <BatchActionsBar className="mt-2">
@@ -3475,7 +3581,11 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                           <div className="flex flex-col gap-1">
                             <StatusBadge
                               tone={candidate.enrollmentStatus === "synced" ? "emerald" : candidate.enrollmentStatus === "failed" ? "rose" : "amber"}
-                              value={candidate.enrollmentStatus}
+                              value={
+                                isBatchEnrollmentStatus(candidate.enrollmentStatus)
+                                  ? BATCH_ENROLLMENT_STATUS_LABELS[candidate.enrollmentStatus]
+                                  : candidate.enrollmentStatus
+                              }
                             />
                             {candidate.lastEnrollmentFailureMessage && candidate.enrollmentStatus !== "synced" ? (
                               <p className="max-w-[220px] text-xs text-amber-700">{candidate.lastEnrollmentFailureMessage}</p>

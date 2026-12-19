@@ -375,6 +375,41 @@ describe("batch services", () => {
     expect(result.items[1]).toMatchObject({ courseId: "cor_missing", courseName: null, sidhCourseId: null });
   });
 
+  it("counts learners per enrollment status for each batch in the list", async () => {
+    const batches = [
+      createBatchDocument({ batchId: "bat_review", courseId: "cor_rice" }),
+      createBatchDocument({ batchId: "bat_done", courseId: "cor_rice" }),
+    ];
+    mocks.batchFind.mockReturnValue({
+      sort: vi.fn().mockReturnValue({
+        skip: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue(batches) }),
+      }),
+    });
+    mocks.batchCountDocuments.mockResolvedValue(batches.length);
+    mocks.courseFind.mockReturnValue(createSelectQuery([]));
+    mocks.batchCandidateAggregate.mockResolvedValue([
+      { _id: { batchId: "bat_review", status: "manual_review" }, count: 80 },
+      { _id: { batchId: "bat_done", status: "synced" }, count: 78 },
+      { _id: { batchId: "bat_done", status: "queued" }, count: 2 },
+    ]);
+
+    const result = await listBatches(actor as never, { page: 1, pageSize: 25 } as never);
+
+    const pipeline = mocks.batchCandidateAggregate.mock.calls.at(-1)?.[0];
+    expect(pipeline[0]).toEqual({
+      $match: { batchId: { $in: ["bat_review", "bat_done"] }, enrollmentStatus: { $ne: "cancelled" } },
+    });
+    expect(result.items[0]?.enrollmentCounts).toEqual({
+      failed: 0,
+      manual_review: 80,
+      not_enrolled: 0,
+      processing: 0,
+      queued: 0,
+      synced: 0,
+    });
+    expect(result.items[1]?.enrollmentCounts).toMatchObject({ queued: 2, synced: 78 });
+  });
+
   it("rejects invalid course validity windows during batch creation", async () => {
     mocks.batchFindOne.mockReturnValue(createSelectQuery(null));
     mocks.courseFindOne.mockReturnValue(

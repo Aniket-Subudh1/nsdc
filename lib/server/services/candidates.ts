@@ -35,6 +35,7 @@ import {
 import { writeAuditLog } from "@/lib/server/services/audit";
 import { applyBatchEnrollmentEligibilityFilters } from "@/lib/server/services/batch-enrollment-jobs";
 import { applyCompletedCourseEligibility } from "@/lib/server/services/completed-course-learners";
+import { applyCandidateSyncStatusFilter, applyCandidateTrainingStatusFilter } from "@/lib/candidate-sync-groups";
 import { notifyCandidateSyncQueue } from "@/lib/server/services/candidate-sync-worker";
 import { listLearnerProgramNames } from "@/lib/server/services/learner-programs";
 import { writeSyncEvent } from "@/lib/server/services/sync-events";
@@ -1601,7 +1602,11 @@ async function buildCandidateListFilter(actor: AuthSession, query: CandidateExpo
   }
 
   if (query.syncStatus) {
-    filter["syncState.status"] = query.syncStatus;
+    applyCandidateSyncStatusFilter(filter, andConditions, query.syncStatus);
+  }
+
+  if (query.trainingStatus) {
+    applyCandidateTrainingStatusFilter(filter, andConditions, query.trainingStatus);
   }
 
   if (query.referenceCourseId) {
@@ -2297,32 +2302,53 @@ export async function listSyncJobs(actor: AuthSession, query: SyncJobsQuery) {
   const candidateIds = Array.isArray(scopedCenterFilter)
     ? (await CandidateModel.find({ centerId: { $in: scopedCenterFilter } }).select({ candidateId: 1 })).map((item) => item.candidateId)
     : undefined;
-  const filter: Record<string, unknown> = {};
+  // Everything the caller may see; the per-status totals use this so the summary covers every job.
+  const scopeFilter: Record<string, unknown> = {};
 
   if (query.entityType) {
-    filter.entityType = query.entityType;
-  }
-
-  if (query.status) {
-    filter.status = query.status;
+    scopeFilter.entityType = query.entityType;
   }
 
   if (candidateIds) {
-    filter.candidateId = { $in: candidateIds };
+    scopeFilter.candidateId = { $in: candidateIds };
   }
 
+  const filter: Record<string, unknown> = query.status ? { ...scopeFilter, status: query.status } : scopeFilter;
+
   const skip = (query.page - 1) * query.pageSize;
-  const [items, total] = await Promise.all([
+  const [items, total, statusRows] = await Promise.all([
     SyncJobModel.find(filter).sort({ createdAt: -1 }).skip(skip).limit(query.pageSize),
     SyncJobModel.countDocuments(filter),
+    SyncJobModel.aggregate<{ _id: string | null; count: number }>([
+      { $match: scopeFilter },
+      { $group: { _id: "$status", count: { $sum: 1 } } },
+    ]),
   ]);
 
   return {
     items: items.map((item) => serializeSyncJob(item)),
     page: query.page,
     pageSize: query.pageSize,
+    statusCounts: buildSyncJobStatusCounts(statusRows),
     total,
   };
+}
+
+const SYNC_JOB_STATUSES = ["queued", "processing", "succeeded", "failed", "manual_review", "dead_letter"] as const;
+
+export function buildSyncJobStatusCounts(rows: Array<{ _id: string | null; count: number }> | null | undefined) {
+  const counts = Object.fromEntries(SYNC_JOB_STATUSES.map((status) => [status, 0])) as Record<
+    (typeof SYNC_JOB_STATUSES)[number],
+    number
+  >;
+
+  for (const row of rows ?? []) {
+    if (row._id && row._id in counts) {
+      counts[row._id as (typeof SYNC_JOB_STATUSES)[number]] = row.count;
+    }
+  }
+
+  return counts;
 }
 
 export async function getSyncJob(actor: AuthSession, syncJobId: string) {

@@ -19,6 +19,8 @@ import {
 import { ClientApiError } from "@/lib/client/api";
 import { useApiSWR } from "@/lib/client/use-api-swr";
 import { cn } from "@/lib/utils";
+import { BATCH_ENROLLMENT_STATUS_LABELS, BATCH_STATUS_LABELS } from "@/lib/batch-list-filters";
+import { CANDIDATE_TRAINING_STATUS_LABELS } from "@/lib/candidate-sync-groups";
 import AdminDashboardPanel, { type DashboardTab } from "@/components/management/admin-dashboard-panel";
 import TrainingPartnerDashboardPanel from "@/components/management/training-partner-dashboard-panel";
 
@@ -174,14 +176,6 @@ const portalContent = {
   },
 } as const;
 
-const BATCH_STATUS_LABELS: Record<string, string> = {
-  draft: "Being prepared",
-  ready: "Ready to start",
-  active: "Currently running",
-  completed: "Finished",
-  cancelled: "Cancelled",
-};
-
 const BATCH_STATUS_COLORS: Record<string, string> = {
   draft: "bg-neutral-400",
   ready: "bg-blue-400",
@@ -191,10 +185,18 @@ const BATCH_STATUS_COLORS: Record<string, string> = {
 };
 
 const LEARNER_PROGRESS_LABELS: Record<string, string> = {
-  ongoing: "Currently training",
-  completed: "Training completed",
-  dropout: "Dropped out",
-  notStarted: "Not started yet",
+  ongoing: CANDIDATE_TRAINING_STATUS_LABELS.ongoing,
+  completed: CANDIDATE_TRAINING_STATUS_LABELS.completed,
+  dropout: CANDIDATE_TRAINING_STATUS_LABELS.dropout,
+  notStarted: CANDIDATE_TRAINING_STATUS_LABELS.not_started,
+};
+
+/** Learners-list training filter for each progress bar. */
+const LEARNER_PROGRESS_FILTERS: Record<string, string> = {
+  ongoing: "ongoing",
+  completed: "completed",
+  dropout: "dropout",
+  notStarted: "not_started",
 };
 
 const LEARNER_PROGRESS_COLORS: Record<string, string> = {
@@ -204,14 +206,7 @@ const LEARNER_PROGRESS_COLORS: Record<string, string> = {
   notStarted: "bg-neutral-300",
 };
 
-const ENROLLMENT_LABELS: Record<string, string> = {
-  synced: "Enrolled on portal",
-  queued: "Waiting to enroll",
-  processing: "Enrollment in progress",
-  failed: "Enrollment failed",
-  manual_review: "Needs review",
-  not_enrolled: "Not enrolled yet",
-};
+const ENROLLMENT_LABELS: Record<string, string> = BATCH_ENROLLMENT_STATUS_LABELS;
 
 const ENROLLMENT_COLORS: Record<string, string> = {
   synced: "bg-emerald-500",
@@ -296,16 +291,19 @@ export default function DashboardOverview({ portal }: DashboardOverviewProps) {
     await mutate();
   }
 
+  // Each number opens the list filtered to exactly what it counted.
   const batchChartItems = Object.entries(BATCH_STATUS_LABELS).map(([key, label]) => ({
     label,
     value: stats?.batchStatus[key] ?? 0,
     colorClass: BATCH_STATUS_COLORS[key] ?? "bg-neutral-400",
+    href: `${base}/batches?status=${key}`,
   }));
 
   const progressChartItems = Object.entries(LEARNER_PROGRESS_LABELS).map(([key, label]) => ({
     label,
     value: stats?.learnerProgress[key] ?? 0,
     colorClass: LEARNER_PROGRESS_COLORS[key] ?? "bg-neutral-400",
+    href: `${base}/candidates?training=${LEARNER_PROGRESS_FILTERS[key]}`,
   }));
 
   const enrollmentChartItems = Object.entries(ENROLLMENT_LABELS)
@@ -313,6 +311,7 @@ export default function DashboardOverview({ portal }: DashboardOverviewProps) {
       label,
       value: stats?.enrollmentStatus[key] ?? 0,
       colorClass: ENROLLMENT_COLORS[key] ?? "bg-neutral-400",
+      href: `${base}/batches?enrollment=${key}`,
     }))
     .filter((item) => item.value > 0 || loading);
 
@@ -360,13 +359,13 @@ export default function DashboardOverview({ portal }: DashboardOverviewProps) {
           label="Total learners"
           value={loading ? null : stats?.totals.learners ?? 0}
           icon={<IconUsers className="h-5 w-5" />}
-          onClick={() => router.push(`${base}/candidates`)}
+          onClick={() => router.push(`${base}/candidates?course=include`)}
         />
         <StatCard
           label="Active batches"
           value={loading ? null : stats?.totals.activeBatches ?? 0}
           icon={<IconSchool className="h-5 w-5" />}
-          onClick={() => router.push(`${base}/batches`)}
+          onClick={() => router.push(`${base}/batches?status=active`)}
         />
         <StatCard
           label={isTrainingPartner ? "Assigned programs" : "Training centers"}
@@ -378,7 +377,7 @@ export default function DashboardOverview({ portal }: DashboardOverviewProps) {
                 : stats?.totals.trainingCenters ?? 0
           }
           icon={<IconBuildingCommunity className="h-5 w-5" />}
-          onClick={() => router.push(`${base}/${isTrainingPartner ? "master-data" : "training-centers"}`)}
+          onClick={() => router.push(isTrainingPartner ? `${base}/master-data` : `${base}/training-centers?status=active`)}
         />
         <StatCard
           label="Enrolled in batches"
@@ -410,12 +409,14 @@ export default function DashboardOverview({ portal }: DashboardOverviewProps) {
           value={loading ? null : stats?.highlights.currentlyTraining ?? 0}
           icon={<IconClock className="h-4 w-4 text-emerald-600" />}
           color="green"
+          onClick={() => router.push(`${base}/candidates?training=ongoing`)}
         />
         <StatusCard
           label="Training completed"
           value={loading ? null : stats?.highlights.trainingCompleted ?? 0}
           icon={<IconCircleCheck className="h-4 w-4 text-sky-600" />}
           color="green"
+          onClick={() => router.push(`${base}/candidates?training=completed`)}
         />
         <StatusCard
           label="Pending NSDC_SIDH sync"
@@ -423,21 +424,23 @@ export default function DashboardOverview({ portal }: DashboardOverviewProps) {
           icon={<IconAlertCircle className="h-4 w-4 text-amber-600" />}
           color="amber"
           highlight={!!stats?.highlights.pendingGovernmentSync}
+          onClick={() => router.push(`${base}/candidates?sync=pending_sync&course=include`)}
         />
         <StatusCard
           label="Assessments in next 30 days"
           value={loading ? null : stats?.highlights.upcomingAssessments ?? 0}
           icon={<IconCalendarEvent className="h-4 w-4 text-blue-600" />}
           color="blue"
+          onClick={() => router.push(`${base}/batches?assessment=upcoming`)}
         />
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
         <ChartPanel title="Where are your batches?">
-          <BarChart items={batchChartItems} loading={loading} emptyMessage="No batches in your scope yet." />
+          <BarChart items={batchChartItems} loading={loading} emptyMessage="No batches in your scope yet." onSelect={(href) => router.push(href)} />
         </ChartPanel>
         <ChartPanel title="How are learners progressing?">
-          <BarChart items={progressChartItems} loading={loading} emptyMessage="No learner progress data yet." />
+          <BarChart items={progressChartItems} loading={loading} emptyMessage="No learner progress data yet." onSelect={(href) => router.push(href)} />
         </ChartPanel>
       </div>
 
@@ -447,6 +450,7 @@ export default function DashboardOverview({ portal }: DashboardOverviewProps) {
             items={enrollmentChartItems.length > 0 ? enrollmentChartItems : [{ label: "No enrollments yet", value: 0, colorClass: "bg-neutral-300" }]}
             loading={loading}
             emptyMessage="No enrollment activity yet."
+            onSelect={(href) => router.push(href)}
           />
         </ChartPanel>
         {!isTrainingPartner ? (
@@ -600,12 +604,14 @@ function StatusCard({
   icon,
   color,
   highlight = false,
+  onClick,
 }: {
   label: string;
   value: number | null;
   icon: React.ReactNode;
   color: "amber" | "green" | "red" | "blue" | "neutral";
   highlight?: boolean;
+  onClick?: () => void;
 }) {
   const styles: Record<string, string> = {
     amber: "bg-amber-50 border-amber-200",
@@ -615,12 +621,16 @@ function StatusCard({
     neutral: "bg-neutral-50 border-neutral-200",
   };
 
+  const Container = onClick ? "button" : "div";
+
   return (
-    <div
+    <Container
+      {...(onClick ? { type: "button" as const, onClick } : {})}
       className={cn(
-        "flex items-center gap-3 rounded-lg border p-3",
+        "flex items-center gap-3 rounded-lg border p-3 text-left",
         styles[color],
-        highlight && "ring-1 ring-amber-300"
+        highlight && "ring-1 ring-amber-300",
+        onClick && "transition-shadow hover:shadow-md"
       )}
     >
       <span className="shrink-0">{icon}</span>
@@ -634,7 +644,7 @@ function StatusCard({
         </p>
         <p className="text-xs leading-tight text-neutral-500">{label}</p>
       </div>
-    </div>
+    </Container>
   );
 }
 
@@ -728,11 +738,14 @@ function BarChart({
   loading,
   emptyMessage,
   maxItems,
+  onSelect,
 }: {
-  items: Array<{ label: string; value: number; colorClass: string; suffix?: string }>;
+  items: Array<{ label: string; value: number; colorClass: string; suffix?: string; href?: string }>;
   loading: boolean;
   emptyMessage: string;
   maxItems?: number;
+  /** Opens the list behind a bar; bars with a count and a link become buttons. */
+  onSelect?: (href: string) => void;
 }) {
   if (loading) {
     return <BarSkeleton rows={4} />;
@@ -747,22 +760,46 @@ function BarChart({
   const max = Math.max(...visibleItems.map((item) => item.value), 1);
 
   return (
-    <div className="space-y-3">
-      {visibleItems.map((item, index) => (
-        <div key={`${item.label}-${index}`} className="flex items-center gap-3">
-          <span className="w-28 shrink-0 truncate text-xs text-neutral-600 sm:w-36">{item.label}</span>
-          <div className="h-4 flex-1 overflow-hidden rounded-full bg-neutral-100">
-            <div
-              className={cn("h-full rounded-full transition-all duration-500", item.colorClass)}
-              style={{ width: `${Math.max(Math.round((item.value / max) * 100), item.value > 0 ? 8 : 0)}%` }}
-            />
+    <div className="space-y-1">
+      {visibleItems.map((item, index) => {
+        const row = (
+          <>
+            <span className="w-28 shrink-0 truncate text-xs text-neutral-600 sm:w-36">{item.label}</span>
+            <div className="h-4 flex-1 overflow-hidden rounded-full bg-neutral-100">
+              <div
+                className={cn("h-full rounded-full transition-all duration-500", item.colorClass)}
+                style={{ width: `${Math.max(Math.round((item.value / max) * 100), item.value > 0 ? 8 : 0)}%` }}
+              />
+            </div>
+            <span className="w-12 shrink-0 text-right text-xs font-medium text-neutral-700">
+              {item.value.toLocaleString()}
+              {item.suffix ?? ""}
+            </span>
+          </>
+        );
+        const key = `${item.label}-${index}`;
+
+        if (onSelect && item.href && item.value > 0) {
+          const href = item.href;
+          return (
+            <button
+              key={key}
+              type="button"
+              onClick={() => onSelect(href)}
+              title={`Show ${item.label.toLowerCase()}`}
+              className="flex w-full items-center gap-3 rounded-lg px-1 py-1 text-left transition-colors hover:bg-slate-50"
+            >
+              {row}
+            </button>
+          );
+        }
+
+        return (
+          <div key={key} className="flex items-center gap-3 px-1 py-1">
+            {row}
           </div>
-          <span className="w-8 shrink-0 text-right text-xs font-medium text-neutral-700">
-            {item.value.toLocaleString()}
-            {item.suffix ?? ""}
-          </span>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

@@ -27,7 +27,7 @@ import {
 import { toast } from "sonner";
 
 import { apiFetch, ClientApiError } from "@/lib/client/api";
-import { swrKey, useApiSWR } from "@/lib/client/use-api-swr";
+import { useAllPagesSWR } from "@/lib/client/use-api-swr";
 import { usePortalOptions } from "@/lib/client/use-portal-options";
 import { cn } from "@/lib/utils";
 
@@ -54,13 +54,6 @@ type CenterRecord = {
   centerName: string;
   id: string;
   status: "active" | "inactive";
-};
-
-type PagedUsers = {
-  items: UserRecord[];
-  page: number;
-  pageSize: number;
-  total: number;
 };
 
 type PagedCenters = {
@@ -196,19 +189,15 @@ export default function UsersManager({ portal }: UsersManagerProps) {
     [portalCenters],
   );
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
-  const [page, setPage] = useState(1);
   const [pageSize] = useState(20);
-  const usersKey = useMemo(
-    () => swrKey("/api/v1/admin/users", { page, pageSize }),
-    [page, pageSize],
-  );
+  // Every user is loaded: the counts, search, status and role filters on this screen run in the browser.
   const {
     data: usersPage,
     error: usersSwrError,
     isLoading: usersLoading,
     isValidating: usersValidating,
     mutate: mutateUsers,
-  } = useApiSWR<PagedUsers>(usersKey);
+  } = useAllPagesSWR<UserRecord>("/api/v1/admin/users");
   const users = usersPage?.items ?? [];
   const total = usersPage?.total ?? 0;
   const loadState = {
@@ -228,7 +217,6 @@ export default function UsersManager({ portal }: UsersManagerProps) {
 
   const content = portalContent[portal];
   const isAdminPortal = portal === "admin";
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const selectedUser = users.find((u) => u.id === selectedUserId) ?? null;
 
   const filteredUsers = useMemo(() => {
@@ -245,6 +233,17 @@ export default function UsersManager({ portal }: UsersManagerProps) {
       return matchesSearch && matchesStatus && matchesRole;
     });
   }, [users, searchQuery, statusFilter, roleFilter, isAdminPortal]);
+  const totalPages = Math.max(1, Math.ceil(filteredUsers.length / pageSize));
+  // A new search or filter starts from the first page; a shorter list never leaves you past its end.
+  const filterKey = [searchQuery, statusFilter, roleFilter].join("\u0000");
+  const [pageState, setPageState] = useState({ filterKey, page: 1 });
+  const page = Math.min(pageState.filterKey === filterKey ? pageState.page : 1, totalPages);
+  const setPage = (next: number | ((current: number) => number)) =>
+    setPageState({ filterKey, page: typeof next === "function" ? next(page) : next });
+  const pagedUsers = useMemo(
+    () => filteredUsers.slice((page - 1) * pageSize, page * pageSize),
+    [filteredUsers, page, pageSize],
+  );
 
   const stats = useMemo(
     () => ({
@@ -616,7 +615,7 @@ export default function UsersManager({ portal }: UsersManagerProps) {
                   </td>
                 </tr>
               ) : (
-                filteredUsers.map((user) => (
+                pagedUsers.map((user) => (
                   <UserTableRow
                     key={user.id}
                     user={user}
@@ -641,7 +640,7 @@ export default function UsersManager({ portal }: UsersManagerProps) {
               <p className="mt-2 text-sm font-medium text-slate-500">No users found</p>
             </div>
           ) : (
-            filteredUsers.map((user) => (
+            pagedUsers.map((user) => (
               <UserMobileCard
                 key={user.id}
                 user={user}
@@ -658,7 +657,8 @@ export default function UsersManager({ portal }: UsersManagerProps) {
               Page <span className="font-semibold text-slate-700">{page}</span> of{" "}
               <span className="font-semibold text-slate-700">{totalPages}</span>
               {" · "}
-              <span className="font-semibold text-slate-700">{total}</span> total
+              <span className="font-semibold text-slate-700">{filteredUsers.length}</span>
+              {filteredUsers.length === total ? " total" : ` of ${total} team members`}
             </p>
             <div className="flex items-center gap-1.5">
               <button

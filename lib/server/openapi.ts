@@ -1334,6 +1334,13 @@ export function getOpenApiDocument() {
             },
             assessmentEligibilityThreshold: { type: "integer", minimum: 0, maximum: 100 },
             candidateCount: { type: "integer", minimum: 0, maximum: MAX_BATCH_SIZE },
+            enrollmentCounts: {
+              type: "object",
+              description: "Learners per SIDH enrollment status in this batch; cancelled enrollments are left out.",
+              properties: Object.fromEntries(
+                ["synced", "queued", "processing", "failed", "manual_review", "not_enrolled"].map((status) => [status, { type: "integer", minimum: 0 }]),
+              ),
+            },
             sidhBatchId: { type: "string", nullable: true },
             syncState: {
               type: "object",
@@ -1708,6 +1715,11 @@ export function getOpenApiDocument() {
             items: { type: "array", items: ref("SyncJob") },
             page: { type: "integer", minimum: 1 },
             pageSize: { type: "integer", minimum: 1 },
+            statusCounts: {
+              type: "object",
+              description: "Jobs per status across every page, ignoring the status filter.",
+              additionalProperties: { type: "integer", minimum: 0 },
+            },
             total: { type: "integer", minimum: 0 },
           },
         },
@@ -2588,7 +2600,22 @@ export function getOpenApiDocument() {
             { name: "search", in: "query", schema: { type: "string" } },
             { name: "programId", in: "query", schema: { type: "string" } },
             { name: "centerId", in: "query", schema: { type: "string" } },
-            { name: "syncStatus", in: "query", schema: ref("CandidateSyncStatus") },
+            {
+              name: "syncStatus",
+              in: "query",
+              schema: {
+                type: "string",
+                enum: ["not_queued", "queued", "processing", "synced", "failed", "manual_review", "linked", "ready_to_send", "needs_attention", "pending_sync"],
+              },
+              description:
+                "One sync status, or a group: needs_attention (failed or manual_review), pending_sync (queued, processing, failed or manual_review, as the dashboard counts), ready_to_send (not yet sent or waiting).",
+            },
+            {
+              name: "trainingStatus",
+              in: "query",
+              schema: { type: "string", enum: ["ongoing", "completed", "dropout", "not_started"] },
+              description: "Filter by training status. Pass completedCourse=include as well to count learners who already completed a course, as the dashboard does.",
+            },
             { name: "registrationMode", in: "query", schema: ref("CandidateRegistrationMode") },
             { name: "state", in: "query", schema: { type: "string" } },
             { name: "district", in: "query", schema: { type: "string" } },

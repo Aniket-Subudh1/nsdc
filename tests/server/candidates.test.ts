@@ -141,6 +141,7 @@ import {
   createCandidate,
   createCandidateImportJob,
   deleteCandidate,
+  buildSyncJobStatusCounts,
   listCandidates,
   queueCandidateSyncBulk,
   queueCandidateSync,
@@ -1387,5 +1388,102 @@ describe("candidate services", () => {
     );
 
     expect(mocks.candidateFind).toHaveBeenCalledWith(expect.objectContaining({ trainingStatus: "completed" }));
+  });
+
+  function mockEmptyCandidatePage() {
+    mocks.candidateFind.mockReturnValue({
+      sort: vi.fn().mockReturnValue({
+        skip: vi.fn().mockReturnValue({
+          limit: vi.fn().mockResolvedValue([]),
+        }),
+      }),
+    });
+    mocks.candidateCountDocuments.mockResolvedValue(0);
+  }
+
+  it("lists failed and needs-review learners together for the Needs attention filter", async () => {
+    mockEmptyCandidatePage();
+
+    await listCandidates(
+      actor as never,
+      candidateListQuerySchema.parse({ page: 1, pageSize: 20, syncStatus: "needs_attention" }),
+    );
+
+    expect(mocks.candidateFind).toHaveBeenCalledWith(
+      expect.objectContaining({ "syncState.status": { $in: ["failed", "manual_review"] } }),
+    );
+  });
+
+  it("lists every learner the dashboard counts as pending sync", async () => {
+    mockEmptyCandidatePage();
+
+    await listCandidates(
+      actor as never,
+      candidateListQuerySchema.parse({ page: 1, pageSize: 20, syncStatus: "pending_sync", completedCourse: "include" }),
+    );
+
+    const filter = mocks.candidateFind.mock.calls.at(-1)?.[0];
+    expect(filter).toMatchObject({ "syncState.status": { $in: ["queued", "processing", "failed", "manual_review"] } });
+    expect(filter).not.toHaveProperty("trainingStatus");
+  });
+
+  it("lists ready-to-send learners by the same rule as their row label", async () => {
+    mockEmptyCandidatePage();
+
+    await listCandidates(
+      actor as never,
+      candidateListQuerySchema.parse({ page: 1, pageSize: 20, syncStatus: "ready_to_send" }),
+    );
+
+    const filter = mocks.candidateFind.mock.calls.at(-1)?.[0];
+    expect(filter).toMatchObject({ "syncState.status": { $nin: ["queued", "processing", "failed", "manual_review"] } });
+    expect(filter.$and).toEqual(
+      expect.arrayContaining([
+        { registrationMode: { $ne: "existing_sidh_link" } },
+        { sidhCandidateId: { $in: [null, ""] } },
+      ]),
+    );
+  });
+
+  it("lists every learner with a training status when completed learners are included", async () => {
+    mockEmptyCandidatePage();
+
+    await listCandidates(
+      actor as never,
+      candidateListQuerySchema.parse({ page: 1, pageSize: 20, trainingStatus: "completed", completedCourse: "include" }),
+    );
+
+    const filter = mocks.candidateFind.mock.calls.at(-1)?.[0];
+    expect(filter.$and).toEqual(expect.arrayContaining([{ trainingStatus: "completed" }]));
+    expect(filter.trainingStatus).toBeUndefined();
+  });
+
+  it("lists learners with no training status as not started", async () => {
+    mockEmptyCandidatePage();
+
+    await listCandidates(
+      actor as never,
+      candidateListQuerySchema.parse({ page: 1, pageSize: 20, trainingStatus: "not_started" }),
+    );
+
+    const filter = mocks.candidateFind.mock.calls.at(-1)?.[0];
+    expect(filter.$and).toEqual(
+      expect.arrayContaining([
+        { $or: [{ trainingStatus: null }, { trainingStatus: { $exists: false } }, { trainingStatus: "" }] },
+      ]),
+    );
+  });
+});
+
+describe("buildSyncJobStatusCounts", () => {
+  it("counts jobs per status and fills in statuses with no jobs", () => {
+    expect(
+      buildSyncJobStatusCounts([
+        { _id: "queued", count: 3 },
+        { _id: "manual_review", count: 2 },
+        { _id: null, count: 9 },
+        { _id: "unknown", count: 4 },
+      ]),
+    ).toEqual({ dead_letter: 0, failed: 0, manual_review: 2, processing: 0, queued: 3, succeeded: 0 });
   });
 });

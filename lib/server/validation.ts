@@ -16,6 +16,7 @@ import {
   resolveCandidateState,
 } from "@/lib/candidate-location-options";
 import { DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE } from "@/lib/batch-size";
+import { CANDIDATE_SYNC_GROUP_FILTERS, CANDIDATE_TRAINING_STATUS_FILTERS } from "@/lib/candidate-sync-groups";
 import { COMPLETED_COURSE_LIST_MODES } from "@/lib/completed-course-list-filter";
 import { BATCH_FEE_MIN_ERROR, calculateMinimumAssessmentDate, MIN_ASSESSMENT_DATE_ERROR } from "@/lib/sidh-batch-payload";
 import { z } from "zod";
@@ -457,6 +458,9 @@ export const courseVersionsQuerySchema = z.object({
 const pinCodeSchema = z.string().trim().regex(/^\d{6}$/, "PIN code must be a 6 digit value");
 const registrationModeSchema = z.enum(["internal_registration", "existing_sidh_link"]);
 const candidateSyncStatusSchema = z.enum(["not_queued", "queued", "processing", "synced", "failed", "manual_review", "linked"]);
+// Learner list filter: one sync status, or a group of statuses the dashboards count together.
+const candidateSyncFilterSchema = z.enum([...candidateSyncStatusSchema.options, ...CANDIDATE_SYNC_GROUP_FILTERS]);
+const candidateTrainingStatusFilterSchema = z.enum(CANDIDATE_TRAINING_STATUS_FILTERS);
 const syncJobStatusSchema = z.enum(["queued", "processing", "succeeded", "failed", "manual_review", "dead_letter"]);
 const batchStatusSchema = z.enum(["draft", "ready", "active", "completed", "cancelled"]);
 const batchSyncStatusSchema = z.enum(["not_synced", "queued", "processing", "synced", "failed", "manual_review", "cancelled"]);
@@ -839,7 +843,8 @@ const candidateFilterQueryFields = {
   state: z.string().trim().optional(),
   district: z.string().trim().optional(),
   gender: z.enum(CANDIDATE_GENDER_OPTIONS).optional(),
-  syncStatus: candidateSyncStatusSchema.optional(),
+  syncStatus: candidateSyncFilterSchema.optional(),
+  trainingStatus: candidateTrainingStatusFilterSchema.optional(),
   registrationMode: registrationModeSchema.optional(),
   eligibleForBatchId: z.string().trim().optional(),
   completedCourse: completedCourseListModeSchema,

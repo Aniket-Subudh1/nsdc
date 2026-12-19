@@ -28,10 +28,11 @@ import {
   IconUsers,
   IconX,
 } from "@tabler/icons-react";
+import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 
 import { apiFetch, ClientApiError, type ApiEnvelope } from "@/lib/client/api";
-import { swrKey, useApiSWR, usePortalMutate } from "@/lib/client/use-api-swr";
+import { clearLinkedFilterQuery, swrKey, useApiSWR, usePortalMutate } from "@/lib/client/use-api-swr";
 import { usePortalOptions } from "@/lib/client/use-portal-options";
 import { downloadCandidateImportTemplateWorkbook } from "@/lib/candidate-import-template-excel";
 import type { CandidateImportTemplateOptions } from "@/lib/candidate-import-template-workbook";
@@ -48,10 +49,18 @@ import {
   normalizeCandidateState,
 } from "@/lib/candidate-location-options";
 import {
+  COMPLETED_COURSE_LIST_MODES,
   DEFAULT_COMPLETED_COURSE_LIST_MODE,
   type CompletedCourseListMode,
 } from "@/lib/completed-course-list-filter";
 import { cn } from "@/lib/utils";
+import {
+  CANDIDATE_SYNC_GROUP_FILTERS,
+  CANDIDATE_SYNC_GROUP_LABELS,
+  CANDIDATE_TRAINING_STATUS_FILTERS,
+  CANDIDATE_TRAINING_STATUS_LABELS,
+  isCandidateSyncGroupFilter,
+} from "@/lib/candidate-sync-groups";
 import { formatUserDateTime } from "@/lib/format-datetime";
 import BulkSidhLinkPanel from "@/components/management/bulk-sidh-link-panel";
 
@@ -185,6 +194,8 @@ type PagedSyncJobs = {
   items: SyncJobRecord[];
   page: number;
   pageSize: number;
+  /** Jobs per status across the whole queue, not just the page shown. */
+  statusCounts?: Record<string, number>;
   total: number;
 };
 
@@ -373,6 +384,7 @@ type CandidateFilters = {
   search: string;
   state: string;
   syncStatus: string;
+  trainingStatus: string;
 };
 
 type CourseOption = {
@@ -495,12 +507,40 @@ const initialCandidateFilters: CandidateFilters = {
   search: "",
   state: "",
   syncStatus: "",
+  trainingStatus: "",
 };
+
+const candidateSyncStatusFilterValues: readonly string[] = [...candidateSyncStatusOptions, ...CANDIDATE_SYNC_GROUP_FILTERS];
+
+/** Reads the filters a dashboard link asked for, ignoring anything it does not recognise. */
+function parseLinkedCandidateFilters(params: Pick<URLSearchParams, "get">): Partial<CandidateFilters> {
+  const linked: Partial<CandidateFilters> = {};
+  const sync = params.get("sync") ?? "";
+  const training = params.get("training") ?? "";
+  const course = params.get("course") ?? "";
+
+  // Dashboard totals count every learner, including those who already completed a course.
+  if ((COMPLETED_COURSE_LIST_MODES as readonly string[]).includes(course)) {
+    linked.completedCourse = course as CompletedCourseListMode;
+  }
+
+  if (candidateSyncStatusFilterValues.includes(sync)) {
+    linked.syncStatus = sync;
+  }
+  if ((CANDIDATE_TRAINING_STATUS_FILTERS as readonly string[]).includes(training)) {
+    linked.trainingStatus = training;
+    // The dashboard counts every learner with this training status, including past completions.
+    linked.completedCourse ??= "include";
+  }
+
+  return linked;
+}
 
 function countActiveCandidateFilters(filters: CandidateFilters) {
   return [
     filters.search,
     filters.syncStatus,
+    filters.trainingStatus,
     filters.state,
     filters.district,
     filters.centerId,
@@ -719,6 +759,7 @@ function buildCandidateFilterQuery(filters: Pick<
   CandidateFilters,
   | "search"
   | "syncStatus"
+  | "trainingStatus"
   | "state"
   | "district"
   | "centerId"
@@ -734,6 +775,7 @@ function buildCandidateFilterQuery(filters: Pick<
   return buildQueryString({
     search: filters.search || undefined,
     syncStatus: filters.syncStatus || undefined,
+    trainingStatus: filters.trainingStatus || undefined,
     state: filters.state || undefined,
     district: filters.district || undefined,
     centerId: filters.centerId || undefined,
@@ -811,6 +853,10 @@ function formatDateTime(value?: string | null) {
 function formatStatusLabel(value?: string | null) {
   if (!value) {
     return "Unknown";
+  }
+
+  if (isCandidateSyncGroupFilter(value)) {
+    return CANDIDATE_SYNC_GROUP_LABELS[value];
   }
 
   const labels: Record<string, string> = {
@@ -971,7 +1017,12 @@ async function queueCandidateSyncBulk(candidateIds: string[]) {
 
 export default function CandidatesManager({ portal }: CandidatesManagerProps) {
   const [activeTab, setActiveTab] = useState<CandidateWorkspaceTab>("all_candidates");
-  const [candidateFilters, setCandidateFilters] = useState(initialCandidateFilters);
+  // Dashboard numbers link here with the filter that lists exactly what they counted.
+  const searchParams = useSearchParams();
+  const [candidateFilters, setCandidateFilters] = useState<CandidateFilters>(() => ({
+    ...initialCandidateFilters,
+    ...parseLinkedCandidateFilters(searchParams),
+  }));
   const [searchDraft, setSearchDraft] = useState("");
   const [showAdvancedCandidateFilters, setShowAdvancedCandidateFilters] = useState(false);
   const [syncFilters, setSyncFilters] = useState(initialSyncFilters);
@@ -998,6 +1049,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
     () => ({
       search: candidateFilters.search || undefined,
       syncStatus: candidateFilters.syncStatus || undefined,
+      trainingStatus: candidateFilters.trainingStatus || undefined,
       state: candidateFilters.state || undefined,
       district: candidateFilters.district || undefined,
       centerId: candidateFilters.centerId || undefined,
@@ -1046,6 +1098,37 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
           }),
     [sharedCandidateFilterQuery, showingCompletedCourse],
   );
+  // Card totals come from the server, with the same filter the card applies when clicked,
+  // so the number on the card is the number of learners the list then shows.
+  const isDefaultCourseMode = candidateFilters.completedCourse === DEFAULT_COMPLETED_COURSE_LIST_MODE;
+  const showingReadyToSend = isDefaultCourseMode && candidateFilters.syncStatus === "ready_to_send";
+  const showingNeedsAttention = isDefaultCourseMode && candidateFilters.syncStatus === "needs_attention";
+  const readyToSendCountKey = useMemo(
+    () =>
+      showingReadyToSend
+        ? null
+        : swrKey("/api/v1/candidates", {
+            ...sharedCandidateFilterQuery,
+            syncStatus: "ready_to_send",
+            completedCourse: DEFAULT_COMPLETED_COURSE_LIST_MODE,
+            page: 1,
+            pageSize: 1,
+          }),
+    [sharedCandidateFilterQuery, showingReadyToSend],
+  );
+  const needsAttentionCountKey = useMemo(
+    () =>
+      showingNeedsAttention
+        ? null
+        : swrKey("/api/v1/candidates", {
+            ...sharedCandidateFilterQuery,
+            syncStatus: "needs_attention",
+            completedCourse: DEFAULT_COMPLETED_COURSE_LIST_MODE,
+            page: 1,
+            pageSize: 1,
+          }),
+    [sharedCandidateFilterQuery, showingNeedsAttention],
+  );
   const syncJobsKey = useMemo(
     () =>
       swrKey("/api/v1/sync/jobs", {
@@ -1063,6 +1146,8 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
   } = useApiSWR<PagedCandidates>(candidatesKey);
   const { data: defaultLearnersCountPage } = useApiSWR<PagedCandidates>(defaultLearnersCountKey);
   const { data: completedLearnersCountPage } = useApiSWR<PagedCandidates>(completedLearnersCountKey);
+  const { data: readyToSendCountPage } = useApiSWR<PagedCandidates>(readyToSendCountKey);
+  const { data: needsAttentionCountPage } = useApiSWR<PagedCandidates>(needsAttentionCountKey);
   const {
     data: syncJobsPage,
     error: syncJobsSwrError,
@@ -1180,8 +1265,16 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
   const queueableOnPageCount = selectableCandidateIds.length;
   const activeSelectedCandidateIds = selectedCandidateIds.filter((candidateId) => selectableCandidateIds.includes(candidateId));
   const allVisibleSelected = selectableCandidateIds.length > 0 && selectableCandidateIds.every((candidateId) => activeSelectedCandidateIds.includes(candidateId));
-  const queuedJobs = syncJobs.filter((job) => job.status === "queued" || job.status === "processing").length;
-  const flaggedJobs = syncJobs.filter((job) => job.status === "failed" || job.status === "manual_review" || job.status === "dead_letter").length;
+  // Whole-queue totals from the server; the page of jobs on screen is only a fallback.
+  const countJobs = (...statuses: string[]) =>
+    syncJobsPage?.statusCounts
+      ? statuses.reduce((sum, status) => sum + (syncJobsPage.statusCounts?.[status] ?? 0), 0)
+      : syncJobs.filter((job) => statuses.includes(job.status)).length;
+  const queuedJobs = countJobs("queued", "processing");
+  const flaggedJobs = countJobs("failed", "manual_review", "dead_letter");
+  const totalJobs = syncJobsPage?.statusCounts
+    ? Object.values(syncJobsPage.statusCounts).reduce((sum, count) => sum + count, 0)
+    : syncPagination.total;
   const isImportReady = Boolean(importForm.file);
   const isIndividualCandidateReady = Boolean(
     individualCandidateForm.centerId &&
@@ -1199,10 +1292,14 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
     skill_india_queue: syncPagination.total,
   };
 
-  const readyToSyncCount = candidates.filter((c) => getLearnerActionState(c).canSelect).length;
-  const needsAttentionCount = candidates.filter((c) =>
-    ["failed", "manual_review"].includes(c.syncState?.status ?? ""),
-  ).length;
+  const readyToSendTotal = showingReadyToSend ? candidatePagination.total : (readyToSendCountPage?.total ?? null);
+  const needsAttentionTotal = showingNeedsAttention
+    ? candidatePagination.total
+    : (needsAttentionCountPage?.total ?? null);
+
+  useEffect(() => {
+    clearLinkedFilterQuery();
+  }, []);
 
   function applySyncFilter(status: string) {
     setActiveTab("all_candidates");
@@ -1777,23 +1874,23 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
         <StatCard
           active={activeTab === "all_candidates" && !candidateFilters.syncStatus && !candidateFilters.search && !showingCompletedCourse}
           icon={<IconUsers className="h-5 w-5" />}
-          label="Total learners"
+          label={candidateFilters.completedCourse === "include" ? "All learners" : "Yet to complete a course"}
           value={loadState.isInitialLoading ? null : defaultLearnerTotal}
           onClick={clearLearnerFilters}
         />
         <StatCard
-          active={activeTab === "all_candidates" && candidateFilters.syncStatus === "not_queued"}
+          active={activeTab === "all_candidates" && showingReadyToSend}
           icon={<IconCircleCheck className="h-5 w-5" />}
           label="Ready to send"
-          value={loadState.isInitialLoading ? null : readyToSyncCount}
-          onClick={() => applySyncFilter("not_queued")}
+          value={loadState.isInitialLoading ? null : readyToSendTotal}
+          onClick={() => applySyncFilter("ready_to_send")}
         />
         <StatCard
-          active={activeTab === "all_candidates" && candidateFilters.syncStatus === "failed"}
+          active={activeTab === "all_candidates" && showingNeedsAttention}
           icon={<IconRotateClockwise className="h-5 w-5" />}
           label="Needs attention"
-          value={loadState.isInitialLoading ? null : needsAttentionCount}
-          onClick={() => applySyncFilter("failed")}
+          value={loadState.isInitialLoading ? null : needsAttentionTotal}
+          onClick={() => applySyncFilter("needs_attention")}
         />
         <StatCard
           active={activeTab === "all_candidates" && showingCompletedCourse}
@@ -1843,6 +1940,20 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
         <div className={cn("p-4 sm:p-5 md:p-6 transition-opacity", loadState.isRefreshing && "opacity-70")}>
           {activeTab === "all_candidates" ? (
             <div className="space-y-4">
+              {candidateFilters.completedCourse === "include" ? (
+                <div className="flex flex-col gap-2 rounded-2xl border border-sky-200 bg-sky-50/70 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                  <p className="text-xs text-sky-900">
+                    Showing every learner, including those who already completed a course, to match the dashboard count.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => updateCandidateFilters({ completedCourse: DEFAULT_COMPLETED_COURSE_LIST_MODE })}
+                    className="shrink-0 text-xs font-medium text-sky-700 hover:underline"
+                  >
+                    Hide completed learners
+                  </button>
+                </div>
+              ) : null}
               {showingCompletedCourse ? (
                 <div className="rounded-2xl border border-amber-200 bg-amber-50/70 px-4 py-3">
                   <p className="text-sm font-semibold text-amber-950">Already completed a course</p>
@@ -1969,7 +2080,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                         </span>
                       ) : null}
                     </button>
-                    {activeCandidateFilterCount > 0 || showingCompletedCourse ? (
+                    {activeCandidateFilterCount > 0 || !isDefaultCourseMode ? (
                       <button
                         type="button"
                         onClick={clearLearnerFilters}
@@ -2141,9 +2252,40 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                           className={inputClassName}
                         >
                           <option value="">All sync statuses</option>
-                          {candidateSyncStatusOptions.map((status) => (
+                          <optgroup label="Groups">
+                            {CANDIDATE_SYNC_GROUP_FILTERS.map((group) => (
+                              <option key={group} value={group}>
+                                {CANDIDATE_SYNC_GROUP_LABELS[group]}
+                              </option>
+                            ))}
+                          </optgroup>
+                          <optgroup label="Single status">
+                            {candidateSyncStatusOptions.map((status) => (
+                              <option key={status} value={status}>
+                                {formatStatusLabel(status)}
+                              </option>
+                            ))}
+                          </optgroup>
+                        </select>
+                      </FormField>
+
+                      <FormField label="Training status">
+                        <select
+                          value={candidateFilters.trainingStatus}
+                          onChange={(event) =>
+                            updateCandidateFilters({
+                              trainingStatus: event.target.value,
+                              // Choosing a training status shows every learner with it, even those
+                              // who already completed a course; clearing it restores the default list.
+                              completedCourse: event.target.value ? "include" : DEFAULT_COMPLETED_COURSE_LIST_MODE,
+                            })
+                          }
+                          className={inputClassName}
+                        >
+                          <option value="">All training statuses</option>
+                          {CANDIDATE_TRAINING_STATUS_FILTERS.map((status) => (
                             <option key={status} value={status}>
-                              {formatStatusLabel(status)}
+                              {CANDIDATE_TRAINING_STATUS_LABELS[status]}
                             </option>
                           ))}
                         </select>
@@ -2172,10 +2314,10 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                     <div className="mt-3 flex flex-wrap gap-1.5">
                       {[
                         { label: "All", value: "" },
-                        { label: "Ready to send", value: "not_queued" },
+                        { label: "Ready to send", value: "ready_to_send" },
                         { label: "In queue", value: "queued" },
                         { label: "Registered", value: "synced" },
-                        { label: "Failed", value: "failed" },
+                        { label: "Needs attention", value: "needs_attention" },
                       ].map((pill) => (
                         <button
                           key={pill.value || "all"}
@@ -2758,7 +2900,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
               <div className="grid grid-cols-3 gap-2">
                 <ImportStat label="In progress" value={queuedJobs} />
                 <ImportStat label="Needs review" value={flaggedJobs} tone={flaggedJobs > 0 ? "danger" : undefined} />
-                <ImportStat label="Total jobs" value={syncPagination.total} />
+                <ImportStat label="Total jobs" value={totalJobs} />
               </div>
 
               {loadState.isInitialLoading ? (

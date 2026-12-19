@@ -24,6 +24,7 @@ import {
 } from "@/lib/assessment-excel";
 import { downloadAssessmentExcelWorkbook, parseAssessmentExcelFile } from "@/lib/assessment-excel-workbook";
 import { apiFetch, ClientApiError } from "@/lib/client/api";
+import { fetchAllPages } from "@/lib/client/use-api-swr";
 import { usePortalOptions } from "@/lib/client/use-portal-options";
 import { cn } from "@/lib/utils";
 
@@ -300,7 +301,8 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
     loadState.begin();
 
     try {
-      const batchPage = await apiFetch<PagedBatches>("/api/v1/batches?page=1&pageSize=100");
+      // Every batch, not just the newest 100, so older batches can still be picked.
+      const batchPage = await fetchAllPages<PagedBatches["items"][number]>("/api/v1/batches");
       setBatches(batchPage.items);
     } catch (error) {
       toast.error(error instanceof ClientApiError ? error.message : "Unable to load batches");

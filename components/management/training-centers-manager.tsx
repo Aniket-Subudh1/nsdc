@@ -18,10 +18,11 @@ import {
   IconX,
 } from "@tabler/icons-react";
 import { Save } from "lucide-react";
+import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 
 import { apiFetch, ClientApiError } from "@/lib/client/api";
-import { swrKey, useApiSWR, usePortalMutate } from "@/lib/client/use-api-swr";
+import { clearLinkedFilterQuery, useAllPagesSWR, usePortalMutate } from "@/lib/client/use-api-swr";
 import { PORTAL_OPTIONS_KEY, usePortalOptions } from "@/lib/client/use-portal-options";
 import { cn } from "@/lib/utils";
 
@@ -63,13 +64,6 @@ type ProgramRecord = {
   name: string;
   programId: string;
   status: "active" | "inactive";
-};
-
-type PagedCenters = {
-  items: CenterRecord[];
-  page: number;
-  pageSize: number;
-  total: number;
 };
 
 type PagedPrograms = {
@@ -118,19 +112,15 @@ export default function TrainingCentersManager({ portal }: TrainingCentersManage
     [portalPrograms],
   );
   const [selectedCenterId, setSelectedCenterId] = useState<string | null>(null);
-  const [page, setPage] = useState(1);
   const [pageSize] = useState(20);
-  const centersKey = useMemo(
-    () => swrKey("/api/v1/masters/training-centers", { page, pageSize }),
-    [page, pageSize],
-  );
+  // Every center is loaded: the counts, search and status filters on this screen run in the browser.
   const {
     data: centersPage,
     error: centersSwrError,
     isLoading: centersLoading,
     isValidating: centersValidating,
     mutate: mutateCenters,
-  } = useApiSWR<PagedCenters>(centersKey);
+  } = useAllPagesSWR<CenterRecord>("/api/v1/masters/training-centers");
   const centers = centersPage?.items ?? [];
   const total = centersPage?.total ?? 0;
   const loadState = {
@@ -141,12 +131,16 @@ export default function TrainingCentersManager({ portal }: TrainingCentersManage
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  // Dashboard "Training centers" counts active centers and links here with ?status=active.
+  const searchParams = useSearchParams();
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>(() => {
+    const linked = searchParams.get("status");
+    return linked === "active" || linked === "inactive" ? linked : "all";
+  });
   const [workflowFilter, setWorkflowFilter] = useState<WorkflowFilter>("all");
   const [form, setForm] = useState(makeEmptyForm());
 
   const content = portalContent[portal];
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const selectedCenter = centers.find((c) => c.centerId === selectedCenterId) ?? null;
   const hasPrograms = programs.length > 0;
   const masterDataPath =
@@ -167,6 +161,21 @@ export default function TrainingCentersManager({ portal }: TrainingCentersManage
       return matchesSearch && matchesStatus && matchesWorkflow;
     });
   }, [centers, searchQuery, statusFilter, workflowFilter]);
+  const totalPages = Math.max(1, Math.ceil(filteredCenters.length / pageSize));
+  // A new search or filter starts from the first page; a shorter list never leaves you past its end.
+  const filterKey = [searchQuery, statusFilter, workflowFilter].join("\u0000");
+  const [pageState, setPageState] = useState({ filterKey, page: 1 });
+  const page = Math.min(pageState.filterKey === filterKey ? pageState.page : 1, totalPages);
+  const setPage = (next: number | ((current: number) => number)) =>
+    setPageState({ filterKey, page: typeof next === "function" ? next(page) : next });
+  const pagedCenters = useMemo(
+    () => filteredCenters.slice((page - 1) * pageSize, page * pageSize),
+    [filteredCenters, page, pageSize],
+  );
+
+  useEffect(() => {
+    clearLinkedFilterQuery();
+  }, []);
 
   const stats = useMemo(
     () => ({
@@ -484,7 +493,7 @@ export default function TrainingCentersManager({ portal }: TrainingCentersManage
                   </td>
                 </tr>
               ) : (
-                filteredCenters.map((center) => (
+                pagedCenters.map((center) => (
                   <CenterTableRow
                     key={center.id}
                     center={center}
@@ -511,7 +520,7 @@ export default function TrainingCentersManager({ portal }: TrainingCentersManage
               <p className="mt-2 text-sm font-medium text-slate-500">No training centers found</p>
             </div>
           ) : (
-            filteredCenters.map((center) => (
+            pagedCenters.map((center) => (
               <CenterMobileCard
                 key={center.id}
                 center={center}
@@ -531,7 +540,8 @@ export default function TrainingCentersManager({ portal }: TrainingCentersManage
               Page <span className="font-semibold text-slate-700">{page}</span> of{" "}
               <span className="font-semibold text-slate-700">{totalPages}</span>
               {" · "}
-              <span className="font-semibold text-slate-700">{total}</span> total
+              <span className="font-semibold text-slate-700">{filteredCenters.length}</span>
+              {filteredCenters.length === total ? " total" : ` of ${total} centers`}
             </p>
             <div className="flex items-center gap-1.5">
               <button

@@ -28,7 +28,7 @@ import { toast } from "sonner";
 import CourseBulkImportPanel from "@/components/management/course-bulk-import-panel";
 import LearnerProgramsPanel from "@/components/management/learner-programs-panel";
 import { apiFetch, ClientApiError } from "@/lib/client/api";
-import { usePortalMutate } from "@/lib/client/use-api-swr";
+import { fetchAllPages, usePortalMutate } from "@/lib/client/use-api-swr";
 import { PORTAL_OPTIONS_KEY, usePortalOptions } from "@/lib/client/use-portal-options";
 import {
   getSidhBatchFieldDefault,
@@ -570,9 +570,9 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
     loadState.begin();
     try {
       const [programData, sectorData, schemeData] = await Promise.all([
-        apiFetch<PagedResponse<ProgramRecord>>("/api/v1/masters/programs?page=1&pageSize=100"),
-        apiFetch<PagedResponse<SectorRecord>>("/api/v1/masters/sectors?page=1&pageSize=100"),
-        apiFetch<PagedResponse<SchemeRecord>>("/api/v1/masters/schemes?page=1&pageSize=100"),
+        fetchAllPages<ProgramRecord>("/api/v1/masters/programs"),
+        fetchAllPages<SectorRecord>("/api/v1/masters/sectors"),
+        fetchAllPages<SchemeRecord>("/api/v1/masters/schemes"),
         loadSidhFieldOptions(),
       ]);
       setPrograms(programData.items);

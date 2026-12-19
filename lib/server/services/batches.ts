@@ -476,11 +476,62 @@ async function loadBatchCourseSummaries(courseIds: string[]) {
   return new Map(courses.map((course) => [course.courseId, course]));
 }
 
+// Enrollment statuses counted per batch. Cancelled enrollments are left out, as on the dashboard.
+const BATCH_ENROLLMENT_COUNT_STATUSES = ["synced", "queued", "processing", "failed", "manual_review", "not_enrolled"] as const;
+
+type BatchEnrollmentCounts = Record<(typeof BATCH_ENROLLMENT_COUNT_STATUSES)[number], number>;
+
+function emptyBatchEnrollmentCounts(): BatchEnrollmentCounts {
+  return { failed: 0, manual_review: 0, not_enrolled: 0, processing: 0, queued: 0, synced: 0 };
+}
+
+function isCountedEnrollmentStatus(value: unknown): value is keyof BatchEnrollmentCounts {
+  return typeof value === "string" && (BATCH_ENROLLMENT_COUNT_STATUSES as readonly string[]).includes(value);
+}
+
+function countRosterEnrollmentStatuses(roster: Array<{ enrollmentStatus: string }>) {
+  const counts = emptyBatchEnrollmentCounts();
+  for (const member of roster) {
+    if (isCountedEnrollmentStatus(member.enrollmentStatus)) {
+      counts[member.enrollmentStatus] += 1;
+    }
+  }
+  return counts;
+}
+
+/** Learners per enrollment status for each batch, so batch lists can show and filter enrollment problems. */
+async function loadBatchEnrollmentCounts(batchIds: string[]) {
+  const countsByBatch = new Map<string, BatchEnrollmentCounts>();
+  if (batchIds.length === 0) {
+    return countsByBatch;
+  }
+
+  const rows = (await BatchCandidateModel.aggregate<{ _id: { batchId?: string; status?: string } | null; count: number }>([
+    { $match: { batchId: { $in: batchIds }, enrollmentStatus: { $ne: "cancelled" } } },
+    { $group: { _id: { batchId: "$batchId", status: "$enrollmentStatus" }, count: { $sum: 1 } } },
+  ])) as Array<{ _id: { batchId?: string; status?: string } | null; count: number }> | undefined;
+
+  for (const row of rows ?? []) {
+    const batchId = row._id?.batchId;
+    const status = row._id?.status;
+    if (!batchId || !isCountedEnrollmentStatus(status)) {
+      continue;
+    }
+
+    const counts = countsByBatch.get(batchId) ?? emptyBatchEnrollmentCounts();
+    counts[status] += row.count;
+    countsByBatch.set(batchId, counts);
+  }
+
+  return countsByBatch;
+}
+
 function serializeBatch(
   batch: ServiceBatch,
   syncState?: ServiceBatchSyncState | null,
   candidates?: Array<ReturnType<typeof serializeBatchCandidate>>,
   course?: BatchCourseSummary | null,
+  enrollmentCounts?: BatchEnrollmentCounts | null,
 ) {
   return {
     id: batch.batchId,
@@ -513,6 +564,7 @@ function serializeBatch(
     allowCandidateOverlap: batch.allowCandidateOverlap ?? false,
     assessmentEligibilityThreshold: batch.assessmentEligibilityThreshold,
     candidateCount: batch.candidateCount ?? candidates?.length ?? 0,
+    enrollmentCounts: enrollmentCounts ?? (candidates ? countRosterEnrollmentStatuses(candidates) : emptyBatchEnrollmentCounts()),
     sidhBatchId: batch.sidhBatchId ?? syncState?.sidhBatchId ?? null,
     syncState: syncState
       ? {
@@ -1574,10 +1626,21 @@ export async function listBatches(actor: AuthSession, query: BatchListQuery): Pr
     ? ((await BatchSyncStateModel.find({ batchId: { $in: batches.map((item) => item.batchId) } })) as ServiceBatchSyncState[])
     : [];
   const syncStateMap = new Map(syncStates.map((item) => [item.batchId, item]));
-  const courseMap = await loadBatchCourseSummaries(batches.map((batch) => batch.courseId));
+  const [courseMap, enrollmentCountMap] = await Promise.all([
+    loadBatchCourseSummaries(batches.map((batch) => batch.courseId)),
+    loadBatchEnrollmentCounts(batches.map((batch) => batch.batchId)),
+  ]);
 
   return {
-    items: batches.map((batch) => serializeBatch(batch, syncStateMap.get(batch.batchId), undefined, courseMap.get(batch.courseId))),
+    items: batches.map((batch) =>
+      serializeBatch(
+        batch,
+        syncStateMap.get(batch.batchId),
+        undefined,
+        courseMap.get(batch.courseId),
+        enrollmentCountMap.get(batch.batchId),
+      ),
+    ),
     page: query.page,
     pageSize: query.pageSize,
     total,

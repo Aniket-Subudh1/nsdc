@@ -1,4 +1,5 @@
 import { CANDIDATE_PROGRAM_OPTIONS } from "@/lib/candidate-field-options";
+import { buildNotStartedTrainingFilter, CANDIDATE_PENDING_SYNC_STATUSES } from "@/lib/candidate-sync-groups";
 import { buildCacheKey, buildCacheScope, cachedJson, resolveCacheTtlSeconds } from "@/lib/server/cache/redis-cache";
 import { connectToDatabase } from "@/lib/server/mongodb";
 import { AuditLogModel } from "@/lib/server/models/audit-log";
@@ -971,10 +972,7 @@ async function aggregateCenterMetrics(centerIds: string[]) {
             $sum: {
               $cond: [
                 {
-                  $in: [
-                    "$syncState.status",
-                    ["queued", "processing", "failed", "manual_review"],
-                  ],
+                  $in: ["$syncState.status", [...CANDIDATE_PENDING_SYNC_STATUSES]],
                 },
                 1,
                 0,
@@ -1666,7 +1664,7 @@ async function computeDashboardSummary(actor: AuthSession): Promise<DashboardSum
     CandidateModel.countDocuments({ ...centerFilter, trainingStatus: "completed" }),
     CandidateModel.countDocuments({
       ...centerFilter,
-      "syncState.status": { $in: ["queued", "processing", "failed", "manual_review"] },
+      "syncState.status": { $in: [...CANDIDATE_PENDING_SYNC_STATUSES] },
     }),
     BatchModel.countDocuments({
       ...centerFilter,
@@ -1680,7 +1678,7 @@ async function computeDashboardSummary(actor: AuthSession): Promise<DashboardSum
       CandidateModel.countDocuments({ ...centerFilter, trainingStatus: "dropout" }),
       CandidateModel.countDocuments({
         ...centerFilter,
-        $or: [{ trainingStatus: null }, { trainingStatus: { $exists: false } }, { trainingStatus: "" }],
+        $or: buildNotStartedTrainingFilter(),
       }),
     ]).then(([ongoing, completed, dropout, notStarted]) => ({
       ongoing,

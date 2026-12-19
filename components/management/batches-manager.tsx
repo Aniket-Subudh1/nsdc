@@ -43,6 +43,14 @@ import {
 } from "@/lib/completed-course-list-filter";
 import { formatSidhLifecycleLabel } from "@/lib/assessment-excel";
 import {
+  describeSharedSidhIdForLearner,
+  describeSharedSidhIdsInBatch,
+  describeSyncProblem,
+  explainSyncProblem,
+  findSharedSidhIds,
+} from "@/lib/sync-problem-guide";
+import { SyncProblemNotice, toastSyncProblem } from "@/components/management/sync-problem-notice";
+import {
   BATCH_ENROLLMENT_STATUSES,
   BATCH_ENROLLMENT_STATUS_LABELS,
   BATCH_STATUS_LABELS,
@@ -51,6 +59,7 @@ import {
   describeEnrollmentProgress,
   EMPTY_BATCH_LIST_FILTERS,
   getEffectiveSyncStatus,
+  hasEnrollmentProblem,
   hasIncompleteSidhLink,
   isBatchEnrollmentStatus,
   isBatchSyncPending,
@@ -172,11 +181,12 @@ type BatchListItem = {
   status?: string;
   syncState: {
     batchSync: {
+      lastFailureCode?: string | null;
       lastFailureMessage?: string | null;
       remoteStatus?: string | null;
       status: string;
     };
-    enrollmentSync: { lastFailureMessage?: string | null; status: string };
+    enrollmentSync: { lastFailureCode?: string | null; lastFailureMessage?: string | null; status: string };
   };
   trainingHoursPerDay: number;
 };
@@ -288,11 +298,26 @@ type BatchDetail = BatchListItem & {
     candidateMobileNumber: string | null;
     candidateName: string | null;
     enrollmentStatus: string;
+    lastEnrollmentFailureCode?: string | null;
     lastEnrollmentFailureMessage?: string | null;
     sidhCandidateId: string | null;
     trainingStatus: string | null;
   }>;
 };
+
+/** Learners in the batch (cancelled enrollments left out) who share an NSDC_SIDH ID with someone else in it. */
+function findSharedSidhIdsInBatch(batch: Pick<BatchDetail, "candidates">) {
+  return findSharedSidhIds(
+    batch.candidates
+      .filter((candidate) => candidate.enrollmentStatus !== "cancelled")
+      .map((candidate) => ({
+        candidateId: candidate.candidateId,
+        fullName: candidate.candidateName,
+        mobileNumber: candidate.candidateMobileNumber,
+        sidhCandidateId: candidate.sidhCandidateId,
+      })),
+  );
+}
 
 type BatchFormState = {
   assessmentDate: string;
@@ -317,10 +342,12 @@ type BatchFormState = {
 type BatchSyncStatus = {
   batchId: string;
   batchSync: {
+    lastFailureCode?: string | null;
     lastFailureMessage?: string | null;
     status: string;
   };
   enrollmentSync: {
+    lastFailureCode?: string | null;
     lastFailureMessage?: string | null;
     status: string;
   };
@@ -435,6 +462,11 @@ function getEnrollmentPushBlockReason(batch: Pick<BatchDetail, "batchSize" | "ca
 
   if (batch.candidates.some((candidate) => !candidate.sidhCandidateId)) {
     return "Every learner needs a SIDH candidate ID before enrollment can be pushed.";
+  }
+
+  const shared = findSharedSidhIdsInBatch(batch);
+  if (shared.length > 0) {
+    return `Two learners have the same NSDC_SIDH ID: ${describeSharedSidhIdsInBatch(shared, batch.batchSize)}`;
   }
 
   return null;
@@ -765,6 +797,28 @@ function SidhLifecycleBadge({ remoteStatus }: { remoteStatus?: string | null }) 
         : "border-slate-200 bg-slate-50 text-slate-700";
 
   return <span className={cn("inline-flex rounded-full border px-2.5 py-1 text-[11px] font-semibold", tone)}>{label}</span>;
+}
+
+/** One line saying why a batch needs attention, for the batch list. */
+function describeBatchRowProblem(batch: BatchListItem) {
+  if (hasIncompleteSidhLink(batch)) {
+    return "Marked as pushed, but no NSDC_SIDH batch ID was saved. Push again or use Link SIDH ID.";
+  }
+
+  const batchSync = batch.syncState.batchSync;
+  if (["failed", "manual_review"].includes(batchSync.status)) {
+    return explainSyncProblem({ area: "batch", code: batchSync.lastFailureCode, message: batchSync.lastFailureMessage })?.title ?? null;
+  }
+
+  const enrollmentSync = batch.syncState.enrollmentSync;
+  if (hasEnrollmentProblem(batch)) {
+    return (
+      explainSyncProblem({ area: "enrollment", code: enrollmentSync.lastFailureCode, message: enrollmentSync.lastFailureMessage })?.title ??
+      "Open the batch to see which learners need review."
+    );
+  }
+
+  return null;
 }
 
 /** How the batch's learners stand on the NSDC_SIDH portal; hidden when all are enrolled. */
@@ -1265,6 +1319,23 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
   }, []);
 
   const unpushedBatches = useMemo(() => batches.filter((batch) => canEditBatch(batch)), [batches]);
+
+  const selectedSharedSidhIds = useMemo(
+    () => (selectedBatch ? findSharedSidhIdsInBatch(selectedBatch) : []),
+    [selectedBatch],
+  );
+  const sharedSidhIdByLearner = useMemo(() => {
+    const messages = new Map<string, string>();
+    for (const group of selectedSharedSidhIds) {
+      for (const learner of group.learners) {
+        messages.set(
+          learner.candidateId,
+          describeSharedSidhIdForLearner(group.sidhCandidateId, group.learners.filter((other) => other.candidateId !== learner.candidateId)),
+        );
+      }
+    }
+    return messages;
+  }, [selectedSharedSidhIds]);
 
   const removableCandidates = useMemo(
     () => (selectedBatch ? selectedBatch.candidates.filter((candidate) => canRemoveCandidate(selectedBatch, candidate.enrollmentStatus)) : []),
@@ -2020,7 +2091,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       }
     } catch (error) {
       if (isCurrentEnrollmentGeneration(generation)) {
-        toast.error(error instanceof ClientApiError ? error.message : "Unable to commit multi-batch enrollment");
+        toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to commit multi-batch enrollment", "enrollment");
       }
     } finally {
       if (isCurrentEnrollmentGeneration(generation)) {
@@ -2079,7 +2150,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       setBatches((current) => upsertBatchListItem(current, createdBatch));
       await handleViewBatch(createdBatch.batchId, true);
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to create batch");
+      toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to create batch", "batch");
     } finally {
       setIsSaving(false);
     }
@@ -2218,7 +2289,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       setSelectedBatch(updatedBatch);
       setBatches((current) => upsertBatchListItem(current, updatedBatch));
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to update batch");
+      toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to update batch", "batch");
     } finally {
       setIsSaving(false);
     }
@@ -2239,7 +2310,11 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       }
 
       if (["failed", "manual_review"].includes(status.batchSync.status)) {
-        toast.error(status.batchSync.lastFailureMessage ?? "Batch push to SIDH failed");
+        toast.error(
+          describeSyncProblem({ area: "batch", code: status.batchSync.lastFailureCode, message: status.batchSync.lastFailureMessage }) ||
+            "Batch push to SIDH failed",
+          { duration: 12000 },
+        );
         await refreshBatches();
         if (selectedBatch?.batchId === batchId) {
           await handleViewBatch(batchId, false);
@@ -2267,7 +2342,14 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       }
 
       if (["failed", "manual_review", "cancelled", "not_synced"].includes(status.enrollmentSync.status)) {
-        toast.error(status.enrollmentSync.lastFailureMessage ?? "Enrollment push to SIDH did not complete");
+        toast.error(
+          describeSyncProblem({
+            area: "enrollment",
+            code: status.enrollmentSync.lastFailureCode,
+            message: status.enrollmentSync.lastFailureMessage,
+          }) || "Enrollment push to SIDH did not complete",
+          { duration: 12000 },
+        );
         await refreshBatches();
         if (selectedBatch?.batchId === batchId) {
           await handleViewBatch(batchId, false);
@@ -2300,7 +2382,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       await refreshBatches();
       await pollBatchSyncStatus(batchId);
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to push batch to SIDH");
+      toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to push batch to SIDH", "batch");
     } finally {
       setSyncingBatchId(null);
     }
@@ -2321,7 +2403,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
         await handleViewBatch(batchId, false);
       }
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to refresh SIDH batch status");
+      toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to refresh SIDH batch status", "batch");
     } finally {
       setRefreshingStatusBatchId(null);
     }
@@ -2396,7 +2478,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
         await handleViewBatch(batchId, false);
       }
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to queue SIDH retry");
+      toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to queue SIDH retry", "batch");
     } finally {
       setSyncingBatchId(null);
     }
@@ -2421,7 +2503,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
         await handleViewBatch(batchId, false);
       }
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to link SIDH batch ID");
+      toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to link SIDH batch ID", "batch");
     } finally {
       setSyncingBatchId(null);
     }
@@ -2431,7 +2513,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     const batch = selectedBatch?.batchId === batchId ? selectedBatch : null;
     const blockReason = batch ? getEnrollmentPushBlockReason(batch) : null;
     if (blockReason) {
-      toast.error(blockReason);
+      toast.error(blockReason, { duration: 12000 });
       return;
     }
 
@@ -2457,7 +2539,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
         });
       }
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to push enrollments to SIDH");
+      toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to push enrollments to SIDH", "enrollment");
     } finally {
       setSyncingEnrollmentBatchId(null);
     }
@@ -2532,7 +2614,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       );
     } catch (error) {
       if (isCurrentEnrollmentGeneration(generation)) {
-        toast.error(error instanceof ClientApiError ? error.message : "Unable to commit batch enrollment");
+        toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to commit batch enrollment", "enrollment");
       }
     } finally {
       if (isCurrentEnrollmentGeneration(generation)) {
@@ -3187,6 +3269,9 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                           <div className="flex flex-col items-start gap-1">
                             <StatusBadge tone={getSyncTone(batch)} value={getSyncLabel(batch)} />
                             <EnrollmentProgressBadge batch={batch} />
+                            {describeBatchRowProblem(batch) ? (
+                              <p className="max-w-[220px] text-[11px] leading-snug text-rose-700">{describeBatchRowProblem(batch)}</p>
+                            ) : null}
                           </div>
                         </td>
                         <td className="px-4 py-3 align-top">
@@ -3278,6 +3363,9 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                         {batch.sidhBatchId ? <SidhLifecycleBadge remoteStatus={batch.syncState.batchSync.remoteStatus} /> : null}
                         <EnrollmentProgressBadge batch={batch} />
                       </div>
+                    ) : null}
+                    {describeBatchRowProblem(batch) ? (
+                      <p className="mt-1 text-[11px] leading-snug text-rose-700">{describeBatchRowProblem(batch)}</p>
                     ) : null}
                     <BatchActionsBar className="mt-2">
                       <BatchActionButton icon={<IconEye className="h-3.5 w-3.5" />} label="View" onClick={() => void handleViewBatch(batch.batchId)} />
@@ -3533,15 +3621,35 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
               </BatchActionsBar>
             </div>
           </div>
-          {selectedBatch.syncState.batchSync.lastFailureMessage ? (
-            <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-              {selectedBatch.syncState.batchSync.lastFailureMessage}
-            </p>
+          {selectedSharedSidhIds.length > 0 ? (
+            <div role="alert" className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-sm text-rose-900">
+              <p className="font-semibold">Two learners in this batch have the same NSDC_SIDH ID</p>
+              <p className="mt-1 text-slate-700">{describeSharedSidhIdsInBatch(selectedSharedSidhIds, selectedBatch.batchSize)}</p>
+              <p className="mt-1 text-xs text-slate-500">
+                The learners are marked below. Use Remove on the extra row and add another learner so the batch is full again. If they
+                really are two different people, ask the NSDC_SIDH helpdesk to give the second person their own ID.
+              </p>
+            </div>
           ) : null}
-          {selectedBatch.syncState.enrollmentSync.lastFailureMessage ? (
-            <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-              {selectedBatch.syncState.enrollmentSync.lastFailureMessage}
-            </p>
+          {selectedBatch.syncState.batchSync.lastFailureMessage || selectedBatch.syncState.batchSync.lastFailureCode ? (
+            <div className="mb-4">
+              <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Batch push to NSDC_SIDH</p>
+              <SyncProblemNotice
+                area="batch"
+                code={selectedBatch.syncState.batchSync.lastFailureCode}
+                message={selectedBatch.syncState.batchSync.lastFailureMessage}
+              />
+            </div>
+          ) : null}
+          {selectedBatch.syncState.enrollmentSync.lastFailureMessage || selectedBatch.syncState.enrollmentSync.lastFailureCode ? (
+            <div className="mb-4">
+              <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Learner enrollment on NSDC_SIDH</p>
+              <SyncProblemNotice
+                area="enrollment"
+                code={selectedBatch.syncState.enrollmentSync.lastFailureCode}
+                message={selectedBatch.syncState.enrollmentSync.lastFailureMessage}
+              />
+            </div>
           ) : null}
           {selectedBatch.candidates.length === 0 ? (
             <p className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">No learners enrolled yet.</p>
@@ -3587,8 +3695,20 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                                   : candidate.enrollmentStatus
                               }
                             />
-                            {candidate.lastEnrollmentFailureMessage && candidate.enrollmentStatus !== "synced" ? (
-                              <p className="max-w-[220px] text-xs text-amber-700">{candidate.lastEnrollmentFailureMessage}</p>
+                            {sharedSidhIdByLearner.get(candidate.candidateId) ? (
+                              <p className="max-w-[260px] text-xs font-medium text-rose-700">
+                                {sharedSidhIdByLearner.get(candidate.candidateId)}
+                              </p>
+                            ) : candidate.enrollmentStatus !== "synced" &&
+                              candidate.lastEnrollmentFailureMessage &&
+                              // The batch-level notice already explains a problem shared by the whole roster.
+                              candidate.lastEnrollmentFailureMessage !== selectedBatch.syncState.enrollmentSync.lastFailureMessage ? (
+                              <SyncProblemNotice
+                                area="enrollment"
+                                code={candidate.lastEnrollmentFailureCode}
+                                message={candidate.lastEnrollmentFailureMessage}
+                                variant="inline"
+                              />
                             ) : null}
                           </div>
                         </td>

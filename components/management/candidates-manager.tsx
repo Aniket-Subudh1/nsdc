@@ -62,6 +62,7 @@ import {
   isCandidateSyncGroupFilter,
 } from "@/lib/candidate-sync-groups";
 import { formatUserDateTime } from "@/lib/format-datetime";
+import { SyncProblemNotice } from "@/components/management/sync-problem-notice";
 import BulkSidhLinkPanel from "@/components/management/bulk-sidh-link-panel";
 
 type CandidatesManagerProps = {
@@ -134,6 +135,8 @@ type CandidateRecord = {
   };
   registrationMode: "internal_registration" | "existing_sidh_link";
   sidhCandidateId: string | null;
+  /** Other learner records with the same NSDC_SIDH ID; NSDC_SIDH sees them all as one person. */
+  sharedSidhIdWith?: Array<{ candidateId: string; fullName: string; mobileNumber: string | null }>;
   createdAt: string | null;
   syncState: {
     lastAttemptAt?: string | null;
@@ -385,6 +388,8 @@ type CandidateFilters = {
   state: string;
   syncStatus: string;
   trainingStatus: string;
+  /** "only" lists learners whose NSDC_SIDH ID another learner record also has. */
+  duplicateSidhId: string;
 };
 
 type CourseOption = {
@@ -508,6 +513,7 @@ const initialCandidateFilters: CandidateFilters = {
   state: "",
   syncStatus: "",
   trainingStatus: "",
+  duplicateSidhId: "",
 };
 
 const candidateSyncStatusFilterValues: readonly string[] = [...candidateSyncStatusOptions, ...CANDIDATE_SYNC_GROUP_FILTERS];
@@ -522,6 +528,9 @@ function parseLinkedCandidateFilters(params: Pick<URLSearchParams, "get">): Part
   // Dashboard totals count every learner, including those who already completed a course.
   if ((COMPLETED_COURSE_LIST_MODES as readonly string[]).includes(course)) {
     linked.completedCourse = course as CompletedCourseListMode;
+  }
+  if (params.get("duplicate") === "sidh") {
+    linked.duplicateSidhId = "only";
   }
 
   if (candidateSyncStatusFilterValues.includes(sync)) {
@@ -541,6 +550,7 @@ function countActiveCandidateFilters(filters: CandidateFilters) {
     filters.search,
     filters.syncStatus,
     filters.trainingStatus,
+    filters.duplicateSidhId,
     filters.state,
     filters.district,
     filters.centerId,
@@ -760,6 +770,7 @@ function buildCandidateFilterQuery(filters: Pick<
   | "search"
   | "syncStatus"
   | "trainingStatus"
+  | "duplicateSidhId"
   | "state"
   | "district"
   | "centerId"
@@ -776,6 +787,7 @@ function buildCandidateFilterQuery(filters: Pick<
     search: filters.search || undefined,
     syncStatus: filters.syncStatus || undefined,
     trainingStatus: filters.trainingStatus || undefined,
+    duplicateSidhId: filters.duplicateSidhId || undefined,
     state: filters.state || undefined,
     district: filters.district || undefined,
     centerId: filters.centerId || undefined,
@@ -1050,6 +1062,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
       search: candidateFilters.search || undefined,
       syncStatus: candidateFilters.syncStatus || undefined,
       trainingStatus: candidateFilters.trainingStatus || undefined,
+      duplicateSidhId: candidateFilters.duplicateSidhId || undefined,
       state: candidateFilters.state || undefined,
       district: candidateFilters.district || undefined,
       centerId: candidateFilters.centerId || undefined,
@@ -1147,6 +1160,12 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
   const { data: defaultLearnersCountPage } = useApiSWR<PagedCandidates>(defaultLearnersCountKey);
   const { data: completedLearnersCountPage } = useApiSWR<PagedCandidates>(completedLearnersCountKey);
   const { data: readyToSendCountPage } = useApiSWR<PagedCandidates>(readyToSendCountKey);
+  // Every visible learner whose NSDC_SIDH ID another record also has, whatever the other filters say.
+  const { data: sharedSidhIdCountPage } = useApiSWR<PagedCandidates>(
+    swrKey("/api/v1/candidates", { duplicateSidhId: "only", completedCourse: "include", page: 1, pageSize: 1 }),
+  );
+  const sharedSidhIdTotal = sharedSidhIdCountPage?.total ?? 0;
+  const showingSharedSidhIds = candidateFilters.duplicateSidhId === "only";
   const { data: needsAttentionCountPage } = useApiSWR<PagedCandidates>(needsAttentionCountKey);
   const {
     data: syncJobsPage,
@@ -1962,6 +1981,34 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                   </p>
                 </div>
               ) : null}
+              {sharedSidhIdTotal > 0 || showingSharedSidhIds ? (
+                <div
+                  role="alert"
+                  className="flex flex-col gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="text-sm text-rose-900">
+                    <p className="font-semibold">
+                      {sharedSidhIdTotal.toLocaleString()} learner records share an NSDC_SIDH ID with another record
+                    </p>
+                    <p className="mt-0.5 text-xs text-slate-700">
+                      NSDC_SIDH sees each shared ID as one person, so a batch holding two of them is rejected. Each row below names the
+                      other record. Keep only one of each pair in any batch; if they really are two different people, ask the NSDC_SIDH
+                      helpdesk to give the second person their own ID.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      showingSharedSidhIds
+                        ? updateCandidateFilters({ duplicateSidhId: "", completedCourse: DEFAULT_COMPLETED_COURSE_LIST_MODE })
+                        : setCandidateFilters({ ...initialCandidateFilters, duplicateSidhId: "only", completedCourse: "include" })
+                    }
+                    className="shrink-0 rounded-xl border border-rose-200 bg-white px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                  >
+                    {showingSharedSidhIds ? "Show all learners" : "Show them"}
+                  </button>
+                </div>
+              ) : null}
               <WorkflowBanner onGoToSync={() => switchTab("skill_india_queue")} />
 
               {/* Sticky bulk action bar */}
@@ -2291,6 +2338,23 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                         </select>
                       </FormField>
 
+                      <FormField label="NSDC_SIDH ID">
+                        <select
+                          value={candidateFilters.duplicateSidhId}
+                          onChange={(event) =>
+                            updateCandidateFilters({
+                              duplicateSidhId: event.target.value,
+                              // Shared IDs can be on any learner, including those who finished a course.
+                              completedCourse: event.target.value ? "include" : DEFAULT_COMPLETED_COURSE_LIST_MODE,
+                            })
+                          }
+                          className={inputClassName}
+                        >
+                          <option value="">Any NSDC_SIDH ID</option>
+                          <option value="only">Same ID as another learner</option>
+                        </select>
+                      </FormField>
+
                       <FormField label="Registered from">
                         <input
                           type="date"
@@ -2411,11 +2475,23 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                               <td className="px-4 py-3 text-slate-600">{formatUserDateTime(candidate.createdAt)}</td>
                               <td className="px-4 py-3 text-slate-600">
                                 {candidate.sidhCandidateId ?? <span className="text-slate-300">Not assigned</span>}
+                                <SharedSidhIdNote learner={candidate} />
                               </td>
                               <td className="px-4 py-3">
                                 <StatusPill status={actionState.status} label={actionState.statusLabel} />
                               </td>
-                              <td className="max-w-[180px] px-4 py-3 text-xs text-slate-500">{actionState.nextStep}</td>
+                              <td className="max-w-[260px] px-4 py-3 text-xs text-slate-500">
+                                {candidate.syncState?.lastFailureMessage || candidate.syncState?.lastFailureCode ? (
+                                  <SyncProblemNotice
+                                    area="registration"
+                                    code={candidate.syncState?.lastFailureCode}
+                                    message={candidate.syncState?.lastFailureMessage}
+                                    variant="inline"
+                                  />
+                                ) : (
+                                  actionState.nextStep
+                                )}
+                              </td>
                               <td className="px-4 py-3 text-right" onClick={(event) => event.stopPropagation()}>
                                 <div className="flex flex-wrap justify-end gap-1.5">
                                   <LearnerActionButton
@@ -2510,8 +2586,15 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                                 </div>
                                 <p className="mt-1 text-xs text-slate-500">{actionState.nextStep}</p>
                               </button>
-                              {candidate.syncState?.lastFailureMessage ? (
-                                <p className="mt-2 text-xs text-rose-600">{candidate.syncState.lastFailureMessage}</p>
+                              <SharedSidhIdNote learner={candidate} />
+                              {candidate.syncState?.lastFailureMessage || candidate.syncState?.lastFailureCode ? (
+                                <SyncProblemNotice
+                                  area="registration"
+                                  className="mt-2"
+                                  code={candidate.syncState?.lastFailureCode}
+                                  message={candidate.syncState?.lastFailureMessage}
+                                  variant="inline"
+                                />
                               ) : null}
                               <div className="mt-2 flex flex-wrap gap-1.5">
                                 <LearnerActionButton
@@ -2926,6 +3009,9 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                           {job.latestRemoteCandidateId ? <span>ID: {job.latestRemoteCandidateId}</span> : null}
                           {job.nextRunAt ? <span>Next: {formatDateTime(job.nextRunAt)}</span> : null}
                         </div>
+                        {["failed", "manual_review", "dead_letter", "queued"].includes(job.status) ? (
+                          <LatestJobProblem job={job} />
+                        ) : null}
                       </div>
                       <div className="flex shrink-0 gap-2">
                         <button
@@ -3320,10 +3406,12 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                     />
                   </div>
 
-                  {detailCandidate.syncState?.lastFailureMessage ? (
-                    <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
-                      Last error: {detailCandidate.syncState.lastFailureMessage}
-                    </div>
+                  {detailCandidate.syncState?.lastFailureMessage || detailCandidate.syncState?.lastFailureCode ? (
+                    <SyncProblemNotice
+                      area="registration"
+                      code={detailCandidate.syncState?.lastFailureCode}
+                      message={detailCandidate.syncState?.lastFailureMessage}
+                    />
                   ) : null}
 
                   <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-4">
@@ -3548,10 +3636,14 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                         <div className="mt-1 text-xs text-slate-500">
                           {formatDateTime(attempt.startedAt)} → {formatDateTime(attempt.finishedAt)}
                         </div>
-                        {attempt.failureMessage ? (
-                          <p className="mt-2 rounded-lg bg-rose-50 px-2 py-1.5 text-xs text-rose-700">
-                            {attempt.failureMessage}
-                          </p>
+                        {attempt.failureMessage || attempt.failureCode ? (
+                          <SyncProblemNotice
+                            area="registration"
+                            className="mt-2"
+                            code={attempt.failureCode}
+                            message={attempt.failureMessage}
+                            variant="inline"
+                          />
                         ) : null}
                       </div>
                     ))}
@@ -4118,3 +4210,31 @@ function ImportStatusPill({ status }: { status: string }) {
 
 const inputClassName =
   "h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 outline-none transition-colors focus:border-sky-300";
+
+/** Names the other learner records that hold this learner's NSDC_SIDH ID. */
+function SharedSidhIdNote({ learner }: { learner: Pick<CandidateRecord, "sharedSidhIdWith" | "sidhCandidateId"> }) {
+  const others = learner.sharedSidhIdWith ?? [];
+  if (!learner.sidhCandidateId || others.length === 0) {
+    return null;
+  }
+
+  return (
+    <p className="mt-1 max-w-[240px] text-[11px] font-medium leading-snug text-rose-700">
+      Same ID as{" "}
+      {others
+        .map((other) => (other.mobileNumber ? `${other.fullName} (mobile ${other.mobileNumber})` : other.fullName))
+        .join(", ")}
+      . NSDC_SIDH sees them as one person; keep only one in a batch.
+    </p>
+  );
+}
+
+/** The most recent failure of a sync job, explained. */
+function LatestJobProblem({ job }: { job: Pick<SyncJobRecord, "attempts"> }) {
+  const latest = [...(job.attempts ?? [])].reverse().find((attempt) => attempt.failureMessage || attempt.failureCode);
+  if (!latest) {
+    return null;
+  }
+
+  return <SyncProblemNotice area="registration" className="mt-1.5" code={latest.failureCode} message={latest.failureMessage} variant="inline" />;
+}

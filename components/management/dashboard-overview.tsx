@@ -146,6 +146,11 @@ type DashboardSummary = {
   batchStatus: Record<string, number>;
   learnerProgress: Record<string, number>;
   enrollmentStatus: Record<string, number>;
+  problems?: {
+    batchesNeedingAttention: number;
+    learnersNeedingAttention: number;
+    learnersSharingSidhId: number;
+  };
   topCenters: Array<{ centerId: string; centerName: string; learnerCount: number }>;
   programs: Array<{
     completedLearners: number;
@@ -387,6 +392,31 @@ export default function DashboardOverview({ portal }: DashboardOverviewProps) {
         />
       </div>
 
+      <ProblemsToFix
+        problems={stats?.problems}
+        onOpen={(href) => router.push(href)}
+        items={[
+          {
+            key: "batchesNeedingAttention",
+            label: "Batches needing attention",
+            detail: "The batch push or the learner enrollment on NSDC_SIDH failed or needs review. Each batch shows why.",
+            href: `${base}/batches?sync=attention`,
+          },
+          {
+            key: "learnersNeedingAttention",
+            label: "Learners whose NSDC_SIDH registration failed",
+            detail: "Each learner shows what went wrong and what to change before sending again.",
+            href: `${base}/candidates?sync=needs_attention&course=include`,
+          },
+          {
+            key: "learnersSharingSidhId",
+            label: "Learners sharing an NSDC_SIDH ID with another record",
+            detail: "NSDC_SIDH sees each pair as one person, so a batch holding both is rejected.",
+            href: `${base}/candidates?duplicate=sidh&course=include`,
+          },
+        ]}
+      />
+
       {isTrainingPartner ? (
         <TrainingPartnerDashboardPanel basePath={base} centerOverview={centerOverview} loading={loading} />
       ) : null}
@@ -558,6 +588,52 @@ export default function DashboardOverview({ portal }: DashboardOverviewProps) {
         </section>
       ) : null}
     </div>
+  );
+}
+
+type ProblemKey = keyof NonNullable<DashboardSummary["problems"]>;
+
+/** Everything someone needs to fix, each line opening the list that holds exactly those records. */
+function ProblemsToFix({
+  items,
+  onOpen,
+  problems,
+}: {
+  items: Array<{ key: ProblemKey; label: string; detail: string; href: string }>;
+  onOpen: (href: string) => void;
+  problems?: DashboardSummary["problems"];
+}) {
+  const open = items.filter((item) => (problems?.[item.key] ?? 0) > 0);
+  if (!problems || open.length === 0) {
+    return null;
+  }
+
+  return (
+    <section className="rounded-3xl border border-rose-200 bg-white p-4 shadow-sm sm:p-5">
+      <div className="mb-3 flex items-center gap-2">
+        <IconAlertCircle className="h-4 w-4 text-rose-600" />
+        <h2 className="text-sm font-semibold text-neutral-900">Problems to fix</h2>
+      </div>
+      <div className="divide-y divide-slate-100">
+        {open.map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            onClick={() => onOpen(item.href)}
+            className="flex w-full items-center gap-3 rounded-lg px-2 py-2.5 text-left transition-colors hover:bg-rose-50/60"
+          >
+            <span className="min-w-[3rem] text-right text-lg font-bold tabular-nums text-rose-700">
+              {(problems[item.key] ?? 0).toLocaleString()}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium text-neutral-900">{item.label}</span>
+              <span className="block text-xs text-neutral-500">{item.detail}</span>
+            </span>
+            <span className="shrink-0 text-xs font-medium text-sky-700">Show</span>
+          </button>
+        ))}
+      </div>
+    </section>
   );
 }
 

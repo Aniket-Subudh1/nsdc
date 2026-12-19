@@ -84,6 +84,14 @@ vi.mock("@/lib/server/services/batches", () => ({
   addCandidatesToBatch: mocks.addCandidatesToBatch,
   evaluateCandidateBatchAssignment: mocks.evaluateCandidateBatchAssignment,
   listConflictingCandidateIdsForBatch: mocks.listConflictingCandidateIdsForBatch,
+  loadBatchSidhIdHolders: vi.fn(async () => new Map()),
+  // Same as the real helper: remember the first learner seen with each ID.
+  rememberSidhIdHolder: (holders: Map<string, unknown> | undefined, learner: { sidhCandidateId?: string | null }) => {
+    const id = (learner.sidhCandidateId ?? "").trim().toUpperCase();
+    if (holders && id && !holders.has(id)) {
+      holders.set(id, learner);
+    }
+  },
 }));
 
 vi.mock("@/lib/server/services/completed-course-learners", () => ({
@@ -428,6 +436,33 @@ describe("batch enrollment workbook service", () => {
     expect(mocks.enrollmentRowInsertMany).toHaveBeenCalledWith(
       expect.arrayContaining([
         expect.objectContaining({ candidateId: "cand_001", status: "duplicate" }),
+        expect.objectContaining({ candidateId: "cand_002", status: "invalid" }),
+      ]),
+    );
+  });
+
+  it("flags a later row whose NSDC_SIDH ID an earlier row already took", async () => {
+    const first = { ...candidate(1), fullName: "Rajarao Sabar", sidhCandidateId: "CAN_42095131" };
+    const second = { ...candidate(2), fullName: "Rajarao Sabar", sidhCandidateId: "CAN_42095131" };
+    mocks.candidateFind.mockReturnValue(selectQuery([first, second]));
+    mocks.evaluateCandidateBatchAssignment.mockImplementation(
+      (_batch: unknown, _course: unknown, learner: { sidhCandidateId: string }, context: { sidhIdHolders?: Map<string, unknown> }) =>
+        context.sidhIdHolders?.has(learner.sidhCandidateId)
+          ? { status: "invalid", errors: [{ field: "sidhCandidateId", message: "Same NSDC_SIDH ID" }] }
+          : { status: "valid", errors: [] },
+    );
+
+    const job = await createBatchEnrollmentJobFromWorkbook(
+      actor as never,
+      "bat_001",
+      "shared.xlsx",
+      await selectedWorkbook("bat_001", [first, second]),
+    );
+
+    expect(job).toMatchObject({ invalidRows: 1, validRows: 1 });
+    expect(mocks.enrollmentRowInsertMany).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({ candidateId: "cand_001", status: "valid" }),
         expect.objectContaining({ candidateId: "cand_002", status: "invalid" }),
       ]),
     );

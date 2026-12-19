@@ -1056,6 +1056,36 @@ describe("evaluateCandidateBatchAssignment", () => {
     existingBatchCandidateIds: new Set<string>(),
   };
 
+  it("refuses a learner whose NSDC_SIDH ID someone in the batch already has", () => {
+    const result = evaluateCandidateBatchAssignment(
+      batch,
+      course,
+      {
+        candidateId: "cand_new",
+        centerId: "tc_001",
+        dateOfBirth: new Date("2000-01-01T00:00:00.000Z"),
+        fullName: "Rajarao Sabar",
+        mobileNumber: "9860179000",
+        programId: "NSQF School",
+        registrationMode: "internal_registration",
+        sidhCandidateId: "CAN_42095131",
+        syncState: { status: "synced" },
+      } as never,
+      {
+        ...context,
+        sidhIdHolders: new Map([["CAN_42095131", { candidateId: "cand_old", fullName: "Rajarao Sabar", mobileNumber: "8260417646" }]]),
+      },
+    );
+
+    expect(result.status).toBe("invalid");
+    expect(result.errors).toEqual([
+      expect.objectContaining({
+        field: "sidhCandidateId",
+        message: expect.stringContaining("same NSDC_SIDH ID (CAN_42095131) as Rajarao Sabar (mobile 8260417646)"),
+      }),
+    ]);
+  });
+
   it("accepts synced registration-center learners with SIDH program labels", () => {
     const result = evaluateCandidateBatchAssignment(
       batch,
@@ -1485,6 +1515,39 @@ describe("enrollment sync worker", () => {
     expect(result.jobs[0]?.failedCount).toBe(30);
     expect(result.jobs[0]?.status).toBe("manual_review");
     expect(claimedState.enrollmentSync.status).toBe("manual_review");
+  });
+
+  it("does not send a batch where two learners share an NSDC_SIDH ID, and names them", async () => {
+    // Batch B7: 80 learners, two of them one person on SIDH, so SIDH would count 79.
+    const batch = createBatchDocument({ batchSize: 80, candidateCount: 80 });
+    const claimedState = createSyncState({
+      enrollmentSync: { attempts: [], lastJobId: "enjob_dup", retryCount: 0, status: "processing" },
+    });
+    const memberships = Array.from({ length: 80 }, (_, index) => createQueuedMembership(index + 1));
+    const candidates = memberships.map((_, index) => createEligibleCandidate(index + 1));
+    candidates[0] = { ...candidates[0]!, fullName: "Rajarao Sabar", mobileNumber: "8260417646", sidhCandidateId: "CAN_42095131" };
+    candidates[1] = { ...candidates[1]!, fullName: "Rajarao Sabar", mobileNumber: "9860179000", sidhCandidateId: "CAN_42095131" };
+
+    mocks.batchSyncStateFindOneAndUpdate.mockResolvedValueOnce(claimedState).mockResolvedValueOnce(null);
+    mocks.batchFindOne.mockResolvedValue(batch);
+    mocks.batchSyncStateFindOne.mockResolvedValue(claimedState);
+    mocks.batchCandidateFind.mockResolvedValue(memberships);
+    mocks.candidateFind.mockReturnValue(createSelectQuery(candidates));
+    const connector = { enrollCandidate: vi.fn() };
+
+    const result = await processQueuedEnrollmentSyncJobs(actor as never, { limit: 1 }, { connector: connector as never, now: () => new Date("2026-01-15T00:00:00.000Z") });
+
+    expect(connector.enrollCandidate).not.toHaveBeenCalled();
+    expect(result.jobs[0]?.status).toBe("manual_review");
+    expect(claimedState.enrollmentSync).toMatchObject({ lastFailureCode: "ENROLLMENT_DUPLICATE_SIDH_ID", status: "manual_review" });
+    const batchMessage = (claimedState.enrollmentSync as { lastFailureMessage?: string }).lastFailureMessage;
+    expect(batchMessage).toContain("Rajarao Sabar (mobile 8260417646) and Rajarao Sabar (mobile 9860179000) share CAN_42095131");
+    expect(batchMessage).toContain("count 79 learners instead of 80");
+    // The two learners are flagged and each names the other; the rest wait.
+    expect(memberships[0]).toMatchObject({ enrollmentStatus: "manual_review", lastEnrollmentFailureCode: "ENROLLMENT_DUPLICATE_SIDH_ID" });
+    expect((memberships[0] as { lastEnrollmentFailureMessage?: string }).lastEnrollmentFailureMessage).toContain("9860179000");
+    expect((memberships[1] as { lastEnrollmentFailureMessage?: string }).lastEnrollmentFailureMessage).toContain("8260417646");
+    expect(memberships.slice(2).every((membership) => membership.enrollmentStatus === "queued")).toBe(true);
   });
 });
 

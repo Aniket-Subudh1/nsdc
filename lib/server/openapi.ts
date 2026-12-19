@@ -2616,6 +2616,12 @@ export function getOpenApiDocument() {
               schema: { type: "string", enum: ["ongoing", "completed", "dropout", "not_started"] },
               description: "Filter by training status. Pass completedCourse=include as well to count learners who already completed a course, as the dashboard does.",
             },
+            {
+              name: "duplicateSidhId",
+              in: "query",
+              schema: { type: "string", enum: ["only"] },
+              description: "only: learners whose NSDC_SIDH ID another visible learner record also has. NSDC_SIDH sees such records as one person.",
+            },
             { name: "registrationMode", in: "query", schema: ref("CandidateRegistrationMode") },
             { name: "state", in: "query", schema: { type: "string" } },
             { name: "district", in: "query", schema: { type: "string" } },

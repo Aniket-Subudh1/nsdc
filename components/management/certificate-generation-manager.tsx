@@ -16,6 +16,7 @@ import { toast } from "sonner";
 import { Label } from "@/components/ui/label";
 import { apiFetch, ClientApiError } from "@/lib/client/api";
 import { fetchAllPages } from "@/lib/client/use-api-swr";
+import { toastSyncProblem } from "@/components/management/sync-problem-notice";
 import { usePortalOptions } from "@/lib/client/use-portal-options";
 import { cn } from "@/lib/utils";
 
@@ -299,7 +300,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
       );
       toast.success(`Certificate generation requested for ${candidate.candidateName ?? candidate.sidhCandidateId}`);
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to generate certificate");
+      toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to generate certificate", "certificate");
     } finally {
       setGeneratingId(null);
     }
@@ -322,7 +323,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
       await downloadCertificateFile(selectedBatchId, candidate.sidhCandidateId, certificateType);
       toast.success(`Download started for ${candidate.candidateName ?? candidate.sidhCandidateId}`);
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to download certificate");
+      toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to download certificate", "certificate");
     } finally {
       setDownloadingId(null);
     }
@@ -336,6 +337,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
 
     setIsBulkGenerating(true);
     let successCount = 0;
+    const failureMessages: string[] = [];
 
     for (const candidate of selectedRows) {
       try {
@@ -347,8 +349,9 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
         setRows((current) =>
           current.map((row) => (row.candidateId === candidate.candidateId ? { ...row, generated: true } : row)),
         );
-      } catch {
-        // Continue with remaining learners; individual failures are summarized below.
+      } catch (error) {
+        // Continue with remaining learners; the first reason is explained below.
+        failureMessages.push(error instanceof ClientApiError ? error.message : "Unable to generate certificate");
       }
     }
 
@@ -356,10 +359,16 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
 
     if (successCount === selectedRows.length) {
       toast.success(`Certificate generation requested for ${successCount} learner(s)`);
-    } else if (successCount > 0) {
-      toast.warning(`Generated ${successCount} of ${selectedRows.length} certificates. Review failed learners and retry.`);
-    } else {
-      toast.error("Unable to generate certificates for the selected learners");
+      return;
+    }
+
+    toast.warning(
+      successCount > 0
+        ? `Generated ${successCount} of ${selectedRows.length} certificates. ${selectedRows.length - successCount} failed; the reason is shown next.`
+        : `None of the ${selectedRows.length} certificates could be generated; the reason is shown next.`,
+    );
+    if (failureMessages[0]) {
+      toastSyncProblem(failureMessages[0], "certificate");
     }
   }
 
@@ -391,7 +400,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
         toast.success(`Downloaded ${result.downloadedCount} certificate(s) as a ZIP`);
       }
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to download certificates");
+      toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to download certificates", "certificate");
     } finally {
       setIsDownloadingZip(false);
     }

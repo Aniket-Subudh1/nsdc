@@ -1609,6 +1609,10 @@ async function buildCandidateListFilter(actor: AuthSession, query: CandidateExpo
     applyCandidateTrainingStatusFilter(filter, andConditions, query.trainingStatus);
   }
 
+  if (query.duplicateSidhId === "only") {
+    andConditions.push({ sidhCandidateId: { $in: await listSharedSidhCandidateIds(actor) } });
+  }
+
   if (query.referenceCourseId) {
     filter.referenceCourseId = query.referenceCourseId;
   }
@@ -1683,7 +1687,52 @@ async function buildCandidateListFilter(actor: AuthSession, query: CandidateExpo
   return filter;
 }
 
-export async function listCandidates(actor: AuthSession, query: CandidateListQuery): Promise<PagedList<SerializedCandidate>> {
+/** Mongo filter for the learners this person may see. */
+function buildVisibleCandidateScope(actor: AuthSession): Record<string, unknown> {
+  const scopedCenterFilter = resolveScopedCenterFilter(actor);
+  if (Array.isArray(scopedCenterFilter)) {
+    return { centerId: { $in: scopedCenterFilter } };
+  }
+  return scopedCenterFilter ? { centerId: scopedCenterFilter } : {};
+}
+
+/**
+ * NSDC_SIDH IDs held by more than one visible learner record. NSDC_SIDH treats each such ID as
+ * one person, so the records clash in any batch they share.
+ */
+export async function listSharedSidhCandidateIds(actor: AuthSession) {
+  const rows = (await CandidateModel.aggregate<{ _id: string }>([
+    { $match: { ...buildVisibleCandidateScope(actor), sidhCandidateId: { $nin: [null, ""] } } },
+    { $group: { _id: "$sidhCandidateId", count: { $sum: 1 } } },
+    { $match: { count: { $gt: 1 } } },
+    { $project: { _id: 1 } },
+  ])) as Array<{ _id: string }> | undefined;
+
+  return (rows ?? []).map((row) => row._id).filter(Boolean);
+}
+
+/** For each NSDC_SIDH ID on the page, the other visible learners who hold it too. */
+async function loadOtherSidhIdHolders(actor: AuthSession, items: Array<{ candidateId: string; sidhCandidateId?: string | null }>) {
+  const ids = [...new Set(items.map((item) => item.sidhCandidateId?.trim()).filter((id): id is string => Boolean(id)))];
+  const holdersById = new Map<string, Array<{ candidateId: string; fullName: string; mobileNumber: string | null }>>();
+  if (ids.length === 0) {
+    return holdersById;
+  }
+
+  const holders = (await CandidateModel.find(
+    { ...buildVisibleCandidateScope(actor), sidhCandidateId: { $in: ids } },
+    { candidateId: 1, fullName: 1, mobileNumber: 1, sidhCandidateId: 1 },
+  ).lean()) as Array<{ candidateId: string; fullName: string; mobileNumber?: string | null; sidhCandidateId: string }>;
+
+  for (const holder of holders ?? []) {
+    const group = holdersById.get(holder.sidhCandidateId) ?? [];
+    group.push({ candidateId: holder.candidateId, fullName: holder.fullName, mobileNumber: holder.mobileNumber ?? null });
+    holdersById.set(holder.sidhCandidateId, group);
+  }
+  return holdersById;
+}
+
+export async function listCandidates(actor: AuthSession, query: CandidateListQuery) {
   await connectToDatabase();
   ensureCanReadCandidates(actor);
 
@@ -1693,13 +1742,22 @@ export async function listCandidates(actor: AuthSession, query: CandidateListQue
     CandidateModel.find(filter).sort({ createdAt: -1 }).skip(skip).limit(query.pageSize),
     CandidateModel.countDocuments(filter),
   ]);
+  const holdersById = await loadOtherSidhIdHolders(actor, items as Array<{ candidateId: string; sidhCandidateId?: string | null }>);
 
   return {
-    items: items.map((item) => serializeCandidate(item)),
+    items: items.map((item) => {
+      const serialized = serializeCandidate(item);
+      const sidhCandidateId = (item as { sidhCandidateId?: string | null }).sidhCandidateId?.trim();
+      const others = sidhCandidateId
+        ? (holdersById.get(sidhCandidateId) ?? []).filter((holder) => holder.candidateId !== serialized.candidateId)
+        : [];
+      // Other learner records with the same NSDC_SIDH ID; NSDC_SIDH sees them all as one person.
+      return { ...serialized, sharedSidhIdWith: others };
+    }),
     page: query.page,
     pageSize: query.pageSize,
     total,
-  };
+  } satisfies PagedList<SerializedCandidate & { sharedSidhIdWith: Array<{ candidateId: string; fullName: string; mobileNumber: string | null }> }>;
 }
 
 export async function exportCandidates(actor: AuthSession, query: CandidateExportQuery) {

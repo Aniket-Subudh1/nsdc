@@ -22,6 +22,7 @@ export async function GET(request: Request) {
       gender: url.searchParams.get("gender") ?? undefined,
       syncStatus: url.searchParams.get("syncStatus") ?? undefined,
       trainingStatus: url.searchParams.get("trainingStatus") ?? undefined,
+      duplicateSidhId: url.searchParams.get("duplicateSidhId") || undefined,
       registrationMode: url.searchParams.get("registrationMode") ?? undefined,
       eligibleForBatchId: url.searchParams.get("eligibleForBatchId") ?? undefined,
       completedCourse: url.searchParams.get("completedCourse") || undefined,

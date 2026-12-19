@@ -281,4 +281,46 @@ describe("candidate sync worker", () => {
     expect(candidate.sidhCandidateId).toBe("CAN_112233");
     expect(job.status).toBe("succeeded");
   });
+
+  it("stops when NSDC_SIDH answers with an ID another learner already has", async () => {
+    // The real case: a learner registered twice, and SIDH replied "User Already Exist - CAN_…".
+    const candidate = createCandidate({ candidateId: "cand_002", fullName: "Rajarao Sabar" });
+    const job = createJob({ candidateId: "cand_002", entityId: "cand_002" });
+    const connector = {
+      registerCandidate: vi.fn().mockRejectedValue(
+        new SidhConnectorError({
+          code: "SIDH_CONFLICT",
+          manualReview: false,
+          message: "User Already Exist - CAN_42095131",
+          remoteCandidateId: "CAN_42095131",
+          responseBody: { message: "User Already Exist - CAN_42095131" },
+          status: 409,
+        }),
+      ),
+    };
+
+    mocks.syncJobFindOneAndUpdate.mockResolvedValueOnce(job).mockResolvedValueOnce(null);
+    mocks.candidateFindOne.mockResolvedValueOnce(candidate).mockResolvedValueOnce({
+      candidateId: "cand_001",
+      fullName: "Rajarao Sabar",
+      mobileNumber: "8260417646",
+      sidhCandidateId: "CAN_42095131",
+    });
+
+    const result = await processQueuedSyncJobs(actor as never, { limit: 1 }, { connector: connector as never });
+
+    expect(mocks.candidateFindOne).toHaveBeenLastCalledWith(
+      { candidateId: { $ne: "cand_002" }, sidhCandidateId: { $in: ["CAN_42095131"] } },
+      expect.any(Object),
+    );
+    expect(result.succeededCount).toBe(0);
+    expect(result.jobs[0]?.status).toBe("manual_review");
+    expect(job.status).toBe("manual_review");
+    // The ID is not saved on the second record, so it can still be edited or deleted.
+    expect(candidate.sidhCandidateId).toBeNull();
+    expect(candidate.syncState).toMatchObject({ lastFailureCode: "SIDH_DUPLICATE_CANDIDATE", status: "manual_review" });
+    expect(String((candidate.syncState as { lastFailureMessage?: string }).lastFailureMessage)).toContain(
+      "already belongs to Rajarao Sabar (mobile 8260417646)",
+    );
+  });
 });

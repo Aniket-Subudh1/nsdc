@@ -18,6 +18,7 @@ import { parseUserDateInput, toSidhDate } from "@/lib/server/sidh-payload";
 import { writeAuditLog } from "@/lib/server/services/audit";
 import { writeSyncEvent } from "@/lib/server/services/sync-events";
 import { type AuthSession } from "@/lib/server/services/session";
+import { describeDuplicateRegistration, type SidhIdHolder } from "@/lib/sync-problem-guide";
 
 type SyncActor = AuthSession;
 
@@ -377,6 +378,21 @@ async function finalizeManualReview(actor: SyncActor, candidate: WorkerCandidate
   });
 }
 
+/** Another learner here who already holds this NSDC_SIDH ID, if any. */
+async function findOtherLearnerWithSidhId(sidhCandidateId: string | null | undefined, candidateId: string) {
+  const id = sidhCandidateId?.trim();
+  if (!id) {
+    return null;
+  }
+
+  const holder = (await CandidateModel.findOne(
+    { candidateId: { $ne: candidateId }, sidhCandidateId: { $in: [...new Set([id, id.toUpperCase()])] } },
+    { candidateId: 1, fullName: 1, mobileNumber: 1, sidhCandidateId: 1 },
+  )) as SidhIdHolder | null | undefined;
+
+  return holder && holder.candidateId !== candidateId ? holder : null;
+}
+
 async function recoverRemoteCandidateIdFromTransactions(syncJobId: string) {
   const successTxn = await SidhApiTransactionModel.findOne({
     operation: "candidate.register",
@@ -456,6 +472,41 @@ async function processClaimedJob(
     };
   }
 
+  /**
+   * NSDC_SIDH answers a repeat registration with the ID it already has for that person. If another
+   * learner here holds that ID, saving it would make two records one person on SIDH and break every
+   * batch they share, so the learner goes to review with a message naming the other record.
+   */
+  const stopIfIdBelongsToAnotherLearner = async (remoteCandidateId: string | null | undefined) => {
+    const holder = await findOtherLearnerWithSidhId(remoteCandidateId, candidate.candidateId);
+    if (!holder || !remoteCandidateId) {
+      return null;
+    }
+
+    const error = new SidhConnectorError({
+      code: "SIDH_DUPLICATE_CANDIDATE",
+      manualReview: true,
+      message: describeDuplicateRegistration(remoteCandidateId.trim(), holder),
+      remoteCandidateId: remoteCandidateId.trim(),
+    });
+    await finalizeManualReview(actor, candidate, job, attemptId, new Date(), error, requestId);
+    await writeSyncEvent({
+      entityId: candidate.candidateId,
+      entityType: "candidate",
+      eventType: "attempt_failed",
+      metadata: { attemptId, failureCode: error.code, otherCandidateId: holder.candidateId, remoteCandidateId: remoteCandidateId.trim() },
+      requestId,
+      syncJobId: job.syncJobId,
+    });
+    return {
+      candidateId: candidate.candidateId,
+      message: error.message,
+      remoteCandidateId: null,
+      status: "manual_review",
+      syncJobId: job.syncJobId,
+    };
+  };
+
   // Pre-flight idempotency: never re-register a candidate that already has a SIDH id.
   if (candidate.sidhCandidateId?.trim()) {
     await finalizeSuccess(actor, candidate, job, attemptId, now, candidate.sidhCandidateId.trim(), requestId);
@@ -480,6 +531,10 @@ async function processClaimedJob(
   // recover the remote id from SidhApiTransaction instead of creating a duplicate.
   const recoveredRemoteId = await recoverRemoteCandidateIdFromTransactions(job.syncJobId);
   if (recoveredRemoteId) {
+    const duplicate = await stopIfIdBelongsToAnotherLearner(recoveredRemoteId);
+    if (duplicate) {
+      return duplicate;
+    }
     await finalizeSuccess(actor, candidate, job, attemptId, now, recoveredRemoteId, requestId);
     await writeSyncEvent({
       entityId: candidate.candidateId,
@@ -521,6 +576,10 @@ async function processClaimedJob(
       syncJobId: job.syncJobId,
     });
     await circuitBreaker.recordSuccess();
+    const duplicate = await stopIfIdBelongsToAnotherLearner(result.remoteCandidateId);
+    if (duplicate) {
+      return duplicate;
+    }
     await finalizeSuccess(actor, candidate, job, attemptId, new Date(), result.remoteCandidateId, requestId);
     await writeSyncEvent({
       entityId: candidate.candidateId,
@@ -555,6 +614,10 @@ async function processClaimedJob(
     }
 
     if (connectorError.code === "SIDH_CONFLICT" && connectorError.remoteCandidateId) {
+      const duplicate = await stopIfIdBelongsToAnotherLearner(connectorError.remoteCandidateId);
+      if (duplicate) {
+        return duplicate;
+      }
       await finalizeSuccess(actor, candidate, job, attemptId, new Date(), connectorError.remoteCandidateId, requestId);
       await writeSyncEvent({
         entityId: candidate.candidateId,

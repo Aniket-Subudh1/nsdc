@@ -41,6 +41,14 @@ import { isTrainingPartnerId, resolveSidhBatchId } from "@/lib/server/sidh-paylo
 import { assertValidBatchFee, buildSidhBatchPayload, resolveSidhBatchFieldSelection } from "@/lib/sidh-batch-payload";
 import { writeAuditLog } from "@/lib/server/services/audit";
 import { createSidhConnector, SidhConnectorError } from "@/lib/server/services/sidh-connector";
+import {
+  describeSharedSidhIdForLearner,
+  describeSharedSidhIdOnAssignment,
+  describeSharedSidhIdsInBatch,
+  findSharedSidhIds,
+  normalizeSidhCandidateId,
+  type SidhIdHolder,
+} from "@/lib/sync-problem-guide";
 import { type AuthSession } from "@/lib/server/services/session";
 import {
   type AddCandidatesToBatchInput,
@@ -831,7 +839,39 @@ type BatchAssignmentCourse = Awaited<ReturnType<typeof ensureCourse>>;
 type BatchAssignmentEvaluationContext = {
   conflictingCandidateIds: Set<string>;
   existingBatchCandidateIds: Set<string>;
+  /** NSDC_SIDH IDs already taken in the batch; SIDH counts one ID once, so a second holder is refused. */
+  sidhIdHolders?: Map<string, SidhIdHolder>;
 };
+
+/** Who holds each NSDC_SIDH ID among the batch's current learners. */
+export async function loadBatchSidhIdHolders(batchId: string) {
+  const members = (await BatchCandidateModel.find({ batchId, enrollmentStatus: { $ne: "cancelled" } }).select({
+    candidateId: 1,
+  })) as Array<{ candidateId: string }>;
+  const holders = new Map<string, SidhIdHolder>();
+  if (members.length === 0) {
+    return holders;
+  }
+
+  const learners = (await CandidateModel.find({ candidateId: { $in: members.map((member) => member.candidateId) } }).select({
+    candidateId: 1,
+    fullName: 1,
+    mobileNumber: 1,
+    sidhCandidateId: 1,
+  })) as SidhIdHolder[];
+  for (const learner of learners ?? []) {
+    rememberSidhIdHolder(holders, learner);
+  }
+  return holders;
+}
+
+/** Records a learner as holding their NSDC_SIDH ID in the batch being built. */
+export function rememberSidhIdHolder(holders: Map<string, SidhIdHolder> | undefined, learner: SidhIdHolder) {
+  const id = normalizeSidhCandidateId(learner.sidhCandidateId);
+  if (holders && id && !holders.has(id)) {
+    holders.set(id, learner);
+  }
+}
 
 export type BatchAssignmentEvaluation = {
   errors: Array<{ field?: string | null; message: string }>;
@@ -930,6 +970,14 @@ export function evaluateCandidateBatchAssignment(
     });
   }
 
+  const sidhIdHolder = context.sidhIdHolders?.get(normalizeSidhCandidateId(candidate.sidhCandidateId));
+  if (sidhIdHolder && sidhIdHolder.candidateId !== candidate.candidateId) {
+    errors.push({
+      field: "sidhCandidateId",
+      message: describeSharedSidhIdOnAssignment(candidate, sidhIdHolder),
+    });
+  }
+
   if (errors.length > 0) {
     return { status: "invalid", errors };
   }
@@ -975,6 +1023,7 @@ async function validateCandidateAssignments(batch: BatchAssignmentContext, candi
   const evaluationContext: BatchAssignmentEvaluationContext = {
     conflictingCandidateIds,
     existingBatchCandidateIds: existingIds,
+    sidhIdHolders: await loadBatchSidhIdHolders(batch.batchId),
   };
 
   for (const candidate of candidates) {
@@ -985,6 +1034,11 @@ async function validateCandidateAssignments(batch: BatchAssignmentContext, candi
     }
 
     if (evaluation.status === "invalid") {
+      const sharedIdError = evaluation.errors.find((error) => error.field === "sidhCandidateId" && candidate.sidhCandidateId);
+      if (sharedIdError) {
+        throw new ApiError(409, "DUPLICATE_SIDH_ID_IN_BATCH", sharedIdError.message);
+      }
+
       const firstError = evaluation.errors[0];
       const code =
         firstError?.field === "sidhCandidateId" || firstError?.field === "syncState.status"
@@ -1001,6 +1055,9 @@ async function validateCandidateAssignments(batch: BatchAssignmentContext, candi
 
       throw new ApiError(400, code, `Candidate ${candidate.candidateId}: ${firstError?.message ?? "Unable to assign candidate to batch"}`);
     }
+
+    // Two learners picked together with the same ID are caught too.
+    rememberSidhIdHolder(evaluationContext.sidhIdHolders, candidate);
   }
 
   return candidates;
@@ -1223,9 +1280,17 @@ async function validateEnrollmentEligibility(
   const candidates = candidateIds.length
     ? ((await CandidateModel.find({ candidateId: { $in: candidateIds } }).select({
         candidateId: 1,
+        fullName: 1,
+        mobileNumber: 1,
         registrationMode: 1,
         sidhCandidateId: 1,
-      })) as Array<{ candidateId: string; registrationMode: string; sidhCandidateId?: string | null }>)
+      })) as Array<{
+        candidateId: string;
+        fullName?: string | null;
+        mobileNumber?: string | null;
+        registrationMode: string;
+        sidhCandidateId?: string | null;
+      }>)
     : [];
   const candidateMap = new Map(candidates.map((candidate) => [candidate.candidateId, candidate]));
 
@@ -2107,23 +2172,37 @@ export async function queueEnrollmentSync(actor: AuthSession, batchId: string, i
     {
       $set: {
         enrollmentStatus: "queued",
-        lastEnrollmentFailureCode: rosterCheck.ready ? null : "ENROLLMENT_ROSTER_INCOMPLETE",
+        lastEnrollmentFailureCode: rosterCheck.failureCode,
         lastEnrollmentFailureMessage: rosterCheck.waitMessage,
       },
     },
   );
 
+  // Learners sharing an NSDC_SIDH ID need someone to choose which record stays.
+  for (const [candidateId, message] of rosterCheck.learnerMessages) {
+    await BatchCandidateModel.updateOne(
+      { batchId: batch.batchId, candidateId, enrollmentStatus: { $ne: "synced" } },
+      {
+        $set: {
+          enrollmentStatus: "manual_review",
+          lastEnrollmentFailureCode: "ENROLLMENT_DUPLICATE_SIDH_ID",
+          lastEnrollmentFailureMessage: message,
+        },
+      },
+    );
+  }
+
   if (!rosterCheck.ready) {
     syncState.enrollmentSync = {
       ...(syncState.enrollmentSync ?? {}),
-      lastFailureCode: "ENROLLMENT_ROSTER_INCOMPLETE",
+      lastFailureCode: rosterCheck.failureCode,
       lastFailureMessage: rosterCheck.waitMessage,
       lastJobId: syncState.enrollmentSync?.lastJobId ?? null,
       lockId: null,
       lockedAt: null,
       nextRunAt: null,
       retryCount: syncState.enrollmentSync?.retryCount ?? 0,
-      status: "not_synced",
+      status: rosterCheck.failureCode === "ENROLLMENT_DUPLICATE_SIDH_ID" ? "manual_review" : "not_synced",
     };
     syncState.updatedByUserId = actor.user.id;
     await syncState.save?.();
@@ -2133,7 +2212,14 @@ export async function queueEnrollmentSync(actor: AuthSession, batchId: string, i
       actorUserId: actor.user.id,
       entityId: batch.batchId,
       entityType: "batch",
-      metadata: { candidateIds, expectedSize: rosterCheck.expectedSize, forceResync: input.forceResync, rosterCount: roster.length },
+      metadata: {
+        candidateIds,
+        expectedSize: rosterCheck.expectedSize,
+        failureCode: rosterCheck.failureCode,
+        forceResync: input.forceResync,
+        rosterCount: roster.length,
+        sharedSidhIds: rosterCheck.sharedSidhIds.map((group) => group.sidhCandidateId),
+      },
       requestId,
     });
 
@@ -2591,20 +2677,57 @@ async function loadActiveEnrollmentRoster(batchId: string) {
   })) as ServiceBatchCandidate[];
 }
 
-function inspectEnrollmentRoster(
+export function inspectEnrollmentRoster(
   batch: Pick<ServiceBatch, "batchSize">,
-  roster: ServiceBatchCandidate[],
-  candidateMap: Map<string, Pick<ServiceCandidate, "sidhCandidateId">>,
+  roster: Array<Pick<ServiceBatchCandidate, "candidateId">>,
+  candidateMap: Map<string, Pick<ServiceCandidate, "sidhCandidateId"> & { fullName?: string | null; mobileNumber?: string | null }>,
 ) {
   const expectedSize = resolveEnrollmentBatchSize(batch);
   const missingSidhCount = roster.filter((membership) => !candidateMap.get(membership.candidateId)?.sidhCandidateId).length;
-  const ready = roster.length === expectedSize && missingSidhCount === 0;
+  // SIDH counts each ID once, so learners sharing one would leave the batch short and get it rejected.
+  const sharedSidhIds = findSharedSidhIds(
+    roster.map((membership) => {
+      const learner = candidateMap.get(membership.candidateId);
+      return {
+        candidateId: membership.candidateId,
+        fullName: learner?.fullName ?? null,
+        mobileNumber: learner?.mobileNumber ?? null,
+        sidhCandidateId: learner?.sidhCandidateId ?? null,
+      };
+    }),
+  );
+  const ready = roster.length === expectedSize && missingSidhCount === 0 && sharedSidhIds.length === 0;
+
+  // One learner per seat comes first; shared IDs are reported once the count is right.
+  const failureCode = ready
+    ? null
+    : sharedSidhIds.length > 0 && roster.length === expectedSize
+      ? ("ENROLLMENT_DUPLICATE_SIDH_ID" as const)
+      : ("ENROLLMENT_ROSTER_INCOMPLETE" as const);
+
+  const learnerMessages = new Map<string, string>();
+  for (const group of sharedSidhIds) {
+    for (const learner of group.learners) {
+      learnerMessages.set(
+        learner.candidateId,
+        describeSharedSidhIdForLearner(group.sidhCandidateId, group.learners.filter((other) => other.candidateId !== learner.candidateId)),
+      );
+    }
+  }
 
   return {
     expectedSize,
+    failureCode,
+    /** Messages for the learners who share an ID, keyed by learner. */
+    learnerMessages,
     missingSidhCount,
     ready,
-    waitMessage: ready ? null : describeEnrollmentRosterWait(expectedSize, roster.length, missingSidhCount),
+    sharedSidhIds,
+    waitMessage: ready
+      ? null
+      : failureCode === "ENROLLMENT_DUPLICATE_SIDH_ID"
+        ? describeSharedSidhIdsInBatch(sharedSidhIds, expectedSize)
+        : describeEnrollmentRosterWait(expectedSize, roster.length, missingSidhCount),
   };
 }
 
@@ -3155,30 +3278,32 @@ async function claimAndProcessNextEnrollmentSync(
     const rosterCheck = inspectEnrollmentRoster(batch, roster, candidateMap);
 
     if (!rosterCheck.ready) {
+      const needsReview = rosterCheck.failureCode === "ENROLLMENT_DUPLICATE_SIDH_ID";
       for (const membership of roster) {
         if (membership.enrollmentStatus === "synced") {
           continue;
         }
-        membership.enrollmentStatus = "queued";
-        membership.lastEnrollmentFailureCode = "ENROLLMENT_ROSTER_INCOMPLETE";
-        membership.lastEnrollmentFailureMessage = rosterCheck.waitMessage;
+        const learnerMessage = rosterCheck.learnerMessages.get(membership.candidateId);
+        membership.enrollmentStatus = learnerMessage ? "manual_review" : "queued";
+        membership.lastEnrollmentFailureCode = rosterCheck.failureCode;
+        membership.lastEnrollmentFailureMessage = learnerMessage ?? rosterCheck.waitMessage;
         membership.lastEnrollmentSyncAt = now();
         await saveEnrollmentMembership(membership);
       }
 
       state.lastAttemptAt = now();
-      state.lastFailureCode = "ENROLLMENT_ROSTER_INCOMPLETE";
+      state.lastFailureCode = rosterCheck.failureCode;
       state.lastFailureMessage = rosterCheck.waitMessage;
       state.lockId = null;
       state.lockedAt = null;
       state.nextRunAt = null;
-      state.status = "not_synced";
+      state.status = needsReview ? "manual_review" : "not_synced";
       updateLastAttempt(state, {
-        failureCode: "ENROLLMENT_ROSTER_INCOMPLETE",
+        failureCode: rosterCheck.failureCode,
         failureMessage: rosterCheck.waitMessage,
         finishedAt: now(),
         retryable: false,
-        status: "failed",
+        status: needsReview ? "manual_review" : "failed",
       });
       claimedState.enrollmentSync = state;
       await claimedState.save?.();
@@ -3189,7 +3314,7 @@ async function claimAndProcessNextEnrollmentSync(
         failedCount: 0,
         message: rosterCheck.waitMessage ?? "Enrollment roster is not ready for SIDH",
         queuedCount: roster.filter((membership) => membership.enrollmentStatus === "queued").length,
-        status: "not_synced",
+        status: needsReview ? "manual_review" : "not_synced",
         succeededCount: 0,
         syncStateId: claimedState.batchSyncStateId,
       };

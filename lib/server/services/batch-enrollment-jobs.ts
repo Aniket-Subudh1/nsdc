@@ -26,6 +26,8 @@ import {
   addCandidatesToBatch,
   evaluateCandidateBatchAssignment,
   listConflictingCandidateIdsForBatch,
+  loadBatchSidhIdHolders,
+  rememberSidhIdHolder,
 } from "@/lib/server/services/batches";
 import { type AuthSession } from "@/lib/server/services/session";
 import { type CreateBatchEnrollmentJobInput } from "@/lib/server/validation";
@@ -280,6 +282,7 @@ async function stageBatchEnrollmentRows(
   const evaluationContext = {
     conflictingCandidateIds,
     existingBatchCandidateIds: existingIds,
+    sidhIdHolders: await loadBatchSidhIdHolders(batch.batchId),
   };
 
   const candidates = (await CandidateModel.find({ candidateId: { $in: uniqueCandidateIds } }).select({
@@ -397,6 +400,8 @@ async function stageBatchEnrollmentRows(
 
     stagedValidCount += 1;
     validRows += 1;
+    // A later row with the same NSDC_SIDH ID is then flagged against this learner.
+    rememberSidhIdHolder(evaluationContext.sidhIdHolders, candidate);
     rows.push({
       rowId,
       rowNumber,
@@ -809,7 +814,11 @@ export async function createMultiBatchEnrollmentJobsFromWorkbook(
   const remainingByBatch = new Map<string, number>();
   const evaluationContextByBatch = new Map<
     string,
-    { conflictingCandidateIds: Set<string>; existingBatchCandidateIds: Set<string> }
+    {
+      conflictingCandidateIds: Set<string>;
+      existingBatchCandidateIds: Set<string>;
+      sidhIdHolders: Awaited<ReturnType<typeof loadBatchSidhIdHolders>>;
+    }
   >();
   for (const batch of batches) {
     const existing = (await BatchCandidateModel.find({ batchId: batch.batchId }).select({ candidateId: 1 })) as Array<{
@@ -820,6 +829,7 @@ export async function createMultiBatchEnrollmentJobsFromWorkbook(
     evaluationContextByBatch.set(batch.batchId, {
       conflictingCandidateIds: new Set(await listConflictingCandidateIdsForBatch(batch)),
       existingBatchCandidateIds: existingIds,
+      sidhIdHolders: await loadBatchSidhIdHolders(batch.batchId),
     });
   }
 
@@ -850,6 +860,9 @@ export async function createMultiBatchEnrollmentJobsFromWorkbook(
     }
 
     remainingByBatch.set(target.batchId, (remainingByBatch.get(target.batchId) ?? 0) - 1);
+    if (candidate) {
+      rememberSidhIdHolder(evaluationContextByBatch.get(target.batchId)?.sidhIdHolders, candidate);
+    }
     const current = rowsByBatch.get(target.batchId) ?? [];
     current.push(row);
     rowsByBatch.set(target.batchId, current);

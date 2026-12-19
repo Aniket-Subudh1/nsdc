@@ -25,6 +25,7 @@ import {
 import { downloadAssessmentExcelWorkbook, parseAssessmentExcelFile } from "@/lib/assessment-excel-workbook";
 import { apiFetch, ClientApiError } from "@/lib/client/api";
 import { fetchAllPages } from "@/lib/client/use-api-swr";
+import { toastSyncProblem } from "@/components/management/sync-problem-notice";
 import { usePortalOptions } from "@/lib/client/use-portal-options";
 import { cn } from "@/lib/utils";
 
@@ -511,7 +512,7 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
       void loadBatches();
       toast.success(`Assessment data submitted for ${payloadCandidates.length} learner(s)`);
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to submit assessment data to SIDH");
+      toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to submit assessment data to SIDH", "assessment");
     } finally {
       setIsSubmitting(false);
     }

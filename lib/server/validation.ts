@@ -845,6 +845,8 @@ const candidateFilterQueryFields = {
   gender: z.enum(CANDIDATE_GENDER_OPTIONS).optional(),
   syncStatus: candidateSyncFilterSchema.optional(),
   trainingStatus: candidateTrainingStatusFilterSchema.optional(),
+  // "only": learners whose NSDC_SIDH ID is also held by another learner record.
+  duplicateSidhId: z.enum(["only"]).optional(),
   registrationMode: registrationModeSchema.optional(),
   eligibleForBatchId: z.string().trim().optional(),
   completedCourse: completedCourseListModeSchema,

@@ -1,10 +1,16 @@
 import { CANDIDATE_PROGRAM_OPTIONS } from "@/lib/candidate-field-options";
-import { buildNotStartedTrainingFilter, CANDIDATE_PENDING_SYNC_STATUSES } from "@/lib/candidate-sync-groups";
+import { batchNeedsAttention, BATCH_ENROLLMENT_STATUSES } from "@/lib/batch-list-filters";
+import {
+  buildNotStartedTrainingFilter,
+  CANDIDATE_NEEDS_ATTENTION_STATUSES,
+  CANDIDATE_PENDING_SYNC_STATUSES,
+} from "@/lib/candidate-sync-groups";
 import { buildCacheKey, buildCacheScope, cachedJson, resolveCacheTtlSeconds } from "@/lib/server/cache/redis-cache";
 import { connectToDatabase } from "@/lib/server/mongodb";
 import { AuditLogModel } from "@/lib/server/models/audit-log";
 import { BatchCandidateModel } from "@/lib/server/models/batch-candidate";
 import { BatchModel } from "@/lib/server/models/batch";
+import { BatchSyncStateModel } from "@/lib/server/models/batch-sync-state";
 import { CandidateModel } from "@/lib/server/models/candidate";
 import { CourseModel } from "@/lib/server/models/course";
 import { SectorModel } from "@/lib/server/models/sector";
@@ -141,6 +147,12 @@ export type DashboardSummary = {
   batchStatus: CountMap;
   learnerProgress: CountMap;
   enrollmentStatus: CountMap;
+  /** Things someone needs to fix, counted by the same rules as the filters they link to. */
+  problems: {
+    batchesNeedingAttention: number;
+    learnersNeedingAttention: number;
+    learnersSharingSidhId: number;
+  };
   topCenters: Array<{ centerId: string; centerName: string; learnerCount: number }>;
   programs: Array<{
     completedLearners: number;
@@ -354,6 +366,64 @@ async function countEnrollmentStatusForCenterFilter(centerFilter: Record<string,
 
   const countByStatus = new Map(rows.map((row) => [row._id, row.count]));
   return Object.fromEntries(statuses.map((status) => [status, countByStatus.get(status) ?? 0])) as CountMap;
+}
+
+/** Batches the Batches page lists under "Needs attention", using the same rule. */
+async function countBatchesNeedingAttention(centerFilter: Record<string, unknown>) {
+  const batches = (await BatchModel.find(centerFilter).select({ batchId: 1, sidhBatchId: 1 }).lean()) as Array<{
+    batchId: string;
+    sidhBatchId?: string | null;
+  }>;
+  if (batches.length === 0) {
+    return 0;
+  }
+
+  const batchIds = batches.map((batch) => batch.batchId);
+  const [states, enrollmentRows] = await Promise.all([
+    BatchSyncStateModel.find({ batchId: { $in: batchIds } })
+      .select({ batchId: 1, sidhBatchId: 1, "batchSync.status": 1, "enrollmentSync.status": 1 })
+      .lean() as Promise<
+      Array<{ batchId: string; sidhBatchId?: string | null; batchSync?: { status?: string }; enrollmentSync?: { status?: string } }>
+    >,
+    BatchCandidateModel.aggregate<{ _id: { batchId: string; status: string }; count: number }>([
+      { $match: { batchId: { $in: batchIds }, enrollmentStatus: { $ne: "cancelled" } } },
+      { $group: { _id: { batchId: "$batchId", status: "$enrollmentStatus" }, count: { $sum: 1 } } },
+    ]),
+  ]);
+
+  const stateByBatch = new Map(states.map((state) => [state.batchId, state]));
+  const countsByBatch = new Map<string, Record<string, number>>();
+  for (const row of enrollmentRows) {
+    if (!(BATCH_ENROLLMENT_STATUSES as readonly string[]).includes(row._id.status)) {
+      continue;
+    }
+    const counts = countsByBatch.get(row._id.batchId) ?? {};
+    counts[row._id.status] = (counts[row._id.status] ?? 0) + row.count;
+    countsByBatch.set(row._id.batchId, counts);
+  }
+
+  return batches.filter((batch) => {
+    const state = stateByBatch.get(batch.batchId);
+    return batchNeedsAttention({
+      enrollmentCounts: countsByBatch.get(batch.batchId) ?? {},
+      sidhBatchId: batch.sidhBatchId ?? state?.sidhBatchId ?? null,
+      syncState: {
+        batchSync: { status: state?.batchSync?.status ?? "not_synced" },
+        enrollmentSync: { status: state?.enrollmentSync?.status ?? "not_synced" },
+      },
+    });
+  }).length;
+}
+
+/** Learner records whose NSDC_SIDH ID is also held by another record in scope. */
+async function countLearnersSharingSidhId(centerFilter: Record<string, unknown>) {
+  const rows = await CandidateModel.aggregate<{ total: number }>([
+    { $match: { ...centerFilter, sidhCandidateId: { $nin: [null, ""] } } },
+    { $group: { _id: "$sidhCandidateId", count: { $sum: 1 } } },
+    { $match: { count: { $gt: 1 } } },
+    { $group: { _id: null, total: { $sum: "$count" } } },
+  ]);
+  return rows[0]?.total ?? 0;
 }
 
 async function loadRecentActivity(
@@ -1621,7 +1691,7 @@ export function buildProgramLearnerBreakdown(
 
 export async function getDashboardSummary(actor: AuthSession): Promise<DashboardSummary> {
   return cachedJson(
-    buildCacheKey("dash:summary:v4", buildCacheScope(actor)),
+    buildCacheKey("dash:summary:v5", buildCacheScope(actor)),
     resolveCacheTtlSeconds("dashboard"),
     () => computeDashboardSummary(actor),
   );
@@ -1655,6 +1725,9 @@ async function computeDashboardSummary(actor: AuthSession): Promise<DashboardSum
     centerOverview,
     platformOverview,
     programNames,
+    batchesNeedingAttention,
+    learnersNeedingAttention,
+    learnersSharingSidhId,
   ] = await Promise.all([
     CandidateModel.countDocuments(centerFilter),
     BatchModel.countDocuments({ ...centerFilter, status: "active" }),
@@ -1717,6 +1790,12 @@ async function computeDashboardSummary(actor: AuthSession): Promise<DashboardSum
     scopedCenterFilter ? buildCenterOverview(centerFilter) : Promise.resolve(null),
     scopedCenterFilter ? Promise.resolve(null) : buildPlatformOverview(),
     listLearnerProgramNames(),
+    countBatchesNeedingAttention(centerFilter),
+    CandidateModel.countDocuments({
+      ...centerFilter,
+      "syncState.status": { $in: [...CANDIDATE_NEEDS_ATTENTION_STATUSES] },
+    }),
+    countLearnersSharingSidhId(centerFilter),
   ]);
 
   const centerNameById = await resolveCenterDisplayNames(topCenterRows.map((row) => row._id));
@@ -1744,6 +1823,11 @@ async function computeDashboardSummary(actor: AuthSession): Promise<DashboardSum
     batchStatus,
     learnerProgress,
     enrollmentStatus,
+    problems: {
+      batchesNeedingAttention,
+      learnersNeedingAttention,
+      learnersSharingSidhId,
+    },
     topCenters,
     programs: buildProgramLearnerBreakdown(programRows, programNames),
     centerOverview,

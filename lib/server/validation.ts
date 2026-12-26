@@ -359,6 +359,15 @@ export const updateSchemeSchema = z
     }
   });
 
+// The mode the course has on NSDC_SIDH; blank or null means "use the programme's".
+const courseAssessmentModeSchema = z
+  .string()
+  .trim()
+  .max(60)
+  .nullable()
+  .optional()
+  .transform((value) => (value === undefined ? undefined : value || null));
+
 export const createCourseSchema = z
   .object({
     sectorId: z.string().trim().min(1),
@@ -386,6 +395,7 @@ export const createCourseSchema = z
     qpCode: z.string().trim().max(120).optional(),
     jobRoleMappingType: jobRoleMappingTypeSchema.default("JOB_ROLE"),
     status: statusSchema.default("active"),
+    assessmentMode: courseAssessmentModeSchema,
   })
   .superRefine((value, ctx) => {
     if (!value.sidhCourseId?.trim() && !value.courseCode?.trim()) {
@@ -429,6 +439,7 @@ export const updateCourseSchema = z
     shortForm: z.string().trim().min(1).max(40).optional(),
     minimumAge: z.coerce.number().int().min(0).optional(),
     price: z.coerce.number().min(0).optional(),
+    assessmentMode: courseAssessmentModeSchema,
     qpCode: z.string().trim().min(2).max(120).optional(),
     jobRoleMappingType: jobRoleMappingTypeSchema.optional(),
     status: statusSchema.optional(),

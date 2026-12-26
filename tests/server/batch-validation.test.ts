@@ -5,6 +5,7 @@ import {
   createBatchSchema,
   createSchemeSchema,
   updateBatchSchema,
+  updateCourseSchema,
   updateSchemeSchema,
 } from "@/lib/server/validation";
 
@@ -150,6 +151,17 @@ describe("batch validation", () => {
   it("rejects a negative batch fee", () => {
     expect(() => createBatchSchema.parse(batchWithFee(-1))).toThrow("Enter the batch fee");
     expect(() => updateBatchSchema.parse({ fee: -1 })).toThrow("Enter the batch fee");
+  });
+});
+
+describe("course assessment mode", () => {
+  it("records the mode the course has on SIDH, and clears it when left blank", () => {
+    expect(updateCourseSchema.parse({ assessmentMode: " Third Party " }).assessmentMode).toBe("Third Party");
+    // Blank or null means "follow the programme".
+    expect(updateCourseSchema.parse({ assessmentMode: "" }).assessmentMode).toBeNull();
+    expect(updateCourseSchema.parse({ assessmentMode: null }).assessmentMode).toBeNull();
+    // Not sent at all: leave the course as it is.
+    expect(updateCourseSchema.parse({ courseName: "Certificate in Bamboo Grower" }).assessmentMode).toBeUndefined();
   });
 });
 

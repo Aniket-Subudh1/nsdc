@@ -114,7 +114,7 @@ const RULES: Rule[] = [
   // ---- Batch push ---------------------------------------------------------------------------
   byMessage(/Assessment Mode should not be modified/i, () => ({
     title: "NSDC_SIDH does not accept this Assessment mode for the course",
-    fix: "NSDC_SIDH fixes the assessment mode for each course, so a different one is refused. Edit the batch, set Assessment mode to the one shown for the course's programme (Self for most courses), save, and push again.",
+    fix: "The assessment mode is chosen for each course when the course is created on NSDC_SIDH, and a batch must be sent with the same one. Edit the batch, set Assessment mode to the course's own (shown under the field), save, and push again. If the course was created or changed on NSDC_SIDH with a different mode, record that on the course in Master data first.",
   })),
   byMessage(/start date cannot be more than (\d+) days in the past/i, (m) => ({
     title: "The batch start date is too far in the past",

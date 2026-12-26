@@ -84,7 +84,7 @@ import {
   resolveBatchSchemeId,
   resolveSidhBatchFieldSelection,
 } from "@/lib/sidh-batch-payload";
-import { getSidhBatchFieldDefault, resolveSidhBatchFieldOptions } from "@/lib/sidh-batch-field-options";
+import { getSidhBatchFieldDefault, resolveCourseAssessmentMode, resolveSidhBatchFieldOptions } from "@/lib/sidh-batch-field-options";
 import { formatDisplayDate, formatDisplayDateTime, formatDisplayTime } from "@/lib/sidh-display";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -116,6 +116,8 @@ type SectorOption = {
 };
 
 type CourseOption = {
+  /** The mode the course has on NSDC_SIDH, when recorded in Master data. */
+  assessmentMode?: string | null;
   courseCode?: string;
   courseId: string;
   courseName: string;
@@ -547,6 +549,7 @@ function applyMasterDataDefaults(
   const sidhFields = resolveSidhBatchFieldSelection({
     batch: { tpId: current.tpId },
     configuredTpId: sidhContext?.tpId,
+    course: { assessmentMode: course.assessmentMode },
     defaults: {
       assessmentMode: fieldDefaults.assessmentMode[0],
       batchType: fieldDefaults.batchType[0],
@@ -1150,8 +1153,10 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     : null;
   const selectedScheme = selectedSchemeId ? schemeMap.get(selectedSchemeId) : undefined;
   const selectedProgram = selectedCourse?.programIds[0] ? programMap.get(selectedCourse.programIds[0]) : undefined;
-  // The mode NSDC_SIDH holds for the course, as recorded on its programme (or scheme) in Master data.
-  const expectedAssessmentMode = selectedProgram?.assessmentMode?.trim() || selectedScheme?.assessmentMode?.trim() || "";
+  // The mode NSDC_SIDH holds for the course: recorded on the course itself, else its programme or scheme.
+  const expectedAssessment = resolveCourseAssessmentMode({ course: selectedCourse, program: selectedProgram, scheme: selectedScheme });
+  const expectedAssessmentMode = expectedAssessment?.mode ?? "";
+  const expectedAssessmentSource = expectedAssessment?.source === "course" ? "This course is recorded as" : "This course's programme uses";
 
   const sidhPayloadPreview = useMemo(() => {
     if (!selectedCourse || !batchForm.startDate || !batchForm.endDate) {
@@ -1177,6 +1182,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       batchSize: resolveFormBatchSize(batchForm.size),
       configuredTpId: referenceData?.sidhBatchContext?.tpId,
       course: {
+        assessmentMode: selectedCourse.assessmentMode,
         sidhCourseId,
         trainingPerDayHours: Number(batchForm.trainingHoursPerDay || selectedCourse.trainingPerDayHours || 8),
       },
@@ -3028,8 +3034,9 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
             </FieldSelect>
             {expectedAssessmentMode && batchForm.assessmentMode !== expectedAssessmentMode ? (
               <p role="alert" className="text-xs font-medium text-rose-700">
-                This course&apos;s programme uses &quot;{expectedAssessmentMode}&quot;. NSDC_SIDH fixes the assessment mode per course and
-                rejects a batch sent with a different one.{" "}
+                {expectedAssessmentSource} &quot;{expectedAssessmentMode}&quot;. The mode is chosen when the course is created on
+                NSDC_SIDH, and a batch sent with a different one is rejected. If the course really is &quot;{batchForm.assessmentMode}
+                &quot; on NSDC_SIDH, set that on the course in Master data.{" "}
                 <button
                   type="button"
                   className="underline"
@@ -3039,7 +3046,9 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                 </button>
               </p>
             ) : expectedAssessmentMode ? (
-              <p className="text-xs text-slate-500">Set by the course&apos;s programme. NSDC_SIDH rejects a different one.</p>
+              <p className="text-xs text-slate-500">
+                {expectedAssessmentSource} &quot;{expectedAssessmentMode}&quot;, as chosen when it was created on NSDC_SIDH.
+              </p>
             ) : null}
           </div>
           <div className="space-y-2">

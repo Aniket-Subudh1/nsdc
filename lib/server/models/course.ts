@@ -98,6 +98,13 @@ const courseSchema = new mongoose.Schema(
       type: Number,
       required: true,
     },
+    // The assessment mode chosen for this course when it was created on NSDC_SIDH. A batch must be
+    // sent with the same one. Null: use the programme's (then the scheme's) mode.
+    assessmentMode: {
+      type: String,
+      trim: true,
+      default: null,
+    },
     qpCode: {
       type: String,
       required: true,

@@ -8,6 +8,7 @@ import {
   resolveBatchSchemeId,
   resolveSidhSchemeKey,
 } from "@/lib/sidh-batch-payload";
+import { resolveCourseAssessmentMode } from "@/lib/sidh-batch-field-options";
 
 describe("SIDH batch payload builder", () => {
   it("builds the ISO datetime batch payload from course and schedule data", () => {
@@ -182,6 +183,37 @@ describe("SIDH batch payload builder", () => {
       startTime: "09:00",
       tcId: "TC164648",
     }) as const;
+
+  it("sends the course's own assessment mode ahead of the programme's", () => {
+    // After Self assessment closes, new courses are created as Third Party on SIDH while older ones stay Self.
+    const source = (courseMode: string | null, batchMode?: string) =>
+      buildSidhBatchPayload({
+        ...zeroFeeSource(1),
+        course: { assessmentMode: courseMode, sidhCourseId: "FeeSchCor_99001", trainingPerDayHours: 8 },
+        options: batchMode ? { assessmentMode: batchMode } : null,
+        program: { assessmentMode: "Self", name: "NSDC Market led programme" },
+        scheme: { assessmentMode: "Self", sidhSchemeId: "Scheme_2", sidhSchemeReferenceId: "Scheme_2", sidhSchemeType: "feeBased" },
+      });
+
+    expect(source("Third Party").assessmentMode).toBe("Third Party");
+    // No mode on the course: follow the programme, as before.
+    expect(source(null).assessmentMode).toBe("Self");
+    // What was saved on the batch is still what gets sent.
+    expect(source("Third Party", "Self").assessmentMode).toBe("Self");
+  });
+
+  it("says where a course's assessment mode comes from", () => {
+    expect(resolveCourseAssessmentMode({ course: { assessmentMode: " Third Party " }, program: { assessmentMode: "Self" } })).toEqual({
+      mode: "Third Party",
+      source: "course",
+    });
+    expect(resolveCourseAssessmentMode({ course: { assessmentMode: null }, program: { assessmentMode: "Self" } })).toEqual({
+      mode: "Self",
+      source: "program",
+    });
+    expect(resolveCourseAssessmentMode({ course: {}, program: null, scheme: { assessmentMode: "SSC" } })).toEqual({ mode: "SSC", source: "scheme" });
+    expect(resolveCourseAssessmentMode({})).toBeNull();
+  });
 
   it("sends a zero batch fee when learners pay nothing", () => {
     expect(buildSidhBatchPayload(zeroFeeSource(0)).batchFee).toEqual({ totalFees: 0 });

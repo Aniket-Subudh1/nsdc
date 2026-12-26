@@ -107,6 +107,8 @@ type CourseInput = {
   minimumAge: number;
   nsqfLevel: string | number;
   price: number;
+  /** The mode the course has on NSDC_SIDH; null to follow the programme. */
+  assessmentMode?: string | null;
   programIds: string[];
   qpCode?: string;
   requestId?: string;
@@ -329,6 +331,7 @@ function serializeCourse(course: CourseDocument) {
     shortForm: course.shortForm ?? null,
     minimumAge: course.minimumAge,
     price: course.price,
+    assessmentMode: course.assessmentMode ?? null,
     qpCode: course.qpCode,
     jobRoleMappingType: course.jobRoleMappingType,
     status: course.status,
@@ -1398,6 +1401,7 @@ export async function createCourse(actor: AuthSession, input: CourseInput) {
     shortForm: input.shortForm?.trim() || null,
     minimumAge: input.minimumAge,
     price: input.price,
+    assessmentMode: input.assessmentMode ?? null,
     qpCode: input.qpCode?.trim() || jobRole,
     jobRoleMappingType: input.jobRoleMappingType,
     status: input.status,
@@ -1540,6 +1544,9 @@ export async function updateCourse(actor: AuthSession, courseId: string, input: 
   }
   if (input.price !== undefined) {
     course.price = input.price;
+  }
+  if (input.assessmentMode !== undefined) {
+    course.assessmentMode = input.assessmentMode;
   }
   if (input.qpCode !== undefined) {
     course.qpCode = normalizeString(input.qpCode);

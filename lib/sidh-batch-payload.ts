@@ -15,6 +15,8 @@ export type SidhBatchPayloadSource = {
   candidateCount?: number;
   configuredTpId?: string | null;
   course: {
+    /** The mode the course has on NSDC_SIDH, when recorded. */
+    assessmentMode?: string | null;
     sidhCourseId: string;
     trainingPerDayHours?: number | null;
   };
@@ -130,6 +132,7 @@ export function buildSidhBatchPayload(source: SidhBatchPayloadSource) {
   const fields = resolveSidhBatchFieldSelection({
     batch: source.options,
     configuredTpId: source.configuredTpId,
+    course: source.course,
     defaults: {
       assessmentMode: SIDH_BATCH_DEFAULTS.assessmentMode,
       batchType: SIDH_BATCH_DEFAULTS.batchType,

@@ -99,6 +99,8 @@ type SchemeRecord = {
 type CourseRecord = {
   approvalDate: string | null;
   approvalStatus: "approved" | "pending" | "rejected" | "expired";
+  /** The mode the course has on NSDC_SIDH; null follows the programme. */
+  assessmentMode?: string | null;
   courseCode: string;
   courseId: string;
   courseName: string;
@@ -296,6 +298,7 @@ async function downloadCourseExport(filters: Omit<CourseListFilters, "page" | "p
 const emptyCourseForm = {
   approvalDate: "",
   approvalStatus: "pending" as "approved" | "pending",
+  assessmentMode: "",
   courseName: "",
   jobRole: "",
   nsqfLevel: "",
@@ -739,6 +742,7 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
       setCourseForm({
         approvalDate: course.approvalDate ? course.approvalDate.slice(0, 10) : "",
         approvalStatus: course.approvalStatus === "approved" ? "approved" : "pending",
+        assessmentMode: course.assessmentMode ?? "",
         courseName: course.courseName,
         jobRole: course.jobRole,
         nsqfLevel: String(course.nsqfLevel ?? ""),
@@ -853,6 +857,8 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
     const payload = {
       approvalDate: courseForm.approvalDate || undefined,
       approvalStatus: courseForm.approvalStatus,
+      // Blank follows the programme; null clears an earlier choice.
+      assessmentMode: courseForm.assessmentMode || null,
       courseName: courseForm.courseName,
       jobRole: courseForm.jobRole,
       nsqfLevel: courseForm.nsqfLevel,
@@ -1436,6 +1442,7 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
           form={courseForm}
           isEdit={false}
           isSaving={isSaving}
+          assessmentModes={sidhBatchFieldOptionLabels.assessmentMode}
           programs={programs}
           schemes={schemes}
           sectors={sortedSectors}
@@ -1452,6 +1459,7 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
           form={courseForm}
           isEdit={true}
           isSaving={isSaving}
+          assessmentModes={sidhBatchFieldOptionLabels.assessmentMode}
           programs={programs}
           schemes={schemes}
           sectors={sortedSectors}
@@ -2859,6 +2867,7 @@ function SchemeModal({
 }
 
 function CourseModal({
+  assessmentModes,
   form,
   isEdit,
   isSaving,
@@ -2869,6 +2878,7 @@ function CourseModal({
   sectors,
   setForm,
 }: {
+  assessmentModes: string[];
   form: CourseForm;
   isEdit: boolean;
   isSaving: boolean;
@@ -3050,6 +3060,29 @@ function CourseModal({
               placeholder="MC"
               required
             />
+          </FormField>
+          <FormField label="Assessment Mode (on NSDC_SIDH)">
+            <select
+              value={form.assessmentMode}
+              onChange={(e) => setForm((current) => ({ ...current, assessmentMode: e.target.value }))}
+              className={inputCls}
+            >
+              <option value="">
+                Same as the programme
+                {programs.find((program) => program.programId === form.programId)?.assessmentMode
+                  ? ` (${programs.find((program) => program.programId === form.programId)?.assessmentMode})`
+                  : ""}
+              </option>
+              {[...new Set([...assessmentModes, ...(form.assessmentMode ? [form.assessmentMode] : [])])].map((mode) => (
+                <option key={mode} value={mode}>
+                  {mode}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1 text-xs text-slate-500">
+              Choose what was selected (Self or Third Party) when this course was created on the NSDC_SIDH portal. Every batch of
+              this course is sent with it, and NSDC_SIDH rejects a batch sent with any other mode.
+            </p>
           </FormField>
         </div>
         <ModalFooter isEdit={isEdit} isSaving={isSaving} onClose={onClose} />

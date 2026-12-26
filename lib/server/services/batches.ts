@@ -122,6 +122,7 @@ type ServiceCandidate = {
 
 type ServiceCourse = {
   approvalStatus: string;
+  assessmentMode?: string | null;
   associatedQpOrJobRole: string;
   courseId: string;
   courseName: string;
@@ -2797,6 +2798,7 @@ function buildBatchPayload(
     candidateCount,
     configuredTpId: getSidhBatchContext().tpId,
     course: {
+      assessmentMode: course.assessmentMode,
       sidhCourseId: course.sidhCourseId,
       trainingPerDayHours: batch.trainingHoursPerDay ?? course.trainingPerDayHours,
     },

@@ -124,9 +124,34 @@ export type SidhSchemeBatchDefaults = {
   fundingType?: string | null;
 };
 
+/**
+ * The assessment mode NSDC_SIDH holds for a course. It is chosen per course when the course is
+ * created there, and a batch sent with any other mode is rejected. The course's own record wins;
+ * courses without one follow their programme, then their scheme.
+ */
+export function resolveCourseAssessmentMode(input: {
+  course?: { assessmentMode?: string | null } | null;
+  program?: Pick<SidhProgramBatchDefaults, "assessmentMode"> | null;
+  scheme?: Pick<SidhSchemeBatchDefaults, "assessmentMode"> | null;
+}) {
+  const fromCourse = input.course?.assessmentMode?.trim();
+  if (fromCourse) {
+    return { mode: fromCourse, source: "course" as const };
+  }
+
+  const fromProgram = input.program?.assessmentMode?.trim();
+  if (fromProgram) {
+    return { mode: fromProgram, source: "program" as const };
+  }
+
+  const fromScheme = input.scheme?.assessmentMode?.trim();
+  return fromScheme ? { mode: fromScheme, source: "scheme" as const } : null;
+}
+
 export function resolveSidhBatchFieldSelection(input: {
   batch?: Partial<SidhBatchFieldSelection> | null;
   configuredTpId?: string | null;
+  course?: { assessmentMode?: string | null } | null;
   defaults?: Partial<SidhBatchFieldSelection>;
   program?: SidhProgramBatchDefaults | null;
   scheme?: SidhSchemeBatchDefaults | null;
@@ -136,6 +161,7 @@ export function resolveSidhBatchFieldSelection(input: {
   return {
     assessmentMode:
       input.batch?.assessmentMode?.trim() ||
+      input.course?.assessmentMode?.trim() ||
       input.program?.assessmentMode?.trim() ||
       input.scheme?.assessmentMode?.trim() ||
       fallback.assessmentMode ||

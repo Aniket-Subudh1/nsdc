@@ -15,6 +15,8 @@ export type ProblemExplanation = {
   fix: string;
   /** True when the app retries on its own, so waiting may be enough. */
   retriesAutomatically?: boolean;
+  /** True when the title already quotes the original message, so it need not be repeated as details. */
+  quotesMessage?: boolean;
 };
 
 type ProblemInput = {
@@ -44,6 +46,24 @@ const SHARED_SIDH_ID: ProblemExplanation = {
   title: "Two learners have the same NSDC_SIDH ID",
   fix: "NSDC_SIDH counts one ID as one person, so only one of them can be in a batch. Remove the extra one from the batch (Remove on their row) and add another learner in their place, then push the enrollment again. If they really are two different people, ask the NSDC_SIDH helpdesk to give the second person their own ID.",
 };
+
+const OUTAGE_PATTERN =
+  /Bad Gateway|Service Temporarily Unavailable|Gateway Time-?out|Internal Server Error|closed network connection|timed? ?out|ECONNRESET|ECONNREFUSED|fetch failed|socket hang up/i;
+const SIGN_IN_PATTERN = /csrf|Error in request/i;
+
+/**
+ * True when NSDC_SIDH said something of its own, such as a rule the data broke. NSDC_SIDH often
+ * sends those with a "server error" or "retry" status, so the status alone must not be read as
+ * "the portal is down": the message is the real reason and has to be shown.
+ */
+function saysSomethingSpecific(message: string) {
+  return Boolean(message) && !/<html/i.test(message) && !OUTAGE_PATTERN.test(message) && !SIGN_IN_PATTERN.test(message);
+}
+
+/** Matches a code only when the message adds nothing; a specific message is explained on its own. */
+function byCodeWithoutDetail(codes: string[], explain: Rule["explain"]): Rule {
+  return { match: ({ code, message }) => codes.includes(code) && !saysSomethingSpecific(message), explain };
+}
 
 function byMessage(pattern: RegExp, explain: Rule["explain"]): Rule {
   return { match: ({ message }) => message.match(pattern), explain };
@@ -92,6 +112,10 @@ const RULES: Rule[] = [
   })),
 
   // ---- Batch push ---------------------------------------------------------------------------
+  byMessage(/Assessment Mode should not be modified/i, () => ({
+    title: "NSDC_SIDH does not accept this Assessment mode for the course",
+    fix: "NSDC_SIDH fixes the assessment mode for each course, so a different one is refused. Edit the batch, set Assessment mode to the one shown for the course's programme (Self for most courses), save, and push again.",
+  })),
   byMessage(/start date cannot be more than (\d+) days in the past/i, (m) => ({
     title: "The batch start date is too far in the past",
     fix: `NSDC_SIDH only accepts batches that started at most ${m?.[1] ?? "a few"} days ago. Edit the batch to a start date within that window and push again. If the batch already exists on the NSDC_SIDH portal, use Link SIDH ID instead.`,
@@ -125,8 +149,8 @@ const RULES: Rule[] = [
     fix: "Fill in the TP ID on the batch, or ask the administrator to set it in the server settings, then push again.",
   })),
   byCode(["BATCH_FEE_INVALID"], () => ({
-    title: "The batch fee is not valid",
-    fix: "Edit the batch and enter a fee greater than 0, then push again.",
+    title: "The batch fee is missing or not valid",
+    fix: "Edit the batch and enter the fee (0 if learners pay nothing), then push again.",
   })),
 
   // ---- Learner registration -----------------------------------------------------------------
@@ -148,9 +172,12 @@ const RULES: Rule[] = [
   })),
 
   // ---- Assessment and certificates ----------------------------------------------------------
-  byMessage(/batch is on stage\s*-\s*(\w+)/i, (m) => ({
+  byMessage(/batch is on stage\s*-\s*(\w+)/i, (m, input) => ({
     title: `NSDC_SIDH has already moved this batch on to the ${m?.[1] ?? "next"} stage`,
-    fix: "Assessment details can no longer be changed on NSDC_SIDH for this batch. If they are wrong, contact the NSDC_SIDH helpdesk.",
+    fix:
+      input.area === "enrollment"
+        ? "NSDC_SIDH no longer takes new learners for this batch. Ask the NSDC_SIDH helpdesk to reopen it for enrollment, or create a new batch for these learners."
+        : "Assessment details can no longer be changed on NSDC_SIDH for this batch. If they are wrong, contact the NSDC_SIDH helpdesk.",
   })),
   byMessage(/Training Status must be either Completed or Dropout/i, () => ({
     title: "Learners must be marked Completed or Dropped out first",
@@ -195,20 +222,29 @@ const RULES: Rule[] = [
     title: "The NSDC_SIDH connection is not set up on the server",
     fix: "Ask the administrator to fill in the SIDH settings on the server.",
   })),
-  byMessage(/csrf|Error in request/i, () => SIDH_SIGN_IN),
-  byCode(["SIDH_AUTH_FAILED", "SIDH_PRECONDITION_FAILED", "SIDH_CSRF_MISSING"], () => SIDH_SIGN_IN),
-  byMessage(/Bad Gateway|Service Temporarily Unavailable|Gateway Time-?out|Internal Server Error|closed network connection|timed? ?out|ECONNRESET|ECONNREFUSED|fetch failed|socket hang up/i, () => SIDH_DOWN),
-  byCode(["SIDH_SERVER_ERROR", "SYNC_PROCESSING_FAILED"], () => SIDH_DOWN),
+  byMessage(SIGN_IN_PATTERN, () => SIDH_SIGN_IN),
+  byCodeWithoutDetail(["SIDH_AUTH_FAILED", "SIDH_PRECONDITION_FAILED", "SIDH_CSRF_MISSING"], () => SIDH_SIGN_IN),
+  byMessage(OUTAGE_PATTERN, () => SIDH_DOWN),
+  byCodeWithoutDetail(["SIDH_SERVER_ERROR", "SYNC_PROCESSING_FAILED"], () => SIDH_DOWN),
   byCode(["SIDH_CONFLICT"], () => ({
     title: "NSDC_SIDH says this already exists",
     fix: "Find the existing record on the NSDC_SIDH portal and connect it here (Link existing NSDC_SIDH ID for learners, Link SIDH ID for batches).",
   })),
 ];
 
-const FALLBACK: ProblemExplanation = {
-  title: "NSDC_SIDH did not accept this",
-  fix: "Read the message from NSDC_SIDH below and correct the detail it points to, then try again. If it is unclear, send the message to the NSDC_SIDH helpdesk.",
-};
+const FALLBACK_FIX =
+  "Correct the detail the message points to, then try again. If it is unclear, send the message to the NSDC_SIDH helpdesk.";
+
+/** For messages no rule knows: put NSDC_SIDH's own words up front, since they are the only explanation there is. */
+function explainUnknown(message: string): ProblemExplanation {
+  const text = cleanProblemMessage(message);
+  if (!text) {
+    return { title: "NSDC_SIDH did not accept this", fix: "Try again. If it keeps failing, contact the NSDC_SIDH helpdesk." };
+  }
+
+  const quoted = text.length > 160 ? `${text.slice(0, 157)}…` : text;
+  return { title: `NSDC_SIDH replied: ${quoted}`, fix: FALLBACK_FIX, quotesMessage: text.length <= 160 };
+}
 
 /**
  * Returns null when there is no problem to explain. With `fallback: false`, also returns null for
@@ -228,7 +264,7 @@ export function explainSyncProblem(input: ProblemInput, options: { fallback?: bo
     }
   }
 
-  return options.fallback === false ? null : FALLBACK;
+  return options.fallback === false ? null : explainUnknown(message);
 }
 
 /** Strips HTML error pages down to their title, so raw gateway pages stay readable. */

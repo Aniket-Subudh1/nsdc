@@ -7,7 +7,7 @@ import {
   findSharedSidhIds,
 } from "@/lib/sync-problem-guide";
 
-const FALLBACK_TITLE = "NSDC_SIDH did not accept this";
+const isFallback = (title?: string) => !title || title === "NSDC_SIDH did not accept this" || title.startsWith("NSDC_SIDH replied:");
 
 // Every kind of reply NSDC_SIDH has actually sent back (numbers and IDs changed).
 const REAL_SIDH_REPLIES: Array<{ area: "registration" | "batch" | "enrollment" | "assessment" | "certificate"; message: string; title: RegExp }> = [
@@ -34,6 +34,7 @@ const REAL_SIDH_REPLIES: Array<{ area: "registration" | "batch" | "enrollment" |
   { area: "batch", message: "Invalid UserName or Password", title: /login saved on the server is wrong/ },
   { area: "batch", message: "Account Locked. Please Click on Forgot Password to unlock", title: /account used by the app is locked/ },
   { area: "assessment", message: "Training Status must be either Completed or Dropout", title: /Completed or Dropped out first/ },
+  { area: "batch", message: "Assessment Mode should not be modified while batch creating or updating", title: /does not accept this Assessment mode/ },
   { area: "enrollment", message: "<html><head><title>503 Service Temporarily Unavailable</title></head></html>", title: /not responding/ },
 ];
 
@@ -75,8 +76,37 @@ describe("explainSyncProblem", () => {
       "SIDH_CONFLICT",
     ];
     for (const code of codes) {
-      expect(explainSyncProblem({ code, message: "something" })?.title, code).not.toBe(FALLBACK_TITLE);
+      expect(isFallback(explainSyncProblem({ code, message: "" })?.title), code).toBe(false);
     }
+  });
+
+  it("does not call a rule NSDC_SIDH stated an outage, whatever status it came with", () => {
+    // NSDC_SIDH sent this with a 500, so it was filed as a server error and shown as "not responding".
+    const wrongMode = explainSyncProblem({
+      area: "batch",
+      code: "SIDH_SERVER_ERROR",
+      message: "Assessment Mode should not be modified while batch creating or updating",
+    });
+    expect(wrongMode?.title).toBe("NSDC_SIDH does not accept this Assessment mode for the course");
+    expect(wrongMode?.fix).toContain("set Assessment mode");
+    expect(wrongMode?.retriesAutomatically).toBeFalsy();
+
+    // An unfamiliar statement under a "retry" code is quoted, not replaced by a guess.
+    for (const code of ["SIDH_SERVER_ERROR", "SIDH_PRECONDITION_FAILED", "SYNC_PROCESSING_FAILED"]) {
+      const unknown = explainSyncProblem({ code, message: "Batch size exceeds the centre capacity" });
+      expect(unknown?.title, code).toBe("NSDC_SIDH replied: Batch size exceeds the centre capacity");
+      expect(unknown?.quotesMessage, code).toBe(true);
+    }
+
+    // With nothing specific said, the code still decides.
+    expect(explainSyncProblem({ code: "SIDH_SERVER_ERROR", message: "Internal Server Error" })?.title).toMatch(/not responding/);
+    expect(explainSyncProblem({ code: "SIDH_PRECONDITION_FAILED", message: "" })?.title).toMatch(/could not sign in/);
+  });
+
+  it("gives enrollment-specific advice when the batch has moved to a later stage", () => {
+    const message = "Not able to enroll and update assessment details as batch is on stage - placement";
+    expect(explainSyncProblem({ area: "enrollment", message })?.fix).toContain("no longer takes new learners");
+    expect(explainSyncProblem({ area: "assessment", message })?.fix).toContain("Assessment details can no longer be changed");
   });
 
   it("tells the batch-size and missing-ID waits apart", () => {
@@ -91,8 +121,9 @@ describe("explainSyncProblem", () => {
     ).toMatch(/not registered on NSDC_SIDH yet/);
   });
 
-  it("falls back to a general explanation for unknown portal messages, or to nothing when asked", () => {
-    expect(explainSyncProblem({ code: "SIDH_REQUEST_REJECTED", message: "Something new" })?.title).toBe(FALLBACK_TITLE);
+  it("quotes unknown portal messages, or returns nothing when asked", () => {
+    expect(explainSyncProblem({ code: "SIDH_REQUEST_REJECTED", message: "Something new" })?.title).toBe("NSDC_SIDH replied: Something new");
+    expect(explainSyncProblem({ code: "SOME_NEW_CODE" })?.title).toBe("NSDC_SIDH did not accept this");
     expect(explainSyncProblem({ message: "Select a batch first" }, { fallback: false })).toBeNull();
     expect(explainSyncProblem({})).toBeNull();
   });

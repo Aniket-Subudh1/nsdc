@@ -6,6 +6,7 @@ import {
   extractRemoteBatchId,
   extractRemoteCandidateId,
   extractRemoteEnrollmentId,
+  isPermanentSidhReply,
   SidhConnectorError,
 } from "@/lib/server/services/sidh-connector";
 
@@ -235,6 +236,81 @@ describe("SIDH connector", () => {
       code: "SIDH_CONFLICT",
       remoteBatchId: "3873236",
     });
+  });
+
+  const batchPayload = (assessmentMode: string) => ({
+    assessmentEndDate: "2026-02-05",
+    assessmentMode,
+    assessmentStartDate: "2026-02-05",
+    batchEndDate: "2026-02-01",
+    batchEndTime: "17:00",
+    batchFee: { totalFees: 1 },
+    batchName: "Bamboo Grower FY 26-27 B6",
+    batchStartDate: "2026-01-01",
+    batchStartTime: "09:00",
+    batchType: "Regular",
+    courseId: "FeeSchCor_96751",
+    createdSource: "Created for NSDC Academy Partners",
+    feePaidBy: "Self-Paid",
+    schemeId: "Scheme_2",
+    schemeReferenceId: "Scheme_2",
+    schemeType: "feeBased",
+    size: 5,
+    skillingcategory: { id: 1, name: "NSDC Market led programme", scheme: "Fee Based" },
+    tcId: "SIDH_TC_001",
+    trainingHoursPerDay: 8,
+    type: "Fee Based",
+  });
+
+  function signedInFetch(reply: Response) {
+    return vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { headers: { "x-csrf-token": "csrf-token" }, status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { headers: { "x-csrf-token": "login-csrf-token" }, status: 200 }))
+      .mockResolvedValueOnce(createJsonResponse({ publicKey: "test-public-key", secretKey: "test-secret" }))
+      .mockResolvedValueOnce(createJsonResponse({ accessToken: "access-token" }))
+      .mockResolvedValue(reply);
+  }
+
+  it("does not retry a rule SIDH reports with a server-error status", async () => {
+    // The real reply when a batch was sent with assessment mode "Third Party" for a "Self" course.
+    const fetchImpl = signedInFetch(
+      createJsonResponse({ message: "Assessment Mode should not be modified while batch creating or updating" }, { status: 500 }),
+    );
+    const connector = createSidhConnector({ env, fetchImpl });
+
+    await expect(
+      connector.createBatch({ attemptId: "batatt_mode", payload: batchPayload("Third Party"), syncJobId: "bsjob_mode" }),
+    ).rejects.toMatchObject({
+      code: "SIDH_REQUEST_REJECTED",
+      message: "Assessment Mode should not be modified while batch creating or updating",
+      retryable: false,
+    });
+  });
+
+  it("still retries a plain SIDH server error", async () => {
+    const fetchImpl = signedInFetch(createJsonResponse({ message: "Internal Server Error" }, { status: 500 }));
+    const connector = createSidhConnector({ env, fetchImpl });
+
+    await expect(
+      connector.createBatch({ attemptId: "batatt_500", payload: batchPayload("Self"), syncJobId: "bsjob_500" }),
+    ).rejects.toMatchObject({ code: "SIDH_SERVER_ERROR", retryable: true });
+  });
+
+  it("recognises the replies that can never succeed on a retry", () => {
+    for (const message of [
+      "Assessment Mode should not be modified while batch creating or updating",
+      "Training Status must be either Completed or Dropout",
+      "Not able to enroll and update assessment details as batch is on stage - placement",
+      'Error in creating batch - parsing time "09:00" as "2006-01-02T15:04:05Z07:00": cannot parse "09:00" as "2006"',
+      "The selected batch start date cannot be more than 30 days in the past",
+      "Error in finding Scheme with reference id:mongo: no documents in result",
+    ]) {
+      expect(isPermanentSidhReply(message), message).toBe(true);
+    }
+    for (const message of ["Internal Server Error", "expired auth", "Unauthorized : csrf", "", "Failed to update candidate - connection closed"]) {
+      expect(isPermanentSidhReply(message), message).toBe(false);
+    }
   });
 
   it("enrolls candidates against the documented SIDH enrollment endpoint", async () => {

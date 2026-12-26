@@ -40,10 +40,11 @@ export type SidhBatchPayloadSource = {
 
 export const MIN_ASSESSMENT_DAYS_AFTER_BATCH_END = 1;
 export const MIN_ASSESSMENT_DATE_ERROR = "Assessment date must be at least 1 day after the batch end date";
-export const BATCH_FEE_MIN_ERROR = "Batch fee must be greater than 0";
+export const BATCH_FEE_MIN_ERROR = "Enter the batch fee: 0 if learners pay nothing, otherwise the amount in rupees";
 
+/** A fee of 0 is allowed (learners pay nothing); it only has to be stated, never negative. */
 export function isValidBatchFee(fee?: number | null): fee is number {
-  return typeof fee === "number" && Number.isFinite(fee) && fee > 0;
+  return typeof fee === "number" && Number.isFinite(fee) && fee >= 0;
 }
 
 export function assertValidBatchFee(fee?: number | null): asserts fee is number {

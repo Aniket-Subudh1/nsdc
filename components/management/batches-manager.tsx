@@ -450,6 +450,11 @@ function canPushEnrollments(batch: Pick<BatchDetail, "sidhBatchId" | "candidates
   return Boolean(batch.sidhBatchId) && batch.candidates.some((candidate) => candidate.enrollmentStatus !== "synced");
 }
 
+/** True when a fee was typed in, or the course carries its own price. A blank fee must not go out as 0. */
+function hasStatedBatchFee(fee: string | number | null | undefined, coursePrice?: number | null) {
+  return String(fee ?? "").trim() !== "" || Boolean(coursePrice);
+}
+
 function resolveFormBatchSize(size: string) {
   const parsed = Number(size);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_BATCH_SIZE;
@@ -484,7 +489,7 @@ function detailToForm(detail: BatchDetail, enums?: ReferenceData["enums"]): Batc
     createdSource: getSidhBatchFieldDefault("createdSource", enums, detail.sidhCreatedSource),
     endDate: detail.endDate ?? "",
     endTime: detail.endTime,
-    fee: String(detail.fee ?? 0),
+    fee: String(detail.fee ?? ""),
     feePaidBy: getSidhBatchFieldDefault("feePaidBy", enums, detail.sidhFeePaidBy),
     size: String(detail.batchSize ?? DEFAULT_BATCH_SIZE),
     startDate: detail.startDate ?? "",
@@ -576,7 +581,7 @@ function applyMasterDataDefaults(
     batchType: sidhFields.batchType,
     categoryType: sidhFields.categoryType,
     createdSource: sidhFields.createdSource,
-    fee: next.fee || String(course.price ?? 0),
+    fee: next.fee || (course.price ? String(course.price) : ""),
     feePaidBy: sidhFields.feePaidBy,
     tpId: sidhFields.tpId,
     trainingHoursPerDay: next.trainingHoursPerDay || String(course.trainingPerDayHours || 8),
@@ -595,7 +600,8 @@ function applyCourseDefaults(course: CourseOption, startDate: string, current: B
     courseId: course.courseId,
     endDate,
     assessmentDate: resolveAssessmentDate(endDate, current.assessmentDate),
-    fee: current.fee || String(course.price ?? 0),
+    // A zero fee is never filled in silently: the fee goes to NSDC_SIDH and cannot be changed after the push.
+    fee: current.fee || (course.price ? String(course.price) : ""),
     size: current.size || String(DEFAULT_BATCH_SIZE),
     trainingHoursPerDay: current.trainingHoursPerDay || String(course.trainingPerDayHours || 8),
   };
@@ -1144,6 +1150,8 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     : null;
   const selectedScheme = selectedSchemeId ? schemeMap.get(selectedSchemeId) : undefined;
   const selectedProgram = selectedCourse?.programIds[0] ? programMap.get(selectedCourse.programIds[0]) : undefined;
+  // The mode NSDC_SIDH holds for the course, as recorded on its programme (or scheme) in Master data.
+  const expectedAssessmentMode = selectedProgram?.assessmentMode?.trim() || selectedScheme?.assessmentMode?.trim() || "";
 
   const sidhPayloadPreview = useMemo(() => {
     if (!selectedCourse || !batchForm.startDate || !batchForm.endDate) {
@@ -1155,6 +1163,9 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       return null;
     }
 
+    if (!hasStatedBatchFee(batchForm.fee, selectedCourse.price)) {
+      return null;
+    }
     const fee = Number(batchForm.fee || selectedCourse.price || 0);
     if (!isValidBatchFee(fee)) {
       return null;
@@ -2200,7 +2211,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     }
 
     const batchFee = Number(batchForm.fee || selectedCourse?.price || 0);
-    if (!isValidBatchFee(batchFee)) {
+    if (!hasStatedBatchFee(batchForm.fee, selectedCourse?.price) || !isValidBatchFee(batchFee)) {
       return BATCH_FEE_MIN_ERROR;
     }
 
@@ -2979,7 +2990,15 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
         </div>
         <div className="space-y-2">
           <Label htmlFor="fee">Batch fee (₹)</Label>
-          <Input id="fee" min={1} type="number" value={batchForm.fee} onChange={(event) => updateBatchForm({ fee: event.target.value })} />
+          <Input
+            id="fee"
+            min={0}
+            placeholder="0 if learners pay nothing"
+            type="number"
+            value={batchForm.fee}
+            onChange={(event) => updateBatchForm({ fee: event.target.value })}
+          />
+          <p className="text-xs text-slate-500">Sent to NSDC_SIDH with the batch and cannot be changed after the push.</p>
         </div>
         <div className="space-y-2">
           <Label htmlFor="tpId">Training partner ID</Label>
@@ -3007,6 +3026,21 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                 </option>
               ))}
             </FieldSelect>
+            {expectedAssessmentMode && batchForm.assessmentMode !== expectedAssessmentMode ? (
+              <p role="alert" className="text-xs font-medium text-rose-700">
+                This course&apos;s programme uses &quot;{expectedAssessmentMode}&quot;. NSDC_SIDH fixes the assessment mode per course and
+                rejects a batch sent with a different one.{" "}
+                <button
+                  type="button"
+                  className="underline"
+                  onClick={() => updateBatchForm({ assessmentMode: expectedAssessmentMode })}
+                >
+                  Use {expectedAssessmentMode}
+                </button>
+              </p>
+            ) : expectedAssessmentMode ? (
+              <p className="text-xs text-slate-500">Set by the course&apos;s programme. NSDC_SIDH rejects a different one.</p>
+            ) : null}
           </div>
           <div className="space-y-2">
             <Label htmlFor="batchType">Batch type</Label>

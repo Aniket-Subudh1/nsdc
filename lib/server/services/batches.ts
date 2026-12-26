@@ -38,7 +38,13 @@ import {
   getPermissionsForRoles,
 } from "@/lib/server/rbac";
 import { isTrainingPartnerId, resolveSidhBatchId } from "@/lib/server/sidh-payload";
-import { assertValidBatchFee, buildSidhBatchPayload, resolveSidhBatchFieldSelection } from "@/lib/sidh-batch-payload";
+import {
+  assertValidBatchFee,
+  BATCH_FEE_MIN_ERROR,
+  buildSidhBatchPayload,
+  isValidBatchFee,
+  resolveSidhBatchFieldSelection,
+} from "@/lib/sidh-batch-payload";
 import { writeAuditLog } from "@/lib/server/services/audit";
 import { createSidhConnector, SidhConnectorError } from "@/lib/server/services/sidh-connector";
 import {
@@ -1244,8 +1250,8 @@ function updateLastAttempt(state: QueuedSyncState, patch: Partial<SyncAttempt>) 
 async function validateBatchSyncEligibility(batch: ServiceBatch) {
   ensureCenterAssignedForSync(batch.centerId, batch.syncEnabled);
 
-  if (!batch.fee || batch.fee <= 0) {
-    throw new ApiError(400, "BATCH_FEE_INVALID", "Batch fee must be greater than 0");
+  if (!isValidBatchFee(batch.fee)) {
+    throw new ApiError(400, "BATCH_FEE_INVALID", BATCH_FEE_MIN_ERROR);
   }
 
   return validateBatchMasterData({
@@ -1324,7 +1330,7 @@ export async function createBatch(actor: AuthSession, input: CreateBatchInput, r
   try {
     assertValidBatchFee(input.fee);
   } catch (error) {
-    throw new ApiError(400, "BATCH_FEE_INVALID", error instanceof Error ? error.message : "Batch fee must be greater than 0");
+    throw new ApiError(400, "BATCH_FEE_INVALID", error instanceof Error ? error.message : BATCH_FEE_MIN_ERROR);
   }
 
   const centerId = normalizeString(input.centerId) || UNASSIGNED_CENTER_ID;
@@ -1493,7 +1499,7 @@ export async function updateBatch(actor: AuthSession, batchId: string, input: Up
     try {
       assertValidBatchFee(input.fee);
     } catch (error) {
-      throw new ApiError(400, "BATCH_FEE_INVALID", error instanceof Error ? error.message : "Batch fee must be greater than 0");
+      throw new ApiError(400, "BATCH_FEE_INVALID", error instanceof Error ? error.message : BATCH_FEE_MIN_ERROR);
     }
   }
 

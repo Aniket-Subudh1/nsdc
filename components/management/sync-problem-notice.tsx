@@ -26,7 +26,7 @@ export function SyncProblemNotice({ area, className, code, message, variant = "b
   }
 
   const details = cleanProblemMessage(message);
-  const showDetails = Boolean(details) && details !== explanation.title;
+  const showDetails = Boolean(details) && details !== explanation.title && !explanation.quotesMessage;
   const waiting = Boolean(explanation.retriesAutomatically);
 
   if (variant === "inline") {
@@ -77,7 +77,7 @@ export function toastSyncProblem(message: string, area?: ProblemArea) {
   }
 
   toast.error(explanation.title, {
-    description: `${explanation.fix} Details: ${cleanProblemMessage(message)}`,
+    description: explanation.quotesMessage ? explanation.fix : `${explanation.fix} Details: ${cleanProblemMessage(message)}`,
     duration: 15000,
   });
 }

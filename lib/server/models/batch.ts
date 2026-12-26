@@ -71,9 +71,10 @@ const batchSchema = new mongoose.Schema(
       type: Number,
       default: 8,
     },
+    // 0 when learners pay nothing.
     fee: {
       type: Number,
-      min: 1,
+      min: 0,
     },
     status: {
       type: String,

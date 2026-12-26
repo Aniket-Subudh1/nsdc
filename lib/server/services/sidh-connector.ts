@@ -613,6 +613,25 @@ async function logTransaction(input: {
   });
 }
 
+/**
+ * NSDC_SIDH reports some broken rules with a 412 or 5xx status, which normally mean "temporary,
+ * try again". These replies will never succeed on a retry: the data has to change first. Retrying
+ * only delays the message and keeps the record locked, so they are treated as final rejections.
+ * Each pattern is a reply NSDC_SIDH has actually sent.
+ */
+const PERMANENT_REPLY_PATTERNS = [
+  /should not be modified/i, // 500 "Assessment Mode should not be modified while batch creating or updating"
+  /must be either/i, // 500 "Training Status must be either Completed or Dropout"
+  /batch is on stage/i, // 500 "Not able to enroll and update assessment details as batch is on stage - placement"
+  /parsing time|cannot parse/i, // 400/500: a date or time NSDC_SIDH could not read
+  /cannot be more than \d+ days in the past/i, // 412 "The selected batch start date cannot be more than 30 days in the past"
+  /finding Scheme with reference id/i, // 412 "Error in finding Scheme with reference id:mongo: no documents in result"
+];
+
+export function isPermanentSidhReply(message: string) {
+  return PERMANENT_REPLY_PATTERNS.some((pattern) => pattern.test(message));
+}
+
 function classifyError(responseStatus: number, responseBody: unknown, fallbackMessage: string, operation?: string) {
   const remoteCandidateId = extractRemoteCandidateId(responseBody);
   const remoteBatchId = extractRemoteBatchId(responseBody);
@@ -656,7 +675,7 @@ function classifyError(responseStatus: number, responseBody: unknown, fallbackMe
     });
   }
 
-  if (responseStatus === 412) {
+  if (responseStatus === 412 && !isPermanentSidhReply(fallbackMessage)) {
     return new SidhConnectorError({
       code: "SIDH_PRECONDITION_FAILED",
       message: fallbackMessage,
@@ -676,7 +695,7 @@ function classifyError(responseStatus: number, responseBody: unknown, fallbackMe
     });
   }
 
-  if (responseStatus >= 500) {
+  if (responseStatus >= 500 && !isPermanentSidhReply(fallbackMessage)) {
     return new SidhConnectorError({
       code: "SIDH_SERVER_ERROR",
       message: fallbackMessage,

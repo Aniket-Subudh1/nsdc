@@ -168,7 +168,27 @@ describe("SIDH batch payload builder", () => {
     ).toBe("Scheme_2");
   });
 
-  it("rejects zero batch fee when building the SIDH payload", () => {
+  const zeroFeeSource = (fee: number) =>
+    ({
+      assessmentDate: "2026-11-25",
+      batchName: "Retail Batch 2026-06-11",
+      batchSize: 25,
+      course: { sidhCourseId: "FeeSchCor_48128", trainingPerDayHours: 8 },
+      endDate: "2026-11-25",
+      endTime: "17:00",
+      fee,
+      scheme: { sidhSchemeId: "Scheme_2", sidhSchemeReferenceId: "Scheme_2", sidhSchemeType: "feeBased" },
+      startDate: "2026-06-11",
+      startTime: "09:00",
+      tcId: "TC164648",
+    }) as const;
+
+  it("sends a zero batch fee when learners pay nothing", () => {
+    expect(buildSidhBatchPayload(zeroFeeSource(0)).batchFee).toEqual({ totalFees: 0 });
+  });
+
+  it("rejects a missing or negative batch fee when building the SIDH payload", () => {
+    expect(() => buildSidhBatchPayload(zeroFeeSource(-1))).toThrow("Enter the batch fee");
     expect(() =>
       buildSidhBatchPayload({
         assessmentDate: "2026-11-25",
@@ -180,7 +200,7 @@ describe("SIDH batch payload builder", () => {
         },
         endDate: "2026-11-25",
         endTime: "17:00",
-        fee: 0,
+        fee: null,
         scheme: {
           sidhSchemeId: "Scheme_2",
           sidhSchemeReferenceId: "Scheme_2",
@@ -190,7 +210,7 @@ describe("SIDH batch payload builder", () => {
         startTime: "09:00",
         tcId: "TC164648",
       }),
-    ).toThrow("Batch fee must be greater than 0");
+    ).toThrow("Enter the batch fee");
   });
 
   it("calculates end date from course duration", () => {

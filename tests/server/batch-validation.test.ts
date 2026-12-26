@@ -130,28 +130,26 @@ describe("batch validation", () => {
     ).toThrow("Batch start date must be before end date");
   });
 
-  it("rejects zero batch fee on create", () => {
-    expect(() =>
-      createBatchSchema.parse({
-        batchCode: "B-004",
-        batchName: "Retail Batch",
-        centerId: "tc_001",
-        courseId: "course_001",
-        schemeId: "scheme_001",
-        startDate: "2026-01-01",
-        endDate: "2026-02-01",
-        assessmentDate: "2026-02-15",
-        fee: 0,
-      }),
-    ).toThrow("Batch fee must be greater than 0");
+  const batchWithFee = (fee: number) => ({
+    batchCode: "B-004",
+    batchName: "Retail Batch",
+    centerId: "tc_001",
+    courseId: "course_001",
+    schemeId: "scheme_001",
+    startDate: "2026-01-01",
+    endDate: "2026-02-01",
+    assessmentDate: "2026-02-15",
+    fee,
   });
 
-  it("rejects zero batch fee on update", () => {
-    expect(() =>
-      updateBatchSchema.parse({
-        fee: 0,
-      }),
-    ).toThrow("Batch fee must be greater than 0");
+  it("accepts a zero batch fee, for batches where learners pay nothing", () => {
+    expect(createBatchSchema.parse(batchWithFee(0)).fee).toBe(0);
+    expect(updateBatchSchema.parse({ fee: 0 }).fee).toBe(0);
+  });
+
+  it("rejects a negative batch fee", () => {
+    expect(() => createBatchSchema.parse(batchWithFee(-1))).toThrow("Enter the batch fee");
+    expect(() => updateBatchSchema.parse({ fee: -1 })).toThrow("Enter the batch fee");
   });
 });
 

@@ -16,8 +16,11 @@ import { toast } from "sonner";
 import { Label } from "@/components/ui/label";
 import { apiFetch, ClientApiError } from "@/lib/client/api";
 import { fetchAllPages } from "@/lib/client/use-api-swr";
-import { toastSyncProblem } from "@/components/management/sync-problem-notice";
+import { SyncProblemNotice, toastSyncProblem } from "@/components/management/sync-problem-notice";
+import { TablePager, usePagedRows } from "@/components/management/table-pager";
 import { usePortalOptions } from "@/lib/client/use-portal-options";
+import { MAX_CERTIFICATES_PER_ZIP, unpackCertificateFailures } from "@/lib/certificate-zip";
+import { forEachPooled } from "@/lib/for-each-pooled";
 import { cn } from "@/lib/utils";
 
 type CertificateGenerationManagerProps = {
@@ -64,6 +67,8 @@ type CandidateCertificateRow = {
   candidateName: string | null;
   enrollmentStatus: string;
   generated: boolean;
+  /** Why the last try for this learner did not work. */
+  problem: string | null;
   selected: boolean;
   sidhCandidateId: string | null;
   trainingStatus: string | null;
@@ -82,6 +87,8 @@ const portalContent = {
   },
 } as const;
 
+const CERTIFICATES_AT_ONCE = 5;
+
 const CERTIFICATE_TYPES = [
   { label: "External certificate", value: "externalcertificate" },
   { label: "Mark sheet", value: "marksheet" },
@@ -89,11 +96,13 @@ const CERTIFICATE_TYPES = [
 
 function FieldSelect({
   children,
+  disabled,
   id,
   onChange,
   value,
 }: {
   children: React.ReactNode;
+  disabled?: boolean;
   id: string;
   onChange: (value: string) => void;
   value: string;
@@ -101,7 +110,8 @@ function FieldSelect({
   return (
     <select
       id={id}
-      className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 outline-none transition focus:border-sky-300 focus:bg-white focus:ring-2 focus:ring-sky-100"
+      disabled={disabled}
+      className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 outline-none transition focus:border-sky-300 focus:bg-white focus:ring-2 focus:ring-sky-100 disabled:opacity-60"
       value={value}
       onChange={(event) => onChange(event.target.value)}
     >
@@ -164,26 +174,25 @@ async function downloadCertificateFile(batchId: string, candidateId: string, typ
   triggerBrowserDownload(await response.blob(), fileNameFromDisposition(response, "certificate.pdf"));
 }
 
-async function downloadCertificatesZip(batchId: string, type: string, candidateIds?: string[]) {
-  const params = new URLSearchParams({ type });
-  if (candidateIds?.length) {
-    params.set("candidateIds", candidateIds.join(","));
-  }
-
-  const response = await fetch(`/api/v1/batches/${batchId}/certificates/zip?${params.toString()}`, {
+async function downloadCertificatesZip(batchId: string, type: string, candidateIds: string[], partLabel: string) {
+  const response = await fetch(`/api/v1/batches/${batchId}/certificates/zip`, {
+    body: JSON.stringify({ candidateIds, type }),
     credentials: "include",
+    headers: { "content-type": "application/json" },
+    method: "POST",
   });
 
   if (!response.ok) {
-    const payload = (await response.json().catch(() => null)) as { message?: string } | null;
-    throw new ClientApiError(payload?.message ?? "Unable to download certificates", response.status);
+    const payload = (await response.json().catch(() => null)) as { errorCode?: string; message?: string } | null;
+    throw new ClientApiError(payload?.message ?? "Unable to download certificates", response.status, payload?.errorCode);
   }
 
-  triggerBrowserDownload(await response.blob(), fileNameFromDisposition(response, "certificates.zip"));
+  const fileName = fileNameFromDisposition(response, "certificates.zip").replace(/\.zip$/, `${partLabel}.zip`);
+  triggerBrowserDownload(await response.blob(), fileName);
 
   return {
     downloadedCount: Number(response.headers.get("x-certificate-downloaded-count") ?? 0),
-    failedCount: Number(response.headers.get("x-certificate-failed-count") ?? 0),
+    failures: unpackCertificateFailures(response.headers.get("x-certificate-failures")),
   };
 }
 
@@ -208,6 +217,9 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [isBulkGenerating, setIsBulkGenerating] = useState(false);
   const [isDownloadingZip, setIsDownloadingZip] = useState(false);
+  /** What the running download or generation has done so far. */
+  const [progress, setProgress] = useState("");
+  const [showOnlyProblems, setShowOnlyProblems] = useState(false);
 
   const selectedBatch = useMemo(
     () => batches.find((batch) => batch.batchId === selectedBatchId) ?? null,
@@ -217,6 +229,16 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
   const courseMap = useMemo(() => new Map(courses.map((course) => [course.courseId, course])), [courses]);
   const selectedRows = useMemo(() => rows.filter((row) => row.selected && row.sidhCandidateId), [rows]);
   const downloadableRows = useMemo(() => rows.filter((row) => row.sidhCandidateId), [rows]);
+  const problemRows = useMemo(() => rows.filter((row) => row.problem), [rows]);
+  const listedRows = showOnlyProblems && problemRows.length > 0 ? problemRows : rows;
+  const paging = usePagedRows(listedRows.length);
+  const shownRows = listedRows.slice(paging.start, paging.end);
+  const isWorking = isBulkGenerating || isDownloadingZip;
+
+  /** Notes per learner what went wrong, or that it no longer does. */
+  function noteProblems(changes: Map<string, string | null>) {
+    setRows((current) => current.map((row) => (changes.has(row.candidateId) ? { ...row, problem: changes.get(row.candidateId) ?? null } : row)));
+  }
 
   async function loadBatches() {
     loadState.begin();
@@ -248,6 +270,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
           candidateName: candidate.candidateName,
           enrollmentStatus: candidate.enrollmentStatus,
           generated: false,
+          problem: null,
           selected: Boolean(candidate.sidhCandidateId) && candidate.enrollmentStatus === "synced",
           sidhCandidateId: candidate.sidhCandidateId,
           trainingStatus: candidate.trainingStatus,
@@ -296,7 +319,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
         method: "POST",
       });
       setRows((current) =>
-        current.map((row) => (row.candidateId === candidate.candidateId ? { ...row, generated: true } : row)),
+        current.map((row) => (row.candidateId === candidate.candidateId ? { ...row, generated: true, problem: null } : row)),
       );
       toast.success(`Certificate generation requested for ${candidate.candidateName ?? candidate.sidhCandidateId}`);
     } catch (error) {
@@ -321,6 +344,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
 
     try {
       await downloadCertificateFile(selectedBatchId, candidate.sidhCandidateId, certificateType);
+      noteProblems(new Map([[candidate.candidateId, null]]));
       toast.success(`Download started for ${candidate.candidateName ?? candidate.sidhCandidateId}`);
     } catch (error) {
       toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to download certificate", "certificate");
@@ -336,40 +360,43 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
     }
 
     setIsBulkGenerating(true);
-    let successCount = 0;
-    const failureMessages: string[] = [];
+    const failures = new Map<string, string>();
+    let finished = 0;
 
-    for (const candidate of selectedRows) {
+    await forEachPooled(selectedRows, CERTIFICATES_AT_ONCE, async (candidate) => {
       try {
         await apiFetch(`/api/v1/batches/${selectedBatchId}/certificates`, {
           body: JSON.stringify({ candidateId: candidate.sidhCandidateId }),
           method: "POST",
         });
-        successCount += 1;
         setRows((current) =>
-          current.map((row) => (row.candidateId === candidate.candidateId ? { ...row, generated: true } : row)),
+          current.map((row) => (row.candidateId === candidate.candidateId ? { ...row, generated: true, problem: null } : row)),
         );
       } catch (error) {
-        // Continue with remaining learners; the first reason is explained below.
-        failureMessages.push(error instanceof ClientApiError ? error.message : "Unable to generate certificate");
+        const message = error instanceof ClientApiError ? error.message : "Unable to generate certificate";
+        failures.set(candidate.candidateId, message);
+        noteProblems(new Map([[candidate.candidateId, message]]));
       }
-    }
+      finished += 1;
+      setProgress(`${finished} of ${selectedRows.length}`);
+    });
 
     setIsBulkGenerating(false);
+    setProgress("");
+    reportBulkResult("generated", selectedRows.length - failures.size, [...failures.values()]);
+  }
 
-    if (successCount === selectedRows.length) {
-      toast.success(`Certificate generation requested for ${successCount} learner(s)`);
+  /** The learners concerned are marked in the list with their own reason; this names the first one. */
+  function reportBulkResult(done: "downloaded" | "generated", doneCount: number, reasons: string[]) {
+    if (reasons.length === 0) {
+      toast.success(`${doneCount} certificate${doneCount === 1 ? "" : "s"} ${done}`);
       return;
     }
-
+    setShowOnlyProblems(true);
     toast.warning(
-      successCount > 0
-        ? `Generated ${successCount} of ${selectedRows.length} certificates. ${selectedRows.length - successCount} failed; the reason is shown next.`
-        : `None of the ${selectedRows.length} certificates could be generated; the reason is shown next.`,
+      `${doneCount > 0 ? `${doneCount} certificate${doneCount === 1 ? "" : "s"} ${done}` : `No certificate was ${done}`}. ${reasons.length} did not work; the list shows who and why.`,
     );
-    if (failureMessages[0]) {
-      toastSyncProblem(failureMessages[0], "certificate");
-    }
+    toastSyncProblem(reasons[0], "certificate");
   }
 
   async function handleDownloadZip() {
@@ -388,22 +415,42 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
     }
 
     setIsDownloadingZip(true);
+    const partCount = Math.ceil(downloadableRows.length / MAX_CERTIFICATES_PER_ZIP);
+    const reasonBySidhId = new Map<string, string>();
+    let downloadedCount = 0;
 
-    try {
-      const result = await downloadCertificatesZip(selectedBatchId, certificateType);
-
-      if (result.failedCount > 0) {
-        toast.warning(
-          `Downloaded ${result.downloadedCount} certificate(s). ${result.failedCount} could not be fetched from SIDH.`,
+    for (let part = 0; part < partCount; part += 1) {
+      const learners = downloadableRows.slice(part * MAX_CERTIFICATES_PER_ZIP, (part + 1) * MAX_CERTIFICATES_PER_ZIP);
+      setProgress(partCount > 1 ? `file ${part + 1} of ${partCount}` : "");
+      try {
+        const result = await downloadCertificatesZip(
+          selectedBatchId,
+          certificateType,
+          learners.map((learner) => learner.sidhCandidateId as string),
+          partCount > 1 ? `_${part + 1}_of_${partCount}` : "",
         );
-      } else {
-        toast.success(`Downloaded ${result.downloadedCount} certificate(s) as a ZIP`);
+        downloadedCount += result.downloadedCount;
+        for (const failure of result.failures) {
+          reasonBySidhId.set(failure.sidhCandidateId, failure.message);
+        }
+      } catch (error) {
+        const message = error instanceof ClientApiError ? error.message : "Unable to download certificates";
+        // "None of these learners has one" says nothing about the next hundred; anything else would only repeat itself.
+        const stops = !(error instanceof ClientApiError && error.code === "CERTIFICATE_ZIP_EMPTY");
+        const affected = stops ? downloadableRows.slice(part * MAX_CERTIFICATES_PER_ZIP) : learners;
+        for (const learner of affected) {
+          reasonBySidhId.set(learner.sidhCandidateId as string, message);
+        }
+        if (stops) {
+          break;
+        }
       }
-    } catch (error) {
-      toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to download certificates", "certificate");
-    } finally {
-      setIsDownloadingZip(false);
     }
+
+    noteProblems(new Map(downloadableRows.map((row) => [row.candidateId, reasonBySidhId.get(row.sidhCandidateId as string) ?? null])));
+    setIsDownloadingZip(false);
+    setProgress("");
+    reportBulkResult("downloaded", downloadedCount, [...reasonBySidhId.values()]);
   }
 
   if (loadState.isInitialLoading) {
@@ -438,7 +485,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
         <ol className="mt-2 list-decimal space-y-1 pl-5 text-xs sm:text-sm">
           <li>Submit assessment data from the Assessment Update page.</li>
           <li>Generate certificates here once SIDH accepts the assessment records.</li>
-          <li>Download one PDF or all certificates in a ZIP named like Aniket_Can_41422.</li>
+          <li>Download one PDF, or all certificates as ZIP files.</li>
         </ol>
       </section>
 
@@ -446,7 +493,16 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
           <div className="space-y-2">
             <Label htmlFor="batchId">Training batch</Label>
-            <FieldSelect id="batchId" value={selectedBatchId} onChange={setSelectedBatchId}>
+            <FieldSelect
+              id="batchId"
+              disabled={isWorking}
+              value={selectedBatchId}
+              onChange={(value) => {
+                setSelectedBatchId(value);
+                setShowOnlyProblems(false);
+                paging.setPage(1);
+              }}
+            >
               <option value="">Select a batch with enrolled learners</option>
               {batches.map((batch) => {
                 const course = courseMap.get(batch.courseId);
@@ -464,6 +520,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
             <Label htmlFor="certificateType">Download document type</Label>
             <FieldSelect
               id="certificateType"
+              disabled={isWorking}
               value={certificateType}
               onChange={(value) => setCertificateType(value as (typeof CERTIFICATE_TYPES)[number]["value"])}
             >
@@ -492,30 +549,55 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
               <p className="text-xs text-slate-500">
                 Generate certificates, then download one PDF or every issued file in a ZIP named like
                 Aniket_Can_41422.
+                {downloadableRows.length > MAX_CERTIFICATES_PER_ZIP
+                  ? ` This batch comes as ${Math.ceil(downloadableRows.length / MAX_CERTIFICATES_PER_ZIP)} ZIP files of up to ${MAX_CERTIFICATES_PER_ZIP} certificates. Allow several downloads if the browser asks, and keep this page open.`
+                  : ""}
               </p>
             </div>
             <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
               <button
                 type="button"
-                disabled={isDownloadingZip || downloadableRows.length === 0 || !selectedBatch?.sidhBatchId}
+                disabled={isWorking || downloadableRows.length === 0 || !selectedBatch?.sidhBatchId}
                 onClick={() => void handleDownloadZip()}
                 className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60 sm:w-auto"
               >
                 {isDownloadingZip ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconDownload className="h-4 w-4" />}
-                Download all (ZIP){downloadableRows.length > 0 ? ` (${downloadableRows.length})` : ""}
+                {isDownloadingZip && progress ? `Downloading ${progress}` : `Download all (ZIP)${downloadableRows.length > 0 ? ` (${downloadableRows.length})` : ""}`}
               </button>
               <button
                 type="button"
-                disabled={isBulkGenerating || selectedRows.length === 0}
+                disabled={isWorking || selectedRows.length === 0}
                 onClick={() => void handleBulkGenerate()}
                 className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60 sm:w-auto"
               >
                 {isBulkGenerating ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconSparkles className="h-4 w-4" />}
-                Generate {selectedRows.length > 0 ? selectedRows.length : ""} certificate(s)
+                {isBulkGenerating && progress ? `Generating ${progress}` : `Generate ${selectedRows.length > 0 ? selectedRows.length : ""} certificate(s)`}
               </button>
             </div>
           </div>
 
+          {problemRows.length > 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-100 bg-rose-50 px-4 py-2.5 text-sm text-rose-900 sm:px-5">
+              <span>
+                {problemRows.length} learner{problemRows.length === 1 ? "" : "s"} without a certificate. The reason is under each name.
+              </span>
+              <label className="flex items-center gap-2 text-xs font-medium">
+                <input
+                  type="checkbox"
+                  checked={showOnlyProblems}
+                  onChange={(event) => {
+                    setShowOnlyProblems(event.target.checked);
+                    if (event.target.checked) {
+                      // Generate then works on the learners in view, not on everyone.
+                      setRows((current) => current.map((row) => ({ ...row, selected: Boolean(row.problem) })));
+                    }
+                    paging.setPage(1);
+                  }}
+                />
+                Show only these
+              </label>
+            </div>
+          ) : null}
           {isLoadingCandidates ? (
             <div className="flex items-center justify-center py-16 text-slate-400">
               <IconLoader2 className="h-6 w-6 animate-spin" />
@@ -544,7 +626,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {rows.map((row) => (
+                    {shownRows.map((row) => (
                       <tr key={row.candidateId} className="hover:bg-slate-50/60">
                         <td className="px-4 py-3">
                           <input
@@ -566,6 +648,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
                           {row.generated ? (
                             <p className="text-xs font-medium text-emerald-700">Generation requested</p>
                           ) : null}
+                          {row.problem ? <SyncProblemNotice area="certificate" className="mt-1" message={row.problem} variant="inline" /> : null}
                         </td>
                         <td className="px-4 py-3 text-slate-600">{row.sidhCandidateId ?? "—"}</td>
                         <td className="px-4 py-3">
@@ -576,7 +659,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
                           <div className="flex flex-wrap items-center justify-end gap-1.5">
                             <button
                               type="button"
-                              disabled={!row.sidhCandidateId || generatingId === row.candidateId}
+                              disabled={!row.sidhCandidateId || isWorking || generatingId === row.candidateId}
                               onClick={() => void handleGenerate(row)}
                               className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-sky-200 bg-sky-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-50 sm:px-3"
                             >
@@ -589,7 +672,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
                             </button>
                             <button
                               type="button"
-                              disabled={!row.sidhCandidateId || downloadingId === row.candidateId}
+                              disabled={!row.sidhCandidateId || isWorking || downloadingId === row.candidateId}
                               onClick={() => void handleDownload(row)}
                               className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 sm:px-3"
                             >
@@ -609,7 +692,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
               </div>
 
               <div className="space-y-2 p-3 xl:hidden">
-                {rows.map((row) => (
+                {shownRows.map((row) => (
                   <div key={row.candidateId} className="rounded-2xl border border-slate-200 bg-white p-3">
                     <div className="flex items-start justify-between gap-2">
                       <div>
@@ -618,10 +701,11 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
                       </div>
                       <StatusBadge tone={enrollmentTone(row.enrollmentStatus)} value={row.enrollmentStatus} />
                     </div>
+                    {row.problem ? <SyncProblemNotice area="certificate" className="mt-2 max-w-none" message={row.problem} variant="inline" /> : null}
                     <div className="mt-2 flex flex-wrap gap-1.5">
                       <button
                         type="button"
-                        disabled={!row.sidhCandidateId || generatingId === row.candidateId}
+                        disabled={!row.sidhCandidateId || isWorking || generatingId === row.candidateId}
                         onClick={() => void handleGenerate(row)}
                         className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-sky-200 bg-sky-600 px-3 py-1.5 text-xs font-medium text-white"
                       >
@@ -629,7 +713,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
                       </button>
                       <button
                         type="button"
-                        disabled={!row.sidhCandidateId || downloadingId === row.candidateId}
+                        disabled={!row.sidhCandidateId || isWorking || downloadingId === row.candidateId}
                         onClick={() => void handleDownload(row)}
                         className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700"
                       >
@@ -639,6 +723,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
                   </div>
                 ))}
               </div>
+              <TablePager paging={paging} />
             </>
           )}
         </section>

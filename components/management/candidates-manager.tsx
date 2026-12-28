@@ -210,6 +210,8 @@ type ImportJobRecord = {
   importJobId: string;
   invalidRows: number;
   programId: string;
+  /** Rows that were ready but could not be saved; each has its reason. */
+  skippedRows: number;
   status: string;
   totalRows: number;
   validRows: number;
@@ -236,7 +238,7 @@ type PagedImportRows = {
   total: number;
 };
 
-type ImportRowStatusFilter = "" | "duplicate" | "invalid" | "valid";
+type ImportRowStatusFilter = "" | "committed" | "duplicate" | "invalid" | "skipped" | "valid";
 
 type ImportReferenceFilters = {
   courseName: string;
@@ -331,15 +333,12 @@ function formatImportError(error: { field?: string; message: string }) {
   return fieldLabel ? `${fieldLabel}: ${message}` : message;
 }
 
-function formatImportDisplayRowNumber(rowNumber: number) {
-  // Spreadsheet row numbers include the header row; list numbering starts at 1 for the first learner.
-  return Math.max(1, rowNumber - 1);
-}
-
 function formatImportStatusLabel(status: string) {
   const labels: Record<string, string> = {
+    committed: "Saved",
     duplicate: "Duplicate",
     invalid: "Has errors",
+    skipped: "Not saved",
     valid: "Ready to save",
   };
 
@@ -961,11 +960,11 @@ function getStatusPillClass(status?: string | null) {
     return "bg-slate-100 text-slate-700";
   }
 
-  if (["synced", "succeeded", "linked", "valid"].includes(status)) {
+  if (["synced", "succeeded", "linked", "valid", "committed"].includes(status)) {
     return "bg-emerald-100 text-emerald-700";
   }
 
-  if (["failed", "manual_review", "dead_letter", "invalid"].includes(status)) {
+  if (["failed", "manual_review", "dead_letter", "invalid", "skipped"].includes(status)) {
     return "bg-rose-100 text-rose-700";
   }
 
@@ -1660,19 +1659,34 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
         }),
       });
       setCurrentImportJob(committedJob);
+      const savedNow = committedJob.committedRows - currentImportJob.committedRows;
+      const notSavedNow = committedJob.skippedRows - currentImportJob.skippedRows;
       setSuccessMessage(
-        hasReferenceFilter
-          ? committedJob.status === "committed"
-            ? "Filtered learners saved. Go to All learners to send them to the NSDC_SIDH portal."
-            : "Filtered learners saved. Other sector/course rows are still ready if you want to save them next."
-          : "Valid candidates saved. Select the records you want to send to Skill India.",
+        [
+          `${savedNow} learner${savedNow === 1 ? "" : "s"} saved.`,
+          notSavedNow > 0 ? `${notSavedNow} could not be saved; the list below shows who and why.` : "",
+          committedJob.status === "committed"
+            ? "Go to All learners to send them to the NSDC_SIDH portal."
+            : hasReferenceFilter
+              ? `${committedJob.validRows} rows of other sectors or courses are still ready to save.`
+              : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
       );
       await refreshVisibleData();
-      if (committedJob.status !== "committed") {
-        await loadImportRows(committedJob.importJobId, 1, importPagination.pageSize, importRowStatusFilter, importReferenceFilters);
+      // The list loads itself again when any of these change.
+      setImportPagination((current) => ({ ...current, page: 1 }));
+      if (notSavedNow > 0) {
+        setImportRowStatusFilter("skipped");
       }
     } catch (error) {
       setErrorMessage(error instanceof ClientApiError ? error.message : "Unable to commit candidate import");
+      // Part of it may have been saved before it stopped.
+      const job = await apiFetch<ImportJobRecord>(`/api/v1/candidates/imports/${currentImportJob.importJobId}`).catch(() => null);
+      if (job) {
+        setCurrentImportJob(job);
+      }
     } finally {
       setIsCommittingImport(false);
     }
@@ -2741,7 +2755,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                       <p className="text-sm font-semibold text-slate-900">{currentImportJob.fileName}</p>
                       <p className="text-xs text-slate-500">
                         {currentImportJob.status === "committed"
-                          ? `${currentImportJob.committedRows} learner${currentImportJob.committedRows === 1 ? "" : "s"} saved — go to All learners to send them to the NSDC_SIDH portal`
+                          ? `${currentImportJob.committedRows} learner${currentImportJob.committedRows === 1 ? "" : "s"} saved${currentImportJob.skippedRows > 0 ? `, ${currentImportJob.skippedRows} not saved` : ""}. Go to All learners to send them to the NSDC_SIDH portal`
                           : `${currentImportJob.validRows} of ${currentImportJob.totalRows} rows are ready to save`}
                       </p>
                     </div>
@@ -2756,6 +2770,8 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                     <ImportStat label="Ready to save" value={currentImportJob.validRows} tone="success" />
                     <ImportStat label="Need fixes" value={currentImportJob.invalidRows} tone="danger" />
                     <ImportStat label="Duplicates" value={currentImportJob.duplicateRows} tone="warning" />
+                    {currentImportJob.committedRows > 0 ? <ImportStat label="Saved" value={currentImportJob.committedRows} tone="success" /> : null}
+                    {currentImportJob.skippedRows > 0 ? <ImportStat label="Not saved" value={currentImportJob.skippedRows} tone="danger" /> : null}
                   </div>
                 </div>
               ) : null}
@@ -2865,8 +2881,10 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                         { count: currentImportJob.validRows, label: "Ready to save", value: "valid" },
                         { count: currentImportJob.invalidRows, label: "Need fixes", value: "invalid" },
                         { count: currentImportJob.duplicateRows, label: "Duplicates", value: "duplicate" },
+                        { count: currentImportJob.committedRows, label: "Saved", value: "committed" },
+                        { count: currentImportJob.skippedRows, label: "Not saved", value: "skipped" },
                       ] as const
-                    ).map((pill) => (
+                    ).filter((pill) => pill.count > 0 || (pill.value !== "committed" && pill.value !== "skipped")).map((pill) => (
                       <button
                         key={pill.value || "all"}
                         type="button"
@@ -3957,7 +3975,7 @@ function ImportRowViewModal({ onClose, row }: { onClose: () => void; row: Import
     <Modal
       icon={<IconEye className="h-5 w-5 text-sky-600" />}
       iconBg="bg-sky-50"
-      title={`Row ${formatImportDisplayRowNumber(row.rowNumber)} · ${details.fullName}`}
+      title={`Excel row ${row.rowNumber} · ${details.fullName}`}
       subtitle="Full learner details from your spreadsheet"
       onClose={onClose}
     >
@@ -4057,12 +4075,18 @@ const ImportRowListItem = memo(function ImportRowListItem({
 }) {
   const details = extractImportRowPreview(row.normalized);
   const location = [details.district, details.state].filter((part) => part !== EMPTY_FIELD).join(", ") || EMPTY_FIELD;
-  const issuePreview =
+  // Every problem, so that one correction of the file is enough.
+  const issues =
     row.errors.length > 0
-      ? row.errors.map(formatImportError)[0]
+      ? [...new Set(row.errors.map(formatImportError))]
       : row.status === "duplicate" && row.duplicateOfCandidateId
-        ? `Duplicate of ${row.duplicateOfCandidateId}`
-        : null;
+        ? [`Duplicate of ${row.duplicateOfCandidateId}`]
+        : [];
+  const issueList = issues.map((issue) => (
+    <p key={issue} className="break-words text-xs text-rose-700">
+      {issue}
+    </p>
+  ));
 
   return (
     <>
@@ -4073,8 +4097,8 @@ const ImportRowListItem = memo(function ImportRowListItem({
           row.status === "duplicate" && "bg-amber-50/30",
         )}
       >
-        <td className="w-14 shrink-0 px-3 py-3 text-xs font-medium text-slate-500">
-          #{formatImportDisplayRowNumber(row.rowNumber)}
+        <td className="w-20 shrink-0 px-3 py-3 text-xs font-medium text-slate-500">
+          {row.rowNumber}
         </td>
         <td className="min-w-0 px-3 py-3">
           <p className="truncate font-medium text-slate-900" title={details.fullName}>
@@ -4093,14 +4117,8 @@ const ImportRowListItem = memo(function ImportRowListItem({
         <td className="w-36 shrink-0 px-3 py-3">
           <ImportStatusPill status={row.status} />
         </td>
-        <td className="min-w-0 max-w-[12rem] px-3 py-3">
-          {issuePreview ? (
-            <p className="line-clamp-2 text-xs text-rose-700" title={issuePreview}>
-              {issuePreview}
-            </p>
-          ) : (
-            <span className="text-xs text-slate-400">—</span>
-          )}
+        <td className="min-w-0 space-y-1 px-3 py-3">
+          {issues.length > 0 ? issueList : <span className="text-xs text-slate-400">—</span>}
         </td>
         <td className="w-20 px-3 py-3 text-right">
           <button
@@ -4127,14 +4145,14 @@ const ImportRowListItem = memo(function ImportRowListItem({
               <div className="min-w-0 flex-1">
                 <div className="flex flex-nowrap items-center gap-2">
                   <span className="shrink-0 text-xs font-medium text-slate-500">
-                    Row {formatImportDisplayRowNumber(row.rowNumber)}
+                    Excel row {row.rowNumber}
                   </span>
                   <ImportStatusPill status={row.status} />
                 </div>
                 <p className="mt-1 truncate font-medium text-slate-900">{details.fullName}</p>
                 <p className="text-xs text-slate-600">{details.mobile}</p>
                 <p className="truncate text-xs text-slate-500">{location}</p>
-                {issuePreview ? <p className="mt-1 line-clamp-2 text-xs text-rose-700">{issuePreview}</p> : null}
+                {issues.length > 0 ? <div className="mt-1 space-y-1">{issueList}</div> : null}
               </div>
               <button
                 type="button"
@@ -4165,12 +4183,12 @@ function ImportRowsList({
         <table className="w-full table-fixed text-sm">
           <thead>
             <tr className="border-b border-slate-100 bg-slate-50/90 text-left text-[10px] font-bold uppercase tracking-wider text-slate-500">
-              <th className="w-14 px-3 py-2.5">Row</th>
+              <th className="w-20 px-3 py-2.5">Excel row</th>
               <th className="px-3 py-2.5">Learner</th>
               <th className="w-[7.5rem] px-3 py-2.5">Mobile</th>
-              <th className="w-[28%] px-3 py-2.5">Location</th>
+              <th className="w-[18%] px-3 py-2.5">Location</th>
               <th className="w-36 shrink-0 px-3 py-2.5">Status</th>
-              <th className="w-[12rem] px-3 py-2.5">Issue</th>
+              <th className="w-[30%] px-3 py-2.5">Issue</th>
               <th className="w-20 px-3 py-2.5 text-right"> </th>
             </tr>
           </thead>

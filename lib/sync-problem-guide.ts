@@ -331,6 +331,8 @@ export type SidhIdHolder = {
   sidhCandidateId?: string | null;
 };
 
+export const SIDH_CANDIDATE_ID_PATTERN = /^CAN_\d+$/;
+
 export function normalizeSidhCandidateId(value?: string | null) {
   return (value ?? "").trim().toUpperCase();
 }

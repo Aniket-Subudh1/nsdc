@@ -1,6 +1,7 @@
 import type { Workbook, Worksheet } from "exceljs";
 
 import { addListValidation, workbookToArrayBuffer } from "@/lib/spreadsheet/excel-template";
+import { excelRowNumber } from "@/lib/spreadsheet/shared";
 
 export const BATCH_ENROLLMENT_SHEET = "Learners";
 export const BATCH_ENROLLMENT_METADATA_SHEET = "Metadata";
@@ -208,7 +209,7 @@ export function parseBatchEnrollmentWorkbook(sheets: WorkbookSheet[]): {
       continue;
     }
 
-    const rowNumber = index + 2;
+    const rowNumber = excelRowNumber(row, index);
     const candidateId = normalize(row["Candidate ID"]);
     const errors: ParsedBatchEnrollmentRow["errors"] = [];
 

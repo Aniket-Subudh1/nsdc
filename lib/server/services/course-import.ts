@@ -13,6 +13,7 @@ import { createCourse, updateCourse } from "@/lib/server/services/masters";
 import { type AuthSession } from "@/lib/server/services/session";
 import { parseUserDateInput } from "@/lib/server/sidh-payload";
 import { readWorkbookSheetsFromArrayBuffer } from "@/lib/spreadsheet/node";
+import { excelRowNumber } from "@/lib/spreadsheet/shared";
 import { excelSerialToDate } from "@/lib/spreadsheet/shared";
 import { ASSOCIATED_QP_OR_JOB_ROLE_LABEL } from "@/lib/course-import-template-workbook";
 import { createCourseSchema } from "@/lib/server/validation";
@@ -428,7 +429,7 @@ export async function createCourseImportJob(
   let updateRows = 0;
 
   for (const [index, rawRow] of rawRows.entries()) {
-    const rowNumber = index + 2;
+    const rowNumber = excelRowNumber(rawRow, index);
     const rowId = createPrefixedId("impr");
     let courseInput: CreateCourseInput | null = null;
 

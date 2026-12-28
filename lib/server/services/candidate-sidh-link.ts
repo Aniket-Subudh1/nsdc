@@ -31,9 +31,10 @@ import { type AuthSession } from "@/lib/server/services/session";
 import { parseUserDateInput } from "@/lib/server/sidh-payload";
 import { type LinkExistingSidhCandidateInput } from "@/lib/server/validation";
 import { readWorkbookSheetsFromArrayBuffer } from "@/lib/spreadsheet/node";
+import { excelRowNumber } from "@/lib/spreadsheet/shared";
+import { SIDH_CANDIDATE_ID_PATTERN } from "@/lib/sync-problem-guide";
 
 const WRITE_CONCURRENCY = 25;
-const SIDH_CANDIDATE_ID_PATTERN = /^CAN_\d+$/;
 
 type LinkInput = {
   centerId: string;
@@ -380,7 +381,7 @@ async function readLinkRows(workbookBuffer: ArrayBuffer) {
     );
   }
 
-  return sheet.rows.map((row) => {
+  return sheet.rows.map((row, index) => {
     const text = (keys: string[]) => normalizeWhitespace(String(getCellValue(row, keys)));
     const mobileDigits = normalizeMobileNumber(text(["Mobile", "Mobile Number", "Phone"]));
     return {
@@ -389,6 +390,7 @@ async function readLinkRows(workbookBuffer: ArrayBuffer) {
       fullName: text(["Full Name", "Name"]),
       mobileNumber: mobileDigits.length === 12 && mobileDigits.startsWith("91") ? mobileDigits.slice(2) : mobileDigits,
       program: text(["Program"]),
+      rowNumber: excelRowNumber(row, index),
       sidhCandidateId: normalizeIdValue(text(["SIDH Candidate ID"])),
     };
   });
@@ -520,10 +522,10 @@ export async function bulkLinkExistingSidhCandidates(
     };
   }
 
-  async function processRow(row: LinkRow, index: number): Promise<CandidateLinkRowResult> {
+  async function processRow(row: LinkRow): Promise<CandidateLinkRowResult> {
     const { decision, input } = checkRow(row);
     const result: CandidateLinkRowResult = {
-      rowNumber: index + 2,
+      rowNumber: row.rowNumber,
       sidhCandidateId: row.sidhCandidateId,
       fullName: row.fullName,
       outcome: decision.outcome,
@@ -556,8 +558,7 @@ export async function bulkLinkExistingSidhCandidates(
 
   const results: CandidateLinkRowResult[] = [];
   for (let start = 0; start < rows.length; start += WRITE_CONCURRENCY) {
-    const chunk = rows.slice(start, start + WRITE_CONCURRENCY);
-    results.push(...(await Promise.all(chunk.map((row, offset) => processRow(row, start + offset)))));
+    results.push(...(await Promise.all(rows.slice(start, start + WRITE_CONCURRENCY).map(processRow))));
   }
 
   const counts: Record<CandidateLinkOutcome, number> = { create: 0, attach: 0, move: 0, unchanged: 0, error: 0 };

@@ -216,7 +216,6 @@ const candidateSchema = new mongoose.Schema(
       type: String,
       required: true,
       trim: true,
-      index: true,
     },
     educationLevel: {
       type: String,
@@ -360,6 +359,8 @@ const candidateSchema = new mongoose.Schema(
 
 candidateSchema.index({ duplicateHash: 1, programId: 1, centerId: 1 }, { unique: true });
 candidateSchema.index({ normalizedFullName: 1, dateOfBirth: 1, mobileNumber: 1 });
+// Every way of adding a learner checks this first; the index also stops two people adding one at the same moment.
+candidateSchema.index({ mobileNumber: 1 }, { name: "mobileNumber_unique", unique: true });
 
 export type CandidateDocument = InferSchemaType<typeof candidateSchema>;
 

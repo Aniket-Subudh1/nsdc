@@ -8,14 +8,16 @@ import {
   normalizeCandidateNamePrefix,
 } from "@/lib/candidate-field-options";
 import {
-  CANDIDATE_STATE_ERROR,
   candidateDistrictError,
+  candidateStateError,
   normalizeCandidateDistrict,
   normalizeCandidateState,
   resolveCandidateDistrict,
   resolveCandidateState,
 } from "@/lib/candidate-location-options";
 import { DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE } from "@/lib/batch-size";
+import { MAX_CERTIFICATES_PER_ZIP } from "@/lib/certificate-zip";
+import { normalizeSidhCandidateId, SIDH_CANDIDATE_ID_PATTERN } from "@/lib/sync-problem-guide";
 import { CANDIDATE_SYNC_GROUP_FILTERS, CANDIDATE_TRAINING_STATUS_FILTERS } from "@/lib/candidate-sync-groups";
 import { COMPLETED_COURSE_LIST_MODES } from "@/lib/completed-course-list-filter";
 import { BATCH_FEE_MIN_ERROR, calculateMinimumAssessmentDate, MIN_ASSESSMENT_DATE_ERROR } from "@/lib/sidh-batch-payload";
@@ -46,6 +48,8 @@ const mobileNumberSchema = z
   .optional()
   .or(z.literal(""));
 
+const DATE_ERROR = "Enter a real date as day/month/year, for example 10/06/2005";
+
 const userDateSchema = z.preprocess(
   (value) => {
     if (value === null || value === undefined || value === "") {
@@ -55,8 +59,28 @@ const userDateSchema = z.preprocess(
     const parsed = parseUserDateInput(value);
     return parsed || value;
   },
-  z.string().date(),
+  z.string({ message: DATE_ERROR }).date(DATE_ERROR),
 );
+
+const YOUNGEST_LEARNER = 10;
+const OLDEST_LEARNER = 100;
+
+/** Says why a real date cannot be a learner's birth date, most often because this year was typed. */
+export function describeBirthDateProblem(value: Date, today = new Date()) {
+  if (value > today) {
+    return "This date of birth is in the future. Check the year";
+  }
+  const hadBirthday = today.getUTCMonth() * 100 + today.getUTCDate() >= value.getUTCMonth() * 100 + value.getUTCDate();
+  const age = today.getUTCFullYear() - value.getUTCFullYear() - (hadBirthday ? 0 : 1);
+  return age < YOUNGEST_LEARNER || age > OLDEST_LEARNER ? `This date of birth makes the learner ${age} years old. Check the year` : null;
+}
+
+const birthDateSchema = userDateSchema.superRefine((value, ctx) => {
+  const problem = describeBirthDateProblem(new Date(`${value}T00:00:00.000Z`));
+  if (problem) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
+  }
+});
 
 export const loginSchema = z.object({
   email: loginTextSchema,
@@ -541,9 +565,9 @@ const candidateCommunicationAddressSchema = candidateCommunicationAddressBaseSch
 
 const candidatePersonalDetailsBaseSchema = z.object({
     salutation: nullableTrimmedStringSchema,
-    fullName: z.string().trim().min(2).max(160),
+    fullName: z.string().trim().min(2, "Enter the full name").max(160, "The name can have at most 160 letters"),
     gender: z.string().trim().min(1).max(80),
-    dateOfBirth: userDateSchema,
+    dateOfBirth: birthDateSchema,
     maritalStatus: nullableTrimmedStringSchema,
     fathersName: nullableTrimmedStringSchema,
     mothersName: nullableTrimmedStringSchema,
@@ -573,10 +597,12 @@ const candidatePersonalDetailsSchema = candidatePersonalDetailsBaseSchema.superR
     }
   });
 
+const learnerMobileNumberSchema = z.string().trim().regex(/^[6-9]\d{9}$/, "Mobile number must have 10 digits and start with 6, 7, 8 or 9");
+
 const candidateContactDetailsSchema = z.object({
   email: z.string().trim().email().optional().or(z.literal("")),
   countryCode: z.string().trim().min(1).default("91"),
-  mobileNumber: z.string().trim().regex(/^\d{10}$/, "Mobile number must be a 10 digit value"),
+  mobileNumber: learnerMobileNumberSchema,
 });
 
 const candidateNamePrefixSchema = z.preprocess(
@@ -594,25 +620,18 @@ const candidateProgramSchema = z.preprocess(normalizeCandidateProgram, z.string(
 
 const candidateRegistrationPersonalDetailsSchema = z.object({
   namePrefix: candidateNamePrefixSchema,
-  firstName: z.string().trim().min(2).max(160),
+  firstName: z.string().trim().min(2, "Enter the full name").max(160, "The name can have at most 160 letters"),
   gender: candidateGenderSchema,
-  dob: userDateSchema,
+  dob: birthDateSchema,
   fatherName: nullableTrimmedStringSchema,
   guardianName: nullableTrimmedStringSchema,
 });
 
 const candidateRegistrationContactDetailsSchema = z.object({
-  email: z.string().trim().email().optional().or(z.literal("")),
-  phone: z.string().trim().regex(/^\d{10}$/, "Mobile number must be a 10 digit value"),
-  countryCode: z.string().trim().min(1).default("91"),
+  email: z.string().trim().email("Enter a full email address, or leave it blank").optional().or(z.literal("")),
+  phone: learnerMobileNumberSchema,
+  countryCode: z.string().trim().regex(/^\+?\d{1,3}$/, "Country code must be a number such as 91").default("91"),
 });
-
-const candidateRegistrationStateSchema = z.preprocess(normalizeCandidateState, nullableTrimmedStringSchema.default(""));
-
-const candidateRegistrationDistrictSchema = z.preprocess(
-  (value) => value,
-  nullableTrimmedStringSchema.default(""),
-);
 
 function mergeLegacyLocationDetails(value: unknown) {
   if (!value || typeof value !== "object") {
@@ -629,8 +648,9 @@ function mergeLegacyLocationDetails(value: unknown) {
 }
 
 const candidateRegistrationLocationDetailsObjectSchema = z.object({
-  state: candidateRegistrationStateSchema,
-  district: candidateRegistrationDistrictSchema,
+  // As typed: turning an unknown name into nothing here would hide the mistake from the check below.
+  state: nullableTrimmedStringSchema.default(""),
+  district: nullableTrimmedStringSchema.default(""),
   centerName: nullableTrimmedStringSchema.default(""),
   centerId: z.string().trim().min(1).optional(),
 });
@@ -658,7 +678,7 @@ function refineCandidateRegistrationLocationDetails<
       if (rawState && !normalizedState) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: CANDIDATE_STATE_ERROR,
+          message: candidateStateError(rawState),
           path: ["state"],
         });
       }
@@ -674,7 +694,7 @@ function refineCandidateRegistrationLocationDetails<
       if (rawDistrict && normalizedState && !normalizedDistrict) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: candidateDistrictError(normalizedState),
+          message: candidateDistrictError(normalizedState, rawDistrict),
           path: ["district"],
         });
       }
@@ -837,8 +857,11 @@ export const updateCandidateSchema = z
 export const linkExistingSidhCandidateSchema = z.object({
   programId: z.string().trim().min(1),
   centerId: z.string().trim().min(1),
-  sidhCandidateId: z.string().trim().min(2).max(120),
-  mobileNumber: z.string().trim().regex(/^\d{10}$/, "Mobile number must be a 10 digit value"),
+  sidhCandidateId: z
+    .string()
+    .transform(normalizeSidhCandidateId)
+    .refine((value) => SIDH_CANDIDATE_ID_PATTERN.test(value), "SIDH Candidate ID must look like CAN_12345678"),
+  mobileNumber: learnerMobileNumberSchema,
   fullName: z.string().trim().min(2).max(160),
   dateOfBirth: z.string().date(),
 });
@@ -1163,19 +1186,11 @@ export const certificateDownloadQuerySchema = z.object({
   type: requiredStringSchema.default("externalcertificate"),
 });
 
-export const certificateZipQuerySchema = z.object({
+export const certificateZipRequestSchema = z.object({
   candidateIds: z
-    .string()
-    .trim()
-    .optional()
-    .transform((value) =>
-      value
-        ? value
-            .split(",")
-            .map((item) => item.trim())
-            .filter(Boolean)
-        : [],
-    ),
+    .array(requiredStringSchema)
+    .min(1, "Choose at least one learner")
+    .max(MAX_CERTIFICATES_PER_ZIP, `One zip can hold up to ${MAX_CERTIFICATES_PER_ZIP} certificates`),
   type: requiredStringSchema.default("externalcertificate"),
 });
 
@@ -1225,7 +1240,7 @@ export type EnrollmentSyncRequestInput = z.infer<typeof enrollmentSyncRequestSch
 export type TrainingAssessmentSubmissionInput = z.infer<typeof trainingAssessmentSubmissionSchema>;
 export type CertificateGenerationRequestInput = z.infer<typeof certificateGenerationRequestSchema>;
 export type CertificateDownloadQueryInput = z.infer<typeof certificateDownloadQuerySchema>;
-export type CertificateZipQueryInput = z.infer<typeof certificateZipQuerySchema>;
+export type CertificateZipRequestInput = z.infer<typeof certificateZipRequestSchema>;
 export type AttendanceImportFormInput = z.infer<typeof attendanceImportFormSchema>;
 export type AttendanceImportRowInput = z.infer<typeof attendanceImportRowSchema>;
 export type AttendanceCommitInput = z.infer<typeof attendanceCommitSchema>;

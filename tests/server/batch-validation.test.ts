@@ -72,10 +72,10 @@ describe("batch validation", () => {
         startDate: "2026-01-01",
         endDate: "2026-02-01",
         assessmentDate: "2026-02-08",
-        candidateIds: Array.from({ length: 501 }, (_, index) => `cand_${index + 1}`),
+        candidateIds: Array.from({ length: 1001 }, (_, index) => `cand_${index + 1}`),
         fee: 500,
       }),
-    ).toThrow("Batch size must never exceed 500 candidates");
+    ).toThrow("Batch size must never exceed 1000 candidates");
   });
 
   it("rejects assessment dates on the batch end date", () => {

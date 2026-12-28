@@ -1,4 +1,5 @@
 import { DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE } from "@/lib/batch-size";
+import { MAX_CERTIFICATES_PER_ZIP, MISSING_CERTIFICATES_FILE } from "@/lib/certificate-zip";
 
 const jsonContent = (schema: Record<string, unknown>) => ({
   "application/json": {
@@ -1048,6 +1049,7 @@ export function getOpenApiDocument() {
             "invalidRows",
             "duplicateRows",
             "committedRows",
+            "skippedRows",
             "committedAt",
             "createdAt",
             "updatedAt"
@@ -1065,6 +1067,7 @@ export function getOpenApiDocument() {
             invalidRows: { type: "integer", minimum: 0 },
             duplicateRows: { type: "integer", minimum: 0 },
             committedRows: { type: "integer", minimum: 0 },
+            skippedRows: { type: "integer", minimum: 0, description: "Rows that were ready but could not be saved; each has its reason" },
             committedAt: { type: "string", nullable: true, format: "date-time" },
             createdAt: { type: "string", nullable: true, format: "date-time" },
             updatedAt: { type: "string", nullable: true, format: "date-time" },
@@ -1492,11 +1495,25 @@ export function getOpenApiDocument() {
         },
         MultiBatchEnrollmentImportResult: {
           type: "object",
-          required: ["allocations", "leftoverCandidateIds", "leftoverCount", "purpose"],
+          required: ["allocations", "leftoverCandidateIds", "leftoverCount", "leftovers", "purpose"],
           properties: {
             allocations: { type: "array", items: ref("MultiBatchEnrollmentAllocation") },
             leftoverCandidateIds: { type: "array", items: { type: "string" } },
             leftoverCount: { type: "integer", minimum: 0 },
+            leftovers: {
+              type: "array",
+              description: "Learners who got no seat, each with the reason",
+              items: {
+                type: "object",
+                required: ["candidateId", "candidateName", "reason", "rowNumber"],
+                properties: {
+                  candidateId: { type: "string" },
+                  candidateName: { type: "string", nullable: true },
+                  reason: { type: "string" },
+                  rowNumber: { type: "integer", minimum: 1 },
+                },
+              },
+            },
             purpose: { type: "string", enum: ["multi-batch"] },
           },
         },
@@ -3620,24 +3637,35 @@ export function getOpenApiDocument() {
         },
       },
       "/batches/{batchId}/certificates/zip": {
-        get: {
+        post: {
           tags: ["Batches"],
-          summary: "Download generated SIDH certificates as a ZIP",
+          summary: `Download generated SIDH certificates as a ZIP, up to ${MAX_CERTIFICATES_PER_ZIP} learners at a time`,
           security: [{ cookieAuth: [] }],
-          parameters: [
-            { $ref: "#/components/parameters/BatchId" },
-            {
-              name: "candidateIds",
-              in: "query",
-              required: false,
-              schema: { type: "string" },
-              description: "Comma-separated SIDH or local candidate IDs. Omit to include every learner with a SIDH ID.",
+          parameters: [{ $ref: "#/components/parameters/BatchId" }],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["candidateIds"],
+                  properties: {
+                    candidateIds: {
+                      type: "array",
+                      minItems: 1,
+                      maxItems: MAX_CERTIFICATES_PER_ZIP,
+                      items: { type: "string" },
+                      description: "SIDH or local candidate IDs",
+                    },
+                    type: { type: "string", default: "externalcertificate" },
+                  },
+                },
+              },
             },
-            { name: "type", in: "query", required: false, schema: { type: "string", default: "externalcertificate" } },
-          ],
+          },
           responses: {
             200: {
-              description: "ZIP archive of certificate PDFs named FirstName_Can_SIDHId",
+              description: `ZIP archive of certificate PDFs named FirstName_Can_SIDHId. Learners without a certificate are listed in ${MISSING_CERTIFICATES_FILE} and in the x-certificate-failures header`,
               content: {
                 "application/zip": {
                   schema: { type: "string", format: "binary" },

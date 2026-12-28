@@ -1,8 +1,13 @@
 import { createHash } from "node:crypto";
 
+import type JSZipInstance from "jszip";
+
 import { resolveBatchSize } from "@/lib/batch-size";
 import { toCandidateProgram } from "@/lib/candidate-field-options";
 import { buildCertificateFileName, uniqueCertificateFileName } from "@/lib/certificate-file-name";
+import { MAX_CERTIFICATES_PER_ZIP, MISSING_CERTIFICATES_FILE, type CertificateFailure } from "@/lib/certificate-zip";
+import { forEachPooled } from "@/lib/for-each-pooled";
+import { formatUserDate } from "@/lib/format-datetime";
 import { bustDashboardCaches } from "@/lib/server/cache/invalidation";
 import { getEnv, getSidhBatchContext } from "@/lib/server/env";
 import { ApiError } from "@/lib/server/http";
@@ -15,12 +20,15 @@ import { getQueueDriver } from "@/lib/server/queue";
 import { createInMemoryRateLimiter, type RateLimiter } from "@/lib/server/queue/rate-limiter";
 import { getSidhRuntime } from "@/lib/server/queue/sidh-runtime";
 import { readWorkbookSheetsFromArrayBuffer } from "@/lib/spreadsheet/node";
+import { excelRowNumber } from "@/lib/spreadsheet/shared";
 import { excelSerialToDate } from "@/lib/spreadsheet/shared";
 import { parseUserDateInput } from "@/lib/server/sidh-payload";
 import { AttendanceRecordModel } from "@/lib/server/models/attendance-record";
 import { AttendanceUploadModel } from "@/lib/server/models/attendance-upload";
 import { BatchCandidateModel } from "@/lib/server/models/batch-candidate";
 import { BatchDailySessionModel } from "@/lib/server/models/batch-daily-session";
+import { BatchEnrollmentJobModel } from "@/lib/server/models/batch-enrollment-job";
+import { BatchEnrollmentRowModel } from "@/lib/server/models/batch-enrollment-row";
 import { BatchModel } from "@/lib/server/models/batch";
 import { BatchSyncStateModel } from "@/lib/server/models/batch-sync-state";
 import { CandidateModel } from "@/lib/server/models/candidate";
@@ -858,14 +866,19 @@ async function loadBatchRoster(batchId: string, options: { withCancelled?: boole
   };
 }
 
-async function refreshBatchCandidateCount(batchId: string) {
-  const candidateCount = await BatchCandidateModel.countDocuments({ batchId });
-  await BatchModel.updateOne({ batchId }, { $set: { candidateCount } });
-  return candidateCount;
+/** Saves how many learners the batch has. Counts again after writing, in case someone else changed the list meanwhile. */
+async function refreshBatchCandidateCount(batchId: string, actorUserId: string) {
+  let candidateCount = -1;
+  let current = await BatchCandidateModel.countDocuments({ batchId });
+  while (current !== candidateCount) {
+    candidateCount = current;
+    await BatchModel.updateOne({ batchId }, { $set: { candidateCount, updatedByUserId: actorUserId } });
+    current = await BatchCandidateModel.countDocuments({ batchId });
+  }
 }
 
 /** Refuses changes to a batch's learners when SIDH would not follow them. Returns nothing when the change is fine. */
-async function assertRosterCanChange(batch: ServiceBatch, change: "add" | "remove") {
+export async function assertRosterCanChange(batch: Pick<ServiceBatch, "batchId" | "status">, change: "add" | "remove") {
   const syncState = await ensureBatchSyncState(batch.batchId);
   const enrollment = syncState.enrollmentSync;
 
@@ -935,7 +948,7 @@ type BatchAssignmentContext = Pick<ServiceBatch, "batchId" | "batchSize" | "cent
 type BatchAssignmentCourse = Awaited<ReturnType<typeof ensureCourse>>;
 
 type BatchAssignmentEvaluationContext = {
-  conflictingCandidateIds: Set<string>;
+  conflictingBatches: Map<string, ConflictingBatch>;
   existingBatchCandidateIds: Set<string>;
   /** NSDC_SIDH IDs already taken in the batch; SIDH counts one ID once, so a second holder is refused. */
   sidhIdHolders?: Map<string, SidhIdHolder>;
@@ -976,27 +989,46 @@ export type BatchAssignmentEvaluation = {
   status: "duplicate" | "invalid" | "valid";
 };
 
-export async function listConflictingCandidateIdsForBatch(batch: BatchAssignmentContext) {
+export type ConflictingBatch = { batchCode: string; batchName?: string | null; endDate: Date; startDate: Date };
+
+/**
+ * Learners who cannot join this batch because of another one: it has not ended yet, or it is on the
+ * same days. Batches are often entered after the training, so past days count as well.
+ */
+export async function loadConflictingBatches(batch: BatchAssignmentContext, options: { onlySameDays?: boolean } = {}) {
   const currentUtcDay = new Date();
   currentUtcDay.setUTCHours(0, 0, 0, 0);
+  const sameDays = { endDate: { $gte: batch.startDate }, startDate: { $lte: batch.endDate } };
 
-  const currentBatches = (await BatchModel.find({
+  const otherBatches = (await BatchModel.find({
+    $or: options.onlySameDays ? [sameDays] : [{ endDate: { $gte: currentUtcDay } }, sameDays],
     batchId: { $ne: batch.batchId },
-    endDate: { $gte: currentUtcDay },
     status: { $ne: "cancelled" },
-  }).select({ batchId: 1 })) as Array<{ batchId: string }>;
+  }).select({ batchCode: 1, batchId: 1, batchName: 1, endDate: 1, startDate: 1 })) as Array<ConflictingBatch & { batchId: string }>;
 
-  if (currentBatches.length === 0) {
-    return [];
+  const conflicts = new Map<string, ConflictingBatch>();
+  if (otherBatches.length === 0) {
+    return conflicts;
   }
 
-  const currentBatchIds = currentBatches.map((item) => item.batchId);
+  const byId = new Map(otherBatches.map((item) => [item.batchId, item]));
   const memberships = (await BatchCandidateModel.find({
-    batchId: { $in: currentBatchIds },
+    batchId: { $in: [...byId.keys()] },
     enrollmentStatus: { $ne: "cancelled" },
-  }).select({ candidateId: 1 })) as Array<{ candidateId: string }>;
+  }).select({ batchId: 1, candidateId: 1 })) as Array<{ batchId: string; candidateId: string }>;
+  for (const membership of memberships) {
+    conflicts.set(membership.candidateId, byId.get(membership.batchId)!);
+  }
+  return conflicts;
+}
 
-  return [...new Set(memberships.map((membership) => membership.candidateId))];
+export async function listConflictingCandidateIdsForBatch(batch: BatchAssignmentContext) {
+  return [...(await loadConflictingBatches(batch)).keys()];
+}
+
+function describeConflict({ batchCode, batchName, endDate, startDate }: ConflictingBatch) {
+  const name = batchName?.trim() || batchCode;
+  return `Learner is already in batch "${name}" (${formatUserDate(startDate)} to ${formatUserDate(endDate)}). A learner can be in only one batch at a time.`;
 }
 
 export function evaluateCandidateBatchAssignment(
@@ -1008,7 +1040,7 @@ export function evaluateCandidateBatchAssignment(
   if (context.existingBatchCandidateIds.has(candidate.candidateId)) {
     return {
       status: "duplicate",
-      errors: [{ message: "Learner is already enrolled in this batch" }],
+      errors: [{ message: "Learner is already in this batch" }],
     };
   }
 
@@ -1061,11 +1093,9 @@ export function evaluateCandidateBatchAssignment(
     });
   }
 
-  if (context.conflictingCandidateIds.has(candidate.candidateId)) {
-    errors.push({
-      field: "candidateId",
-      message: "Learner is already enrolled in a batch that has not ended",
-    });
+  const conflict = context.conflictingBatches.get(candidate.candidateId);
+  if (conflict) {
+    errors.push({ field: "candidateId", message: describeConflict(conflict) });
   }
 
   const sidhIdHolder = context.sidhIdHolders?.get(normalizeSidhCandidateId(candidate.sidhCandidateId));
@@ -1083,6 +1113,63 @@ export function evaluateCandidateBatchAssignment(
   return { status: "valid", errors: [] };
 }
 
+const batchFullError = (batchCapacity: number, learnerCount: number) =>
+  new ApiError(400, "BATCH_SIZE_EXCEEDED", `This batch has ${batchCapacity} seats and ${learnerCount} are taken, so not all of these learners fit`);
+
+/** Enough to act on; a message naming 1,000 learners is of no use to anyone. */
+const firstTen = (problems: Array<{ field?: string; message: string }>) => [
+  ...problems.slice(0, 10).map(({ field, message }) => ({ field, message })),
+  ...(problems.length > 10 ? [{ message: `and ${problems.length - 10} more` }] : []),
+];
+
+/**
+ * Refuses a change to a batch that its learners do not fit: fewer seats than learners, or a course,
+ * center or dates that rule some of them out. NSDC_SIDH would refuse the whole list later.
+ */
+async function assertRosterFits(batch: ServiceBatch, next: BatchAssignmentContext & { batchSize: number }) {
+  const { batchCandidates, candidates } = await loadBatchRoster(batch.batchId);
+  if (batchCandidates.length === 0) {
+    return;
+  }
+  if (batchCandidates.length > next.batchSize) {
+    throw new ApiError(
+      409,
+      "BATCH_SIZE_BELOW_LEARNERS",
+      `This batch has ${batchCandidates.length} learners, so its size cannot be ${next.batchSize}. Remove learners first, or keep a size of at least ${batchCandidates.length}.`,
+    );
+  }
+
+  const unchanged =
+    next.courseId === batch.courseId &&
+    next.centerId === batch.centerId &&
+    next.startDate.getTime() === batch.startDate.getTime() &&
+    next.endDate.getTime() === batch.endDate.getTime();
+  if (unchanged) {
+    return;
+  }
+
+  const checkAgainst = async (context: BatchAssignmentContext) => {
+    const [course, conflictingBatches] = await Promise.all([ensureCourse(context.courseId), loadConflictingBatches(context, { onlySameDays: true })]);
+    return (candidate: ServiceCandidate) =>
+      evaluateCandidateBatchAssignment(context, course, candidate, { conflictingBatches, existingBatchCandidateIds: new Set() }).errors.map((error) => error.message);
+  };
+  const [problemsNow, problemsNext] = await Promise.all([checkAgainst(batch), checkAgainst(next)]);
+  const problems = candidates.flatMap((candidate) => {
+    // What was already so before this change is no reason to refuse it.
+    const known = new Set(problemsNow(candidate));
+    const added = problemsNext(candidate).filter((message) => !known.has(message));
+    return added.length > 0 ? [{ field: candidate.candidateId, message: `${candidate.fullName ?? candidate.candidateId}: ${added.join("; ")}` }] : [];
+  });
+  if (problems.length > 0) {
+    throw new ApiError(
+      409,
+      "BATCH_LEARNERS_DO_NOT_FIT",
+      `${problems.length} of the ${candidates.length} learners do not fit the changed batch. Remove them from the batch first, or keep the course, center and dates`,
+      firstTen(problems),
+    );
+  }
+}
+
 async function validateCandidateAssignments(batch: BatchAssignmentContext, candidateIds: string[]) {
   const uniqueCandidateIds = [...new Set(candidateIds.map((candidateId) => normalizeString(candidateId)).filter(Boolean))];
 
@@ -1097,7 +1184,7 @@ async function validateCandidateAssignments(batch: BatchAssignmentContext, candi
 
   const batchCapacity = resolveBatchSize(batch.batchSize);
   if ((existingIds.size + incomingIds.length) > batchCapacity) {
-    throw new ApiError(400, "BATCH_SIZE_EXCEEDED", `Batch size must never exceed ${batchCapacity} candidates`);
+    throw batchFullError(batchCapacity, existingIds.size);
   }
 
   const candidates = (await CandidateModel.find({ candidateId: { $in: incomingIds } }).select({
@@ -1117,24 +1204,22 @@ async function validateCandidateAssignments(batch: BatchAssignmentContext, candi
     throw new ApiError(400, "CANDIDATE_NOT_FOUND", "One or more candidates do not exist");
   }
 
-  const conflictingCandidateIds = new Set(await listConflictingCandidateIdsForBatch(batch));
   const evaluationContext: BatchAssignmentEvaluationContext = {
-    conflictingCandidateIds,
+    conflictingBatches: await loadConflictingBatches(batch),
     existingBatchCandidateIds: existingIds,
     sidhIdHolders: await loadBatchSidhIdHolders(batch.batchId),
   };
 
+  // Everyone who does not fit is named at once, not one per try.
+  const refusals: Array<{ code: string; field: string; message: string; status: number }> = [];
   for (const candidate of candidates) {
     const evaluation = evaluateCandidateBatchAssignment(batch, course, candidate, evaluationContext);
-
-    if (evaluation.status === "duplicate") {
-      continue;
-    }
 
     if (evaluation.status === "invalid") {
       const sharedIdError = evaluation.errors.find((error) => error.field === "sidhCandidateId" && candidate.sidhCandidateId);
       if (sharedIdError) {
-        throw new ApiError(409, "DUPLICATE_SIDH_ID_IN_BATCH", sharedIdError.message);
+        refusals.push({ code: "DUPLICATE_SIDH_ID_IN_BATCH", field: candidate.candidateId, message: sharedIdError.message, status: 409 });
+        continue;
       }
 
       const firstError = evaluation.errors[0];
@@ -1151,83 +1236,65 @@ async function validateCandidateAssignments(batch: BatchAssignmentContext, candi
                   ? "CANDIDATE_BATCH_OVERLAP"
                   : "CANDIDATE_ASSIGNMENT_INVALID";
 
-      throw new ApiError(400, code, `Candidate ${candidate.candidateId}: ${firstError?.message ?? "Unable to assign candidate to batch"}`);
+      refusals.push({ code, field: candidate.candidateId, message: `${candidate.fullName ?? candidate.candidateId}: ${evaluation.errors.map((error) => error.message).join("; ")}`, status: 400 });
+      continue;
     }
 
     // Two learners picked together with the same ID are caught too.
     rememberSidhIdHolder(evaluationContext.sidhIdHolders, candidate);
   }
 
+  const [first] = refusals;
+  if (refusals.length === 1) {
+    throw new ApiError(first.status, first.code, first.message);
+  }
+  if (first) {
+    throw new ApiError(first.status, first.code, `${refusals.length} learners cannot join this batch, so nobody was added`, firstTen(refusals));
+  }
   return candidates;
 }
 
-async function insertBatchCandidates(
-  batchId: string,
-  actorUserId: string,
-  candidates: ServiceCandidate[],
-  options: { ordered?: boolean } = {},
-) {
+const buildBatchCandidateRows = (batchId: string, actorUserId: string, candidates: ServiceCandidate[]) =>
+  candidates.map((candidate) => ({
+    addedByUserId: actorUserId,
+    batchCandidateId: createPrefixedId("batc"),
+    batchId,
+    candidateId: candidate.candidateId,
+    programId: toCandidateProgram(candidate.programId),
+  }));
+
+/**
+ * Saves learners into a batch and looks once more afterwards. Two people can add at the same moment,
+ * each seeing free seats and free learners; whoever then finds a problem takes only their own rows back.
+ */
+async function insertLearnersOrUndo(batch: ServiceBatch, actorUserId: string, candidates: ServiceCandidate[]) {
   if (candidates.length === 0) {
     return;
   }
+  const rows = buildBatchCandidateRows(batch.batchId, actorUserId, candidates);
+  const capacity = resolveBatchSize(batch.batchSize);
+  let problem: unknown = null;
 
-  await BatchCandidateModel.insertMany(
-    candidates.map((candidate) => ({
-      addedByUserId: actorUserId,
-      batchCandidateId: createPrefixedId("batc"),
-      batchId,
-      candidateId: candidate.candidateId,
-      programId: toCandidateProgram(candidate.programId),
-    })),
-    { ordered: options.ordered ?? false },
-  );
-}
-
-async function updateTrainingStatuses(rows: Array<{ attendanceDate: Date; candidateId: string; trainingStatus?: string | null }>, actorUserId: string, uploadId: string) {
-  const latestByCandidate = new Map<string, { attendanceDate: Date; trainingStatus: string }>();
-
-  for (const row of rows) {
-    if (!row.trainingStatus) {
-      continue;
+  try {
+    await BatchCandidateModel.insertMany(rows, { ordered: false });
+    const [learnerCount, conflicts] = await Promise.all([BatchCandidateModel.countDocuments({ batchId: batch.batchId }), loadConflictingBatches(batch)]);
+    const clashing = candidates.find((candidate) => conflicts.has(candidate.candidateId));
+    if (learnerCount > capacity) {
+      problem = batchFullError(capacity, learnerCount - rows.length);
+    } else if (clashing) {
+      problem = new ApiError(409, "LEARNER_IN_OTHER_BATCH", `${clashing.fullName}: ${describeConflict(conflicts.get(clashing.candidateId)!)}`);
     }
-
-    const existing = latestByCandidate.get(row.candidateId);
-    if (!existing || existing.attendanceDate.getTime() <= row.attendanceDate.getTime()) {
-      latestByCandidate.set(row.candidateId, {
-        attendanceDate: row.attendanceDate,
-        trainingStatus: row.trainingStatus,
-      });
-    }
+  } catch (error) {
+    problem =
+      (error as { code?: number }).code === 11000
+        ? new ApiError(409, "BATCH_LEARNERS_CHANGED", "Someone else changed this batch's learners at the same moment. Nothing was added; reload the page and try again.")
+        : error;
   }
 
-  for (const [candidateId, latest] of latestByCandidate) {
-    await CandidateModel.updateOne({ candidateId }, { $set: { trainingStatus: latest.trainingStatus } });
-  }
-
-  if (latestByCandidate.size === 0) {
-    return;
-  }
-
-  await CandidateTrainingStatusHistoryModel.insertMany(
-    Array.from(latestByCandidate.entries()).map(([candidateId, latest]) => ({
-      batchId: rows.find((row) => row.candidateId === candidateId)?.candidateId ? rows.find((row) => row.candidateId === candidateId)?.candidateId : undefined,
-    })).filter(Boolean),
-  ).catch(() => undefined);
-
-  const historyDocuments = rows
-    .filter((row) => row.trainingStatus)
-    .map((row) => ({
-      batchId: "",
-      candidateId: row.candidateId,
-      candidateTrainingStatusHistoryId: createPrefixedId("ctsh"),
-      createdByUserId: actorUserId,
-      effectiveDate: row.attendanceDate,
-      sourceUploadId: uploadId,
-      trainingStatus: row.trainingStatus,
-    }));
-
-  if (historyDocuments.length > 0) {
-    await CandidateTrainingStatusHistoryModel.insertMany(historyDocuments, { ordered: false }).catch(() => undefined);
+  if (problem) {
+    await BatchCandidateModel.deleteMany({ batchCandidateId: { $in: rows.map((row) => row.batchCandidateId) }, enrolledAt: null });
+    await refreshBatchCandidateCount(batch.batchId, actorUserId);
+    throw problem;
   }
 }
 
@@ -1562,7 +1629,9 @@ export async function createBatch(actor: AuthSession, input: CreateBatchInput, r
     updatedByUserId: actor.user.id,
   })) as ServiceBatch;
 
-  await insertBatchCandidates(batch.batchId, actor.user.id, validatedCandidates, { ordered: true });
+  if (validatedCandidates.length > 0) {
+    await BatchCandidateModel.insertMany(buildBatchCandidateRows(batch.batchId, actor.user.id, validatedCandidates), { ordered: true });
+  }
 
   await ensureBatchSyncState(batch.batchId, actor.user.id);
 
@@ -1642,6 +1711,14 @@ export async function updateBatch(actor: AuthSession, batchId: string, input: Up
     schemeId: nextSchemeId,
     startDate: nextStartDate,
     syncEnabled: nextSyncEnabled,
+  });
+  await assertRosterFits(batch, {
+    batchId: batch.batchId,
+    batchSize: resolveBatchSize(input.batchSize ?? batch.batchSize),
+    centerId: nextCenterId,
+    courseId: nextCourseId,
+    endDate: nextEndDate,
+    startDate: nextStartDate,
   });
 
   if (input.batchCode && normalizeString(input.batchCode) !== batch.batchCode) {
@@ -1853,6 +1930,12 @@ export async function getBatch(actor: AuthSession, batchId: string) {
 }
 
 export async function addCandidatesToBatch(actor: AuthSession, batchId: string, input: AddCandidatesToBatchInput, requestId?: string) {
+  const { batch } = await addLearners(actor, batchId, input, requestId);
+  return batch;
+}
+
+/** Adds learners and says who was really added; those already in the batch are left as they are. */
+export async function addLearners(actor: AuthSession, batchId: string, input: AddCandidatesToBatchInput, requestId?: string) {
   await connectToDatabase();
   ensureCanWriteBatches(actor);
 
@@ -1863,7 +1946,7 @@ export async function addCandidatesToBatch(actor: AuthSession, batchId: string, 
   const existingIds = new Set(existingMemberships.map((item) => item.candidateId));
   const incomingCandidates = candidates.filter((candidate) => !existingIds.has(candidate.candidateId));
 
-  await insertBatchCandidates(batch.batchId, actor.user.id, incomingCandidates);
+  await insertLearnersOrUndo(batch, actor.user.id, incomingCandidates);
 
   if (batch.centerId !== UNASSIGNED_CENTER_ID) {
     const adoptableCandidateIds = incomingCandidates
@@ -1878,9 +1961,7 @@ export async function addCandidatesToBatch(actor: AuthSession, batchId: string, 
     }
   }
 
-  batch.candidateCount = await refreshBatchCandidateCount(batch.batchId);
-  batch.updatedByUserId = actor.user.id;
-  await (batch as never as { save: () => Promise<void> }).save();
+  await refreshBatchCandidateCount(batch.batchId, actor.user.id);
 
   await writeAuditLog({
     action: "batch.candidates.added",
@@ -1908,7 +1989,7 @@ export async function addCandidatesToBatch(actor: AuthSession, batchId: string, 
     await bustDashboardCaches();
   }
 
-  return getBatch(actor, batch.batchId);
+  return { addedIds: incomingCandidates.map((candidate) => candidate.candidateId), batch: await getBatch(actor, batch.batchId) };
 }
 
 export async function resolveSidhBatchIdForActor(actor: AuthSession, batchId: string) {
@@ -1930,79 +2011,99 @@ export async function resolveSidhBatchIdForActor(actor: AuthSession, batchId: st
   return { batch, sidhBatchId, syncState };
 }
 
+const CERTIFICATES_AT_ONCE = 5;
+/** Well inside the web server's five minutes, with room for the downloads that are still running. */
+const CERTIFICATE_ZIP_TIME_MS = 150_000;
+
 export async function downloadBatchCertificatesZip(
   actor: AuthSession,
   batchId: string,
-  input: { candidateIds?: string[]; type?: string },
+  input: { candidateIds: string[]; type?: string },
 ) {
   await connectToDatabase();
   ensureCanProcessBatchSync(actor);
 
   const { batch, sidhBatchId } = await resolveSidhBatchIdForActor(actor, batchId);
   const roster = await loadBatchRoster(batch.batchId);
-  const requestedIds = new Set((input.candidateIds ?? []).map((value) => value.trim().toLowerCase()).filter(Boolean));
-  const learners = roster.serialized.filter((candidate) => {
-    if (!candidate.sidhCandidateId) {
-      return false;
-    }
-    if (requestedIds.size === 0) {
-      return true;
-    }
-
-    return (
-      requestedIds.has(candidate.sidhCandidateId.toLowerCase()) || requestedIds.has(candidate.candidateId.toLowerCase())
-    );
-  });
+  const requestedIds = new Set(input.candidateIds.map((value) => value.trim().toLowerCase()));
+  const learners = roster.serialized
+    .filter((candidate) => candidate.sidhCandidateId && (requestedIds.has(candidate.sidhCandidateId.toLowerCase()) || requestedIds.has(candidate.candidateId.toLowerCase())))
+    .slice(0, MAX_CERTIFICATES_PER_ZIP);
 
   if (learners.length === 0) {
     throw new ApiError(400, "CERTIFICATE_LEARNERS_MISSING", "No learners with a SIDH candidate ID are available for download");
   }
 
-  const connector = createSidhConnector();
+  const { connector } = getSidhRuntime();
+  const stopAt = Date.now() + CERTIFICATE_ZIP_TIME_MS;
+  const files = new Map<string, Buffer>();
+  const failed: Array<CertificateFailure & { name: string }> = [];
+  let ranOutOfTime = false;
+
+  await forEachPooled(learners, CERTIFICATES_AT_ONCE, async (learner) => {
+    const sidhCandidateId = learner.sidhCandidateId as string;
+    const fail = (message: string) => failed.push({ message, name: learner.candidateName ?? "", sidhCandidateId });
+    if (Date.now() > stopAt) {
+      ranOutOfTime = true;
+      fail("Not tried: NSDC_SIDH is answering too slowly. Download again later");
+      return;
+    }
+    try {
+      const result = await connector.downloadCertificate({
+        attemptId: createPrefixedId("certdownatt"),
+        payload: { batchId: sidhBatchId, candidateId: sidhCandidateId, type: input.type ?? "externalcertificate" },
+        syncJobId: createPrefixedId("certdown"),
+      });
+      files.set(sidhCandidateId, Buffer.from(result.responseBody));
+    } catch (error) {
+      fail(error instanceof Error ? error.message : "Download failed");
+    }
+  });
+
+  if (files.size === 0) {
+    throw new ApiError(502, ranOutOfTime ? "CERTIFICATE_DOWNLOAD_TOO_SLOW" : "CERTIFICATE_ZIP_EMPTY", failed[0]?.message ?? "Unable to download certificates from SIDH");
+  }
+
   const JSZipModule = await import("jszip");
   const JSZip = JSZipModule.default ?? JSZipModule;
   const zip = new JSZip();
   const usedNames = new Set<string>();
-  const downloaded: string[] = [];
-  const failed: Array<{ candidateId: string; message: string }> = [];
-
+  // In the order of the batch, so two learners with one name always get the same file names.
   for (const learner of learners) {
-    try {
-      const result = await connector.downloadCertificate({
-        attemptId: createPrefixedId("certdownatt"),
-        payload: {
-          batchId: sidhBatchId,
-          candidateId: learner.sidhCandidateId as string,
-          type: input.type ?? "externalcertificate",
-        },
-        syncJobId: createPrefixedId("certdown"),
-      });
-      const fileName = uniqueCertificateFileName(
-        buildCertificateFileName(learner.candidateName, learner.sidhCandidateId as string),
-        usedNames,
-      );
-      zip.file(fileName, Buffer.from(result.responseBody));
-      downloaded.push(learner.sidhCandidateId as string);
-    } catch (error) {
-      failed.push({
-        candidateId: learner.sidhCandidateId as string,
-        message: error instanceof Error ? error.message : "Download failed",
-      });
+    const file = files.get(learner.sidhCandidateId as string);
+    if (file) {
+      zip.file(uniqueCertificateFileName(buildCertificateFileName(learner.candidateName, learner.sidhCandidateId as string), usedNames), file);
     }
   }
-
-  if (downloaded.length === 0) {
-    throw new ApiError(502, "CERTIFICATE_ZIP_EMPTY", failed[0]?.message ?? "Unable to download certificates from SIDH");
+  if (failed.length > 0) {
+    zip.file(MISSING_CERTIFICATES_FILE, failed.map((failure) => `${failure.name} (${failure.sidhCandidateId}): ${failure.message}`).join("\r\n"));
   }
 
-  const buffer = await zip.generateAsync({ compression: "DEFLATE", type: "nodebuffer" });
   return {
-    batchCode: batch.batchCode,
-    downloadedCount: downloaded.length,
+    downloadedCount: files.size,
     failed,
     fileName: `${batch.batchCode}_certificates.zip`,
-    zip: buffer,
+    // Sent piece by piece and uncompressed: a PDF does not get smaller, and a second copy would double the memory.
+    zip: toWebStream(zip.generateInternalStream({ compression: "STORE", type: "uint8array" })),
   };
+}
+
+function toWebStream(source: JSZipInstance.JSZipStreamHelper<Uint8Array>) {
+  return new ReadableStream<Uint8Array>({
+    cancel: () => void source.pause(),
+    pull: () => void source.resume(),
+    start(controller) {
+      source
+        .on("data", (chunk) => {
+          controller.enqueue(chunk);
+          if ((controller.desiredSize ?? 0) <= 0) {
+            source.pause();
+          }
+        })
+        .on("error", (error) => controller.error(error))
+        .on("end", () => controller.close());
+    },
+  });
 }
 
 export async function resolveCertificateDownloadFileName(internalBatchId: string, sidhCandidateId: string) {
@@ -2053,6 +2154,10 @@ export async function deleteBatch(actor: AuthSession, batchId: string, requestId
     CandidateTrainingStatusHistoryModel.deleteMany({ batchId: batch.batchId }),
     BatchDailySessionModel.deleteMany({ batchId: batch.batchId }),
     AttendanceUploadModel.deleteMany({ batchId: batch.batchId }),
+    BatchEnrollmentJobModel.distinct("enrollmentJobId", { batchId: batch.batchId }).then(async (enrollmentJobIds) => {
+      await BatchEnrollmentRowModel.deleteMany({ enrollmentJobId: { $in: enrollmentJobIds } });
+      await BatchEnrollmentJobModel.deleteMany({ batchId: batch.batchId });
+    }),
     BatchModel.deleteOne({ batchId: batch.batchId }),
   ]);
 
@@ -2103,9 +2208,7 @@ export async function removeCandidateFromBatch(actor: AuthSession, batchId: stri
     CandidateTrainingStatusHistoryModel.deleteMany({ batchId: batch.batchId, candidateId: normalizeString(candidateId) }),
   ]);
 
-  batch.candidateCount = await refreshBatchCandidateCount(batch.batchId);
-  batch.updatedByUserId = actor.user.id;
-  await (batch as never as { save: () => Promise<void> }).save();
+  await refreshBatchCandidateCount(batch.batchId, actor.user.id);
   await resetEnrollmentStateAfterRemoval(batch);
   await bustDashboardCaches();
 
@@ -2145,9 +2248,7 @@ export async function removeAllCandidatesFromBatch(actor: AuthSession, batchId: 
     CandidateTrainingStatusHistoryModel.deleteMany({ batchId: batch.batchId, candidateId: { $in: candidateIds } }),
   ]);
 
-  batch.candidateCount = await refreshBatchCandidateCount(batch.batchId);
-  batch.updatedByUserId = actor.user.id;
-  await (batch as never as { save: () => Promise<void> }).save();
+  await refreshBatchCandidateCount(batch.batchId, actor.user.id);
   await resetEnrollmentStateAfterRemoval(batch);
   await bustDashboardCaches();
 
@@ -2577,7 +2678,7 @@ export async function createAttendanceImport(actor: AuthSession, batchId: string
       errors,
       normalized,
       rowId: createPrefixedId("attrow"),
-      rowNumber: index + 2,
+      rowNumber: excelRowNumber(row, index),
       status: isDuplicate ? "duplicate" : errors.length > 0 ? "invalid" : "valid",
       trainingStatus: normalized.trainingStatus,
     } satisfies AttendanceUploadRow;
@@ -2631,6 +2732,9 @@ export async function commitAttendanceImport(actor: AuthSession, jobId: string, 
 
   const batch = await loadBatchWithScope(actor, upload.batchId);
 
+  if (upload.status === "committed") {
+    throw new ApiError(409, "ATTENDANCE_ALREADY_COMMITTED", "This attendance file has already been saved");
+  }
   if (upload.invalidRows > 0) {
     throw new ApiError(400, "ATTENDANCE_IMPORT_INVALID", "Attendance imports with invalid rows must be corrected before commit");
   }
@@ -2638,6 +2742,17 @@ export async function commitAttendanceImport(actor: AuthSession, jobId: string, 
   const validRows = upload.rows.filter((row) => row.status === "valid" && row.candidateId && row.attendanceDate && row.attendanceStatus);
   if (validRows.length === 0) {
     throw new ApiError(400, "ATTENDANCE_IMPORT_EMPTY", "No valid attendance rows are available to commit");
+  }
+
+  // Learners may have left the batch since the file was checked.
+  const members = new Set((await loadBatchRoster(batch.batchId)).batchCandidates.map((item) => item.candidateId));
+  const gone = [...new Set(validRows.map((row) => row.candidateId as string))].filter((candidateId) => !members.has(candidateId));
+  if (gone.length > 0) {
+    throw new ApiError(
+      409,
+      "ATTENDANCE_LEARNERS_CHANGED",
+      `${gone.length} learner${gone.length === 1 ? " in this file is" : "s in this file are"} no longer in the batch: ${gone.slice(0, 10).join(", ")}${gone.length > 10 ? " and others" : ""}. Upload the file again without them.`,
+    );
   }
 
   if (input.overwriteExisting) {
@@ -2687,6 +2802,18 @@ export async function commitAttendanceImport(actor: AuthSession, jobId: string, 
     }));
 
   if (statusRows.length > 0) {
+    // What was known before this file, so that an older file cannot undo a newer status.
+    const [earlier, syncState] = await Promise.all([
+      CandidateTrainingStatusHistoryModel.find({ candidateId: { $in: [...new Set(statusRows.map((row) => row.candidateId))] } }).select({ candidateId: 1, effectiveDate: 1 }) as unknown as Promise<Array<{ candidateId: string; effectiveDate: Date }>>,
+      BatchSyncStateModel.findOne({ batchId: batch.batchId }),
+    ]);
+    const newestKnown = new Map<string, number>();
+    for (const row of earlier ?? []) {
+      newestKnown.set(row.candidateId, Math.max(newestKnown.get(row.candidateId) ?? 0, new Date(row.effectiveDate).getTime()));
+    }
+    // The assessment SIDH accepted is final; attendance entered afterwards does not change it.
+    const isAssessed = ["assessed", "certified"].includes((syncState as ServiceBatchSyncState | null)?.batchSync?.remoteStatus ?? "");
+
     await CandidateTrainingStatusHistoryModel.insertMany(
       statusRows.map((row) => ({
         batchId: row.batchId,
@@ -2712,7 +2839,9 @@ export async function commitAttendanceImport(actor: AuthSession, jobId: string, 
     }
 
     for (const [candidateId, latest] of latestByCandidate) {
-      await CandidateModel.updateOne({ candidateId }, { $set: { trainingStatus: latest.trainingStatus } });
+      if (!isAssessed && latest.attendanceDate.getTime() >= (newestKnown.get(candidateId) ?? 0)) {
+        await CandidateModel.updateOne({ candidateId }, { $set: { trainingStatus: latest.trainingStatus } });
+      }
     }
   }
 
@@ -3248,11 +3377,17 @@ async function markPushDone(batchId: string, key: PushKey, at: Date) {
   }
 }
 
+/** A batch SIDH has is running until its assessment is accepted. The dashboard counts active batches by this. */
+export async function markBatchActive(batchId: string) {
+  await BatchModel.updateOne({ batchId, status: { $in: ["draft", "ready"] } }, { $set: { status: "active" } });
+}
+
 /** Saves the SIDH ID on both the batch and its sync state. An ID that is already there is never replaced. */
 async function saveSidhBatchId(batch: ServiceBatch, sidhBatchId: string, actorUserId: string) {
   const unlessOther = { batchId: batch.batchId, sidhBatchId: { $in: [null, "", sidhBatchId] } };
   const onState = await BatchSyncStateModel.updateOne(unlessOther, { $set: { sidhBatchId } });
   const onBatch = await BatchModel.updateOne(unlessOther, { $set: { sidhBatchId } });
+  await markBatchActive(batch.batchId);
 
   if (onState.matchedCount === 0 || onBatch.matchedCount === 0) {
     // Someone linked another number while SIDH was creating this one. Both are on SIDH, so leave a trace.
@@ -3594,6 +3729,7 @@ async function claimAndProcessNextEnrollmentSync(
       { "batchSync.remoteStatus": "cancelled" },
     );
     syncState.batchSync = { ...plainSyncState(syncState.batchSync), remoteStatus: "cancelled" };
+    await BatchModel.updateOne({ batchId, status: { $ne: "completed" } }, { $set: { status: "cancelled" } });
     await bustDashboardCaches();
     const cancelledCount = await BatchCandidateModel.countDocuments({ batchId, enrollmentStatus: "cancelled" });
     return report("cancelled", message, { cancelledCount });

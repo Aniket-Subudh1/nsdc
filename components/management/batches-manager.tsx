@@ -49,6 +49,7 @@ import {
   findSharedSidhIds,
 } from "@/lib/sync-problem-guide";
 import { SyncProblemNotice, toastApiProblem } from "@/components/management/sync-problem-notice";
+import { TablePager, usePagedRows } from "@/components/management/table-pager";
 import {
   followPush,
   formatPushElapsed,
@@ -81,7 +82,7 @@ import {
   type BatchSyncFilter,
 } from "@/lib/batch-list-filters";
 import { formatUserDateTime } from "@/lib/format-datetime";
-import { DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE } from "@/lib/batch-size";
+import { DEFAULT_BATCH_SIZE, LARGEST_SIZE_ACCEPTED_BY_SIDH, MAX_BATCH_SIZE } from "@/lib/batch-size";
 import { cn } from "@/lib/utils";
 import {
   BATCH_FEE_MIN_ERROR,
@@ -252,6 +253,7 @@ type DistributeAllocation = {
 type DistributePreview = {
   allocations: DistributeAllocation[];
   leftoverCount: number;
+  leftovers: Array<{ candidateId: string; candidateName: string | null; reason: string; rowNumber: number }>;
 };
 
 type EnrollmentRowRecord = {
@@ -1289,7 +1291,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
   );
   const distributeReadyCount = useMemo(
     () =>
-      (distributePreview?.allocations ?? []).reduce((sum, allocation) => sum + (allocation.job?.validRows ?? 0), 0),
+      (distributePreview?.allocations ?? []).reduce((sum, { job }) => sum + (job && job.status !== "committed" ? job.validRows : 0), 0),
     [distributePreview],
   );
   const activeEnrollmentJob = enrollmentMode === "distribute"
@@ -1411,6 +1413,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     return messages;
   }, [selectedSharedSidhIds]);
 
+  const rosterPaging = usePagedRows(selectedBatch?.candidates.length ?? 0);
   const removableCandidates = useMemo(
     () => (selectedBatch ? selectedBatch.candidates.filter((candidate) => canRemoveCandidate(selectedBatch, candidate)) : []),
     [selectedBatch],
@@ -2097,7 +2100,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       const staged = payload.data.allocations.reduce((sum, allocation) => sum + (allocation.job?.validRows ?? 0), 0);
       toast.success(
         payload.data.leftoverCount > 0
-          ? `${staged} learners are ready across selected batches. ${payload.data.leftoverCount} could not be seated.`
+          ? `${staged} learners are ready across selected batches. ${payload.data.leftoverCount} got no seat; the list shows who and why.`
           : `${staged} learners are ready across selected batches`,
       );
     } catch (error) {
@@ -2362,7 +2365,6 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
           schemeId,
           startDate: batchForm.startDate,
           startTime: batchForm.startTime,
-          status: "ready",
           syncEnabled: true,
           tpId: batchForm.tpId,
           trainingHoursPerDay: Number(batchForm.trainingHoursPerDay || selectedCourse?.trainingPerDayHours || 8),
@@ -2586,7 +2588,6 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
           schemeId,
           startDate: batchForm.startDate,
           startTime: batchForm.startTime,
-          status: "ready",
           syncEnabled: true,
           tpId: batchForm.tpId,
           trainingHoursPerDay: Number(batchForm.trainingHoursPerDay || selectedCourse?.trainingPerDayHours || 8),
@@ -3075,6 +3076,11 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
           <p className="text-xs text-slate-500">
             Upload exactly this many learners (1–{MAX_BATCH_SIZE}). SIDH enrolls all of them in one request.
           </p>
+          {Number(batchForm.size) > LARGEST_SIZE_ACCEPTED_BY_SIDH && Number(batchForm.size) <= MAX_BATCH_SIZE ? (
+            <p className="text-xs text-amber-700">
+              SIDH has accepted at most {LARGEST_SIZE_ACCEPTED_BY_SIDH} learners in one batch so far, and a batch cannot be deleted there. Go up in steps: try 150 first, then 300.
+            </p>
+          ) : null}
         </div>
         <div className="space-y-2">
           <Label htmlFor="assessmentDate">Assessment date</Label>
@@ -3846,7 +3852,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {selectedBatch.candidates.map((candidate) => (
+                    {selectedBatch.candidates.slice(rosterPaging.start, rosterPaging.end).map((candidate) => (
                       <tr key={candidate.batchCandidateId}>
                         <td className="px-3 py-2.5 font-medium text-slate-900">{candidate.candidateName ?? candidate.candidateId}</td>
                         <td className="px-3 py-2.5 text-slate-600">{candidate.candidateMobileNumber ?? "—"}</td>
@@ -3899,6 +3905,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     ))}
                   </tbody>
                 </table>
+                <TablePager paging={rosterPaging} />
               </div>
             </>
           )}
@@ -4631,7 +4638,11 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                 </div>
                 <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
                   <EnrollmentStat label="Selected" value={currentEnrollmentJob.totalRows} />
-                  <EnrollmentStat label="Ready to enroll" value={currentEnrollmentJob.validRows} tone="success" />
+                  {currentEnrollmentJob.status === "committed" ? (
+                    <EnrollmentStat label="Added to the batch" value={currentEnrollmentJob.committedRows} tone="success" />
+                  ) : (
+                    <EnrollmentStat label="Ready to enroll" value={currentEnrollmentJob.validRows} tone="success" />
+                  )}
                   <EnrollmentStat label="Need fixes" value={currentEnrollmentJob.invalidRows} tone="danger" />
                   <EnrollmentStat label="Already enrolled" value={currentEnrollmentJob.duplicateRows} tone="warning" />
                 </div>
@@ -4645,7 +4656,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     <p className="text-sm font-semibold text-slate-900">Allocation preview</p>
                     <p className="text-xs text-slate-500">
                       {distributeReadyCount} learners are ready across {distributePreview.allocations.filter((allocation) => allocation.job).length} batches
-                      {distributePreview.leftoverCount > 0 ? ` · ${distributePreview.leftoverCount} left unassigned` : ""}
+                      {distributePreview.leftoverCount > 0 ? ` · ${distributePreview.leftoverCount} got no seat` : ""}
                     </p>
                   </div>
                   <button
@@ -4696,7 +4707,9 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                             )}
                           </td>
                           <td className="px-3 py-2.5 text-slate-600">{allocation.selectedRows}</td>
-                          <td className="px-3 py-2.5 text-slate-600">{allocation.job?.validRows ?? 0}</td>
+                          <td className="px-3 py-2.5 text-slate-600">
+                            {allocation.job?.status === "committed" ? allocation.job.committedRows : allocation.job?.validRows ?? 0}
+                          </td>
                           <td className="px-3 py-2.5 text-xs text-slate-500">
                             {allocation.job?.status === "committed"
                               ? "Enrolled"
@@ -4709,6 +4722,34 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     </tbody>
                   </table>
                 </div>
+                {distributePreview.leftovers.length > 0 ? (
+                  <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3">
+                    <p className="text-sm font-semibold text-amber-950">
+                      {distributePreview.leftoverCount} learner{distributePreview.leftoverCount === 1 ? "" : "s"} got no seat
+                    </p>
+                    <p className="mt-0.5 text-xs text-amber-800">They are not added to any batch. Correct the reason shown, or choose another batch for them.</p>
+                    <div className="mt-2 max-h-64 overflow-y-auto rounded-lg border border-amber-200 bg-white">
+                      <table className="w-full text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-100 text-left text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                            <th className="px-3 py-2">Excel row</th>
+                            <th className="px-3 py-2">Learner</th>
+                            <th className="px-3 py-2">Reason</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {distributePreview.leftovers.map((leftover) => (
+                            <tr key={leftover.rowNumber}>
+                              <td className="px-3 py-2 text-slate-600">{leftover.rowNumber}</td>
+                              <td className="px-3 py-2 font-medium text-slate-900">{leftover.candidateName ?? (leftover.candidateId || "—")}</td>
+                              <td className="px-3 py-2 text-slate-600">{leftover.reason}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                ) : null}
               </div>
             ) : null}
 
@@ -4722,7 +4763,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
               <p className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">
                 {assignCompletedCourse === "only"
                   ? "No learners who already completed a course are eligible for this batch."
-                  : "No eligible learners found. Learners must be synced to SIDH and not enrolled in another batch that has not ended."}
+                  : "No eligible learners found. Learners must be registered on SIDH and not be in another batch that is still running or on the same days."}
               </p>
             ) : enrollmentMode !== "distribute" && !currentEnrollmentJob ? (
               <div className="space-y-3">
@@ -4825,7 +4866,9 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                   {(
                     [
                       { count: activeEnrollmentJob.totalRows, label: "All rows", value: "" },
-                      { count: activeEnrollmentJob.validRows, label: "Ready to enroll", value: "valid" },
+                      activeEnrollmentJob.status === "committed"
+                        ? { count: activeEnrollmentJob.committedRows, label: "Added to the batch", value: "committed" }
+                        : { count: activeEnrollmentJob.validRows, label: "Ready to enroll", value: "valid" },
                       { count: activeEnrollmentJob.invalidRows, label: "Need fixes", value: "invalid" },
                       { count: activeEnrollmentJob.duplicateRows, label: "Already enrolled", value: "duplicate" },
                     ] as const
@@ -4878,7 +4921,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                               />
                             </td>
                             <td className="px-3 py-2.5 text-xs text-slate-500">
-                              {row.errors.length > 0 ? row.errors.map((error) => error.message).join("; ") : "Ready for batch enrollment"}
+                              {row.errors.length > 0 ? row.errors.map((error) => error.message).join("; ") : row.status === "committed" ? "Added to the batch" : "Ready for batch enrollment"}
                             </td>
                           </tr>
                         ))}

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildBatchEnrollmentWorkbook } from "@/lib/batch-enrollment-workbook";
 
 const mocks = vi.hoisted(() => ({
-  addCandidatesToBatch: vi.fn(),
+  addLearners: vi.fn(),
   applyCompletedCourseEligibility: vi.fn(),
   batchCandidateFind: vi.fn(),
   batchFindOne: vi.fn(),
@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   enrollmentRowUpdateMany: vi.fn(),
   evaluateCandidateBatchAssignment: vi.fn(),
   listConflictingCandidateIdsForBatch: vi.fn(),
+  loadConflictingBatches: vi.fn(),
   trainingCenterFindOne: vi.fn(),
   writeAuditLog: vi.fn(),
 }));
@@ -58,6 +59,7 @@ vi.mock("@/lib/server/models/batch-enrollment-job", () => ({
     create: mocks.enrollmentJobCreate,
     deleteMany: mocks.enrollmentJobDeleteMany,
     findOne: mocks.enrollmentJobFindOne,
+    updateOne: vi.fn(),
   },
 }));
 
@@ -81,9 +83,11 @@ vi.mock("@/lib/server/services/audit", () => ({
 }));
 
 vi.mock("@/lib/server/services/batches", () => ({
-  addCandidatesToBatch: mocks.addCandidatesToBatch,
+  addLearners: mocks.addLearners,
   evaluateCandidateBatchAssignment: mocks.evaluateCandidateBatchAssignment,
+  assertRosterCanChange: vi.fn(),
   listConflictingCandidateIdsForBatch: mocks.listConflictingCandidateIdsForBatch,
+  loadConflictingBatches: mocks.loadConflictingBatches,
   loadBatchSidhIdHolders: vi.fn(async () => new Map()),
   // Same as the real helper: remember the first learner seen with each ID.
   rememberSidhIdHolder: (holders: Map<string, unknown> | undefined, learner: { sidhCandidateId?: string | null }) => {
@@ -231,7 +235,8 @@ describe("batch enrollment workbook service", () => {
     mocks.enrollmentJobDeleteMany.mockResolvedValue({ deletedCount: 0 });
     mocks.enrollmentRowDeleteMany.mockResolvedValue({ deletedCount: 0 });
     mocks.enrollmentRowUpdateMany.mockResolvedValue({ modifiedCount: 1 });
-    mocks.addCandidatesToBatch.mockResolvedValue({ candidateIds: ["cand_001"] });
+    mocks.addLearners.mockImplementation(async (_actor: unknown, _batchId: string, input: { candidateIds: string[] }) => ({ addedIds: input.candidateIds }));
+    mocks.loadConflictingBatches.mockResolvedValue(new Map());
     mocks.writeAuditLog.mockResolvedValue(undefined);
     mocks.trainingCenterFindOne.mockReturnValue(selectQuery({ centerName: "Training Center 1" }));
     mocks.applyCompletedCourseEligibility.mockImplementation(
@@ -317,13 +322,13 @@ describe("batch enrollment workbook service", () => {
   it("revalidates uploaded learners against current batch conflicts", async () => {
     const learner = candidate(1);
     mocks.candidateFind.mockReturnValue(selectQuery([learner]));
-    mocks.listConflictingCandidateIdsForBatch.mockResolvedValue(["cand_001"]);
+    mocks.loadConflictingBatches.mockResolvedValue(new Map([["cand_001", { batchCode: "OTHER" }]]));
     mocks.evaluateCandidateBatchAssignment.mockImplementation((
       _batch: unknown,
       _course: unknown,
       selectedCandidate: { candidateId: string },
-      context: { conflictingCandidateIds: Set<string> },
-    ) => context.conflictingCandidateIds.has(selectedCandidate.candidateId)
+      context: { conflictingBatches: Map<string, unknown> },
+    ) => context.conflictingBatches.has(selectedCandidate.candidateId)
       ? {
           status: "invalid",
           errors: [{ field: "candidateId", message: "Learner is already enrolled in a batch that has not ended" }],
@@ -645,9 +650,9 @@ describe("batch enrollment workbook service", () => {
         lean: vi.fn().mockResolvedValue([{ candidateId: "cand_001" }]),
       }),
     });
-    mocks.addCandidatesToBatch
+    mocks.addLearners
       .mockRejectedValueOnce(new Error("SIDH rejected the first batch"))
-      .mockResolvedValueOnce({ candidateIds: ["cand_001"] });
+      .mockResolvedValueOnce({ addedIds: ["cand_001"] });
 
     const result = await commitMultiBatchEnrollmentJobs(
       actor as never,

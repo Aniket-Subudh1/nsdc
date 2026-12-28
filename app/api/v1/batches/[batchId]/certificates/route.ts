@@ -1,10 +1,11 @@
 import { ApiError, apiError, getRequestId, handleRoute } from "@/lib/server/http";
 import { createPrefixedId } from "@/lib/server/ids";
+import { getSidhRuntime } from "@/lib/server/queue/sidh-runtime";
 import { canManageBatchSync } from "@/lib/server/rbac";
 import { recordCertificateGenerated } from "@/lib/server/services/batch-assessment";
 import { resolveCertificateDownloadFileName, resolveSidhBatchIdForActor } from "@/lib/server/services/batches";
 import { requireAuth } from "@/lib/server/services/session";
-import { createSidhConnector, SidhConnectorError, toApiErrorFromSidh } from "@/lib/server/services/sidh-connector";
+import { SidhConnectorError, toApiErrorFromSidh } from "@/lib/server/services/sidh-connector";
 import { certificateDownloadQuerySchema, certificateGenerationRequestSchema } from "@/lib/server/validation";
 
 export const runtime = "nodejs";
@@ -32,7 +33,7 @@ export async function POST(request: Request, context: RouteContext) {
       const { batchId } = await context.params;
       const body = certificateGenerationRequestSchema.parse(await request.json());
       const { batch, sidhBatchId } = await resolveSidhBatchIdForActor(session, batchId);
-      const connector = createSidhConnector();
+      const { connector } = getSidhRuntime();
 
       try {
         const userName = body.userName ?? body.candidateId ?? "";
@@ -74,7 +75,7 @@ export async function GET(request: Request, context: RouteContext) {
     const query = certificateDownloadQuerySchema.parse(Object.fromEntries(new URL(request.url).searchParams.entries()));
     const { batch, sidhBatchId } = await resolveSidhBatchIdForActor(session, batchId);
     const fileName = await resolveCertificateDownloadFileName(batch.batchId, query.candidateId);
-    const connector = createSidhConnector();
+    const { connector } = getSidhRuntime();
 
     let result;
 

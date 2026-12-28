@@ -1,8 +1,9 @@
+import { packCertificateFailures } from "@/lib/certificate-zip";
 import { ApiError, apiError, getRequestId } from "@/lib/server/http";
 import { canManageBatchSync } from "@/lib/server/rbac";
 import { downloadBatchCertificatesZip } from "@/lib/server/services/batches";
 import { requireAuth } from "@/lib/server/services/session";
-import { certificateZipQuerySchema } from "@/lib/server/validation";
+import { certificateZipRequestSchema } from "@/lib/server/validation";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -13,7 +14,7 @@ type RouteContext = {
   }>;
 };
 
-export async function GET(request: Request, context: RouteContext) {
+export async function POST(request: Request, context: RouteContext) {
   const requestId = getRequestId(request.headers);
 
   try {
@@ -23,18 +24,14 @@ export async function GET(request: Request, context: RouteContext) {
     }
 
     const { batchId } = await context.params;
-    const query = certificateZipQuerySchema.parse(Object.fromEntries(new URL(request.url).searchParams.entries()));
-    const result = await downloadBatchCertificatesZip(session, batchId, {
-      candidateIds: query.candidateIds,
-      type: query.type,
-    });
+    const result = await downloadBatchCertificatesZip(session, batchId, certificateZipRequestSchema.parse(await request.json()));
 
-    return new Response(new Uint8Array(result.zip), {
+    return new Response(result.zip, {
       headers: {
         "content-disposition": `attachment; filename="${result.fileName.replaceAll('"', "")}"`,
         "content-type": "application/zip",
         "x-certificate-downloaded-count": String(result.downloadedCount),
-        "x-certificate-failed-count": String(result.failed.length),
+        ...(result.failed.length > 0 ? { "x-certificate-failures": packCertificateFailures(result.failed) } : {}),
         "x-request-id": requestId,
       },
       status: 200,

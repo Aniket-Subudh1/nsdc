@@ -14,6 +14,7 @@ import {
 import { toast } from "sonner";
 
 import { SyncProblemNotice, toastSyncProblem } from "@/components/management/sync-problem-notice";
+import { TablePager, usePagedRows } from "@/components/management/table-pager";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -113,7 +114,6 @@ const portalContent = {
   },
 } as const;
 
-const ROWS_PER_PAGE = 100;
 const MAX_LISTED_PROBLEMS = 200;
 
 function todayIsoDate() {
@@ -278,28 +278,6 @@ function EntryFields({
   );
 }
 
-function Pager({ onChange, page, pageCount, total }: { onChange: (page: number) => void; page: number; pageCount: number; total: number }) {
-  if (pageCount <= 1) {
-    return null;
-  }
-  const buttonClassName = "rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 disabled:opacity-50";
-  return (
-    <div className="flex items-center justify-between gap-3 border-t border-slate-100 px-4 py-3 text-xs text-slate-600 sm:px-5">
-      <span>
-        {(page - 1) * ROWS_PER_PAGE + 1}–{Math.min(page * ROWS_PER_PAGE, total)} of {total} learners
-      </span>
-      <span className="flex gap-2">
-        <button type="button" className={buttonClassName} disabled={page <= 1} onClick={() => onChange(page - 1)}>
-          Previous
-        </button>
-        <button type="button" className={buttonClassName} disabled={page >= pageCount} onClick={() => onChange(page + 1)}>
-          Next
-        </button>
-      </span>
-    </div>
-  );
-}
-
 export default function AssessmentUpdateManager({ portal }: AssessmentUpdateManagerProps) {
   const content = portalContent[portal];
   const { courses } = usePortalOptions();
@@ -322,7 +300,6 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
    * otherwise a learner would vanish halfway through typing, with "8" saved for a score of 85.
    */
   const [incompleteIds, setIncompleteIds] = useState<Set<string> | null>(null);
-  const [tablePage, setTablePage] = useState(1);
   const [isLoadingBatch, setIsLoadingBatch] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isImportingExcel, setIsImportingExcel] = useState(false);
@@ -347,9 +324,8 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
   const closed = isClosedStage(batchPage?.sidhStage) || batchPage?.assessment?.status === "accepted";
   const leftOutCount = batchPage ? batchPage.candidates.filter((candidate) => !candidate.enrolledOnSidh).length : 0;
   const listLength = closed ? (batchPage?.assessment?.learners.length ?? 0) : matchingRows.length;
-  const pageCount = Math.max(1, Math.ceil(listLength / ROWS_PER_PAGE));
-  const currentPage = Math.min(tablePage, pageCount);
-  const pageStart = (currentPage - 1) * ROWS_PER_PAGE;
+  const paging = usePagedRows(listLength);
+  const { setPage: setTablePage } = paging;
 
   async function loadBatches() {
     loadState.begin();
@@ -398,7 +374,7 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
         setIsLoadingBatch(false);
       }
     }
-  }, []);
+  }, [setTablePage]);
 
   useEffect(() => {
     void loadBatches();
@@ -665,7 +641,7 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {assessment.learners.slice(pageStart, pageStart + ROWS_PER_PAGE).map((learner) => (
+                    {assessment.learners.slice(paging.start, paging.end).map((learner) => (
                       <tr key={learner.candidateId}>
                         <td className="px-3 py-2 font-medium text-slate-900">
                           {batchPage.candidates.find((candidate) => candidate.candidateId === learner.candidateId)?.candidateName ?? learner.candidateId}
@@ -682,7 +658,7 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
                   </tbody>
                 </table>
               </div>
-              <Pager onChange={setTablePage} page={currentPage} pageCount={pageCount} total={listLength} />
+              <TablePager paging={paging} />
             </>
           ) : null}
         </section>
@@ -814,10 +790,10 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
               <>
                 <label className="flex items-center gap-2 border-b border-slate-100 bg-slate-50 px-4 py-2.5 text-xs font-medium text-slate-600 sm:px-5">
                   <input type="checkbox" checked={matchingRows.every((row) => row.selected)} onChange={(event) => toggleAll(event.target.checked)} />
-                  Tick all {matchingRows.length} learners{pageCount > 1 ? ", on every page" : ""}
+                  Tick all {matchingRows.length} learners{paging.pageCount > 1 ? ", on every page" : ""}
                 </label>
                 <ul className="divide-y divide-slate-100">
-                  {matchingRows.slice(pageStart, pageStart + ROWS_PER_PAGE).map((row) => {
+                  {matchingRows.slice(paging.start, paging.end).map((row) => {
                     const problems = problemsByLearner.get(row.candidateId)!;
                     const attendance = readWholePercentage(row.entry.attendance);
                     return (
@@ -849,7 +825,7 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
                     );
                   })}
                 </ul>
-                <Pager onChange={setTablePage} page={currentPage} pageCount={pageCount} total={listLength} />
+                <TablePager paging={paging} />
               </>
             )}
           </section>

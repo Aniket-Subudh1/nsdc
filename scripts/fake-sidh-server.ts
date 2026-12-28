@@ -275,7 +275,7 @@ const server = createServer(async (request, response) => {
       }
       response.writeHead(200, { "content-type": "application/pdf" });
       // About the size of a real certificate.
-      return response.end(Buffer.concat([Buffer.from("%PDF-1.4\n"), Buffer.alloc(180_000, url.searchParams.get("candidateId") ?? "x")]));
+      return response.end(Buffer.concat([Buffer.from("%PDF-1.4\n"), Buffer.alloc(1_200_000, url.searchParams.get("candidateId") ?? "x")]));
     }
     return json(response, 404, { message: `No such path ${url.pathname}` });
   } catch (error) {

@@ -41,6 +41,10 @@ function normalizeCellValue(value: unknown): SpreadsheetCellValue {
   return String(value);
 }
 
+/** Which line of the Excel sheet a row came from. Empty lines are left out, so its position in the list is not enough. */
+const excelRowNumbers = new WeakMap<object, number>();
+export const excelRowNumber = (row: SpreadsheetObjectRow, index: number) => excelRowNumbers.get(row) ?? index + 2;
+
 export function sheetDataToObjects(data: SpreadsheetSheetData, options: SheetRowOptions = {}) {
   const [headerRow, ...bodyRows] = data;
 
@@ -51,7 +55,7 @@ export function sheetDataToObjects(data: SpreadsheetSheetData, options: SheetRow
   const headers = headerRow.map(normalizeHeaderCell);
   const defaultValue = options.defaultValue ?? "";
 
-  return bodyRows.flatMap((row) => {
+  return bodyRows.flatMap((row, rowIndex) => {
     const record: SpreadsheetObjectRow = {};
     let hasValue = false;
 
@@ -69,6 +73,7 @@ export function sheetDataToObjects(data: SpreadsheetSheetData, options: SheetRow
       record[header] = cellValue === undefined || cellValue === null ? defaultValue : cellValue;
     }
 
+    excelRowNumbers.set(record, rowIndex + 2);
     return hasValue ? [record] : [];
   });
 }

@@ -8,15 +8,15 @@ describe("resolveBatchSize", () => {
     expect(resolveBatchSize(null)).toBe(DEFAULT_BATCH_SIZE);
   });
 
-  it("keeps any valid size from 1 to 500", () => {
+  it("keeps any valid size from 1 to 1000", () => {
     expect(resolveBatchSize(1)).toBe(1);
     expect(resolveBatchSize(80)).toBe(80);
     expect(resolveBatchSize(120)).toBe(120);
-    expect(resolveBatchSize(MAX_BATCH_SIZE)).toBe(500);
+    expect(resolveBatchSize(MAX_BATCH_SIZE)).toBe(1000);
   });
 
   it("clamps values outside the SIDH-safe range", () => {
     expect(resolveBatchSize(0)).toBe(1);
-    expect(resolveBatchSize(501)).toBe(MAX_BATCH_SIZE);
+    expect(resolveBatchSize(1001)).toBe(MAX_BATCH_SIZE);
   });
 });

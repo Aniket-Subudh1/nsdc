@@ -935,17 +935,9 @@ export function isKnownCandidateDistrictForState(state: unknown, value: unknown)
   return resolveCandidateDistrict(String(state ?? ""), trimmed) !== "";
 }
 
-export const CANDIDATE_STATE_ERROR = `State must be one of the SIDH LGD values: ${CANDIDATE_STATE_OPTIONS.slice(0, 5).join(", ")}, ... (${CANDIDATE_STATE_OPTIONS.length} total)`;
+export const candidateStateError = (typed: string) => `State "${typed}" is not in the SIDH list. Choose one from the dropdown, or leave state and district blank`;
 
-export function candidateDistrictError(state: string) {
-  const districts = listCandidateDistrictsForState(state);
-  const resolvedState = normalizeCandidateState(state);
-  if (districts.length === 0) {
-    return "District must match a SIDH LGD value for the selected state";
-  }
-
-  return `District must be one of the SIDH LGD values for ${resolvedState || state}: ${districts.slice(0, 5).join(", ")}${districts.length > 5 ? ", ..." : ""}`;
-}
+export const candidateDistrictError = (state: string, typed: string) => `District "${typed}" is not in the SIDH list for ${state}. Choose one from the dropdown, or leave it blank`;
 
 /** @deprecated Use listCandidateDistrictsForState */
 export const listCandidateCitiesForState = listCandidateDistrictsForState;

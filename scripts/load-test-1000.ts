@@ -15,6 +15,7 @@ import { execFileSync } from "node:child_process";
 
 import mongoose from "mongoose";
 
+import { MAX_CERTIFICATES_PER_ZIP } from "@/lib/certificate-zip";
 import { BatchModel } from "@/lib/server/models/batch";
 import { BatchCandidateModel } from "@/lib/server/models/batch-candidate";
 import { BatchSyncStateModel } from "@/lib/server/models/batch-sync-state";
@@ -136,14 +137,26 @@ async function main() {
   const remoteStatus = (await BatchSyncStateModel.findOne({ batchId: batch.batchId }).lean())?.batchSync?.remoteStatus;
   if (remoteStatus !== "assessed") problems.push(`batch shows "${remoteStatus}" after an accepted assessment and Refresh status`);
 
-  await step("Download all certificates (zip)", async () => {
-    const response = await fetch(`${baseUrl}/api/v1/batches/${batch.batchId}/certificates/zip`, { headers: authHeaders() });
-    if (!response.ok) throw new Error(`Zip failed: ${await response.text()}`);
-    const count = Number(response.headers.get("x-certificate-downloaded-count"));
-    const bytes = (await response.arrayBuffer()).byteLength;
-    if (count !== size) problems.push(`zip holds ${count} of ${size} certificates`);
-    return { bytes, count };
-  }, (result) => `${result.count} files, ${Math.round(result.bytes / 1024)} KB`);
+  // One zip after another, as the screen does. The longest one counts, since each is a request of its own.
+  const enrolledIds = opened.candidates.map((candidate) => candidate.sidhCandidateId as string);
+  let certificateCount = 0;
+  let certificateBytes = 0;
+  let slowestZipMs = 0;
+  await step("Download all certificates (zips of 100)", async () => {
+    for (let start = 0; start < enrolledIds.length; start += MAX_CERTIFICATES_PER_ZIP) {
+      const startedAt = Date.now();
+      const response = await fetch(`${baseUrl}/api/v1/batches/${batch.batchId}/certificates/zip`, {
+        body: JSON.stringify({ candidateIds: enrolledIds.slice(start, start + MAX_CERTIFICATES_PER_ZIP) }),
+        headers: { ...authHeaders(), "content-type": "application/json" },
+        method: "POST",
+      });
+      if (!response.ok) throw new Error(`Zip failed: ${await response.text()}`);
+      certificateCount += Number(response.headers.get("x-certificate-downloaded-count"));
+      certificateBytes += (await response.arrayBuffer()).byteLength;
+      slowestZipMs = Math.max(slowestZipMs, Date.now() - startedAt);
+    }
+    if (certificateCount !== size) problems.push(`the zips hold ${certificateCount} of ${size} certificates`);
+  }, () => `${certificateCount} files, ${Math.round(certificateBytes / 1024 / 1024)} MB, slowest zip ${(slowestZipMs / 1000).toFixed(1)} s`);
 
   await step("Dashboard summary", () => api("/api/v1/dashboard/summary"));
   await compareEnrollment("at the end");

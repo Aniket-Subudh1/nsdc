@@ -101,10 +101,6 @@ function isValidityUpdateRow(row: Pick<CourseImportRowRecord, "status">) {
   return row.status === "update" || row.status === "updated";
 }
 
-function formatImportDisplayRowNumber(rowNumber: number) {
-  return Math.max(1, rowNumber - 1);
-}
-
 function extractCourseImportPreview(normalized: Record<string, unknown>) {
   return {
     approvalDate: String(normalized.approvalDate ?? "Not provided"),
@@ -466,7 +462,7 @@ export default function CourseBulkImportPanel({ onImportCommitted }: CourseBulkI
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-medium text-slate-900">
-                        Row {formatImportDisplayRowNumber(row.rowNumber)} · {preview.courseName}
+                        Excel row {row.rowNumber} · {preview.courseName}
                       </span>
                       <ImportStatusPill status={row.status} />
                     </div>
@@ -616,7 +612,7 @@ function CourseImportRowModal({ onClose, row }: { onClose: () => void; row: Cour
             </span>
             <div>
               <h2 className="text-base font-bold text-slate-900">
-                Row {formatImportDisplayRowNumber(row.rowNumber)} · {details.courseName}
+                Excel row {row.rowNumber} · {details.courseName}
               </h2>
               <p className="text-xs text-slate-500">Full course details from your spreadsheet</p>
             </div>

@@ -23,9 +23,12 @@ import { canAccessCenters, canManageBatches, getPermissionsForRoles } from "@/li
 import { writeAuditLog } from "@/lib/server/services/audit";
 import { readWorkbookSheetsFromArrayBuffer } from "@/lib/spreadsheet/node";
 import {
-  addCandidatesToBatch,
+  addLearners,
+  assertRosterCanChange,
+  type ConflictingBatch,
   evaluateCandidateBatchAssignment,
   listConflictingCandidateIdsForBatch,
+  loadConflictingBatches,
   loadBatchSidhIdHolders,
   rememberSidhIdHolder,
 } from "@/lib/server/services/batches";
@@ -105,7 +108,7 @@ async function getBatchOrThrow(batchId: string) {
     throw new ApiError(404, "BATCH_NOT_FOUND", "Batch not found");
   }
 
-  return batch as BatchAssignmentContext & { sidhBatchId?: string | null };
+  return batch as BatchAssignmentContext & { sidhBatchId?: string | null; status: string };
 }
 
 async function loadBatchWithScope(actor: AuthSession, batchId: string) {
@@ -272,15 +275,17 @@ async function stageBatchEnrollmentRows(
     throw new ApiError(400, "CANDIDATE_REQUIRED", "Select at least one learner to stage enrollment");
   }
 
+  // Said now, not only when the checked list is saved.
+  await assertRosterCanChange(batch, "add");
+
   const candidateIds = inputRows.map((row) => normalizeString(row.candidateId)).filter(Boolean);
   const uniqueCandidateIds = [...new Set(candidateIds)];
   const existingBatchCandidates = (await BatchCandidateModel.find({ batchId: batch.batchId }).select({ candidateId: 1 })) as Array<{ candidateId: string }>;
   const existingIds = new Set(existingBatchCandidates.map((item) => item.candidateId));
   const batchCapacity = resolveBatchSize(batch.batchSize);
   const remainingCapacity = Math.max(batchCapacity - existingIds.size, 0);
-  const conflictingCandidateIds = new Set(await listConflictingCandidateIdsForBatch(batch));
   const evaluationContext = {
-    conflictingCandidateIds,
+    conflictingBatches: await loadConflictingBatches(batch),
     existingBatchCandidateIds: existingIds,
     sidhIdHolders: await loadBatchSidhIdHolders(batch.batchId),
   };
@@ -393,7 +398,7 @@ async function stageBatchEnrollmentRows(
         candidateName: candidate.fullName,
         candidateMobileNumber: candidate.mobileNumber,
         status: "invalid",
-        validationErrors: [{ message: `Batch size must never exceed ${batchCapacity} candidates` }],
+        validationErrors: [{ message: `No seat left: the batch has ${batchCapacity} seats, ${existingIds.size} taken before and ${stagedValidCount} by learners higher up in this list` }],
       });
       return;
     }
@@ -782,13 +787,26 @@ export async function createMultiBatchEnrollmentJobsFromWorkbook(
   }
   assertEnrollmentSelection(parsed);
 
-  const leftoverRows: ParsedBatchEnrollmentRow[] = [];
+  for (const batch of batches) {
+    try {
+      await assertRosterCanChange(batch, "add");
+    } catch (error) {
+      if (error instanceof ApiError) {
+        throw new ApiError(error.status, error.errorCode, `${batch.batchName?.trim() || batch.batchCode}: ${error.message} Take this batch out of the selection to fill the others.`);
+      }
+      throw error;
+    }
+  }
+
+  /** Learners who got no seat, each with the reason. */
+  const leftovers: Array<{ candidateId: string; candidateName: string | null; reason: string; rowNumber: number }> = [];
   const uniqueRows: ParsedBatchEnrollmentRow[] = [];
   const seenCandidateIds = new Set<string>();
   for (const row of parsed.selectedRows) {
     const candidateId = normalizeString(row.candidateId);
     if (!candidateId || row.errors.length > 0 || seenCandidateIds.has(candidateId)) {
-      leftoverRows.push(row);
+      const reason = row.errors.map((error) => error.message).join("; ") || (candidateId ? "Learner appears more than once in the file" : "Candidate ID is missing in this row");
+      leftovers.push({ candidateId, candidateName: null, reason, rowNumber: row.rowNumber });
       continue;
     }
     seenCandidateIds.add(candidateId);
@@ -815,7 +833,7 @@ export async function createMultiBatchEnrollmentJobsFromWorkbook(
   const evaluationContextByBatch = new Map<
     string,
     {
-      conflictingCandidateIds: Set<string>;
+      conflictingBatches: Map<string, ConflictingBatch>;
       existingBatchCandidateIds: Set<string>;
       sidhIdHolders: Awaited<ReturnType<typeof loadBatchSidhIdHolders>>;
     }
@@ -827,7 +845,7 @@ export async function createMultiBatchEnrollmentJobsFromWorkbook(
     const existingIds = new Set(existing.map((item) => item.candidateId));
     remainingByBatch.set(batch.batchId, Math.max(resolveBatchSize(batch.batchSize) - existingIds.size, 0));
     evaluationContextByBatch.set(batch.batchId, {
-      conflictingCandidateIds: new Set(await listConflictingCandidateIdsForBatch(batch)),
+      conflictingBatches: await loadConflictingBatches(batch),
       existingBatchCandidateIds: existingIds,
       sidhIdHolders: await loadBatchSidhIdHolders(batch.batchId),
     });
@@ -835,34 +853,35 @@ export async function createMultiBatchEnrollmentJobsFromWorkbook(
 
   const rowsByBatch = new Map<string, ParsedBatchEnrollmentRow[]>();
   for (const row of uniqueRows) {
-    const candidate = candidateMap.get(normalizeString(row.candidateId));
-    const target = candidate
-      ? batches.find((batch) => {
-          if ((remainingByBatch.get(batch.batchId) ?? 0) <= 0) {
-            return false;
-          }
-          const evaluation = evaluateCandidateBatchAssignment(
-            batch,
-            course,
-            candidate,
-            evaluationContextByBatch.get(batch.batchId) ?? {
-              conflictingCandidateIds: new Set(),
-              existingBatchCandidateIds: new Set(),
-            },
-          );
-          return evaluation.status === "valid";
-        })
-      : undefined;
+    const candidateId = normalizeString(row.candidateId);
+    const candidate = candidateMap.get(candidateId);
+    if (!candidate) {
+      leftovers.push({ candidateId, candidateName: null, reason: "Learner does not exist", rowNumber: row.rowNumber });
+      continue;
+    }
+
+    // Every batch is asked, also the full ones, to tell "no seat left" from "may not join".
+    const answers = batches.map((batch) => ({
+      batch,
+      evaluation: evaluateCandidateBatchAssignment(batch, course, candidate, evaluationContextByBatch.get(batch.batchId)!),
+      hasSeat: (remainingByBatch.get(batch.batchId) ?? 0) > 0,
+    }));
+    const target = answers.find(({ evaluation, hasSeat }) => hasSeat && evaluation.status === "valid")?.batch;
 
     if (!target) {
-      leftoverRows.push(row);
+      const fitsSomewhere = answers.some(({ evaluation }) => evaluation.status === "valid");
+      const reasons = [...new Set(answers.flatMap(({ evaluation }) => evaluation.errors.map((error) => error.message)))];
+      leftovers.push({
+        candidateId,
+        candidateName: candidate.fullName,
+        reason: fitsSomewhere ? "No seat left in the selected batches" : reasons.join("; "),
+        rowNumber: row.rowNumber,
+      });
       continue;
     }
 
     remainingByBatch.set(target.batchId, (remainingByBatch.get(target.batchId) ?? 0) - 1);
-    if (candidate) {
-      rememberSidhIdHolder(evaluationContextByBatch.get(target.batchId)?.sidhIdHolders, candidate);
-    }
+    rememberSidhIdHolder(evaluationContextByBatch.get(target.batchId)?.sidhIdHolders, candidate);
     const current = rowsByBatch.get(target.batchId) ?? [];
     current.push(row);
     rowsByBatch.set(target.batchId, current);
@@ -900,8 +919,9 @@ export async function createMultiBatchEnrollmentJobsFromWorkbook(
 
     return {
       allocations,
-      leftoverCandidateIds: leftoverRows.map((row) => row.candidateId),
-      leftoverCount: leftoverRows.length,
+      leftoverCandidateIds: leftovers.map((leftover) => leftover.candidateId),
+      leftoverCount: leftovers.length,
+      leftovers: leftovers.sort((left, right) => left.rowNumber - right.rowNumber),
       purpose: BATCH_ENROLLMENT_PURPOSE_MULTI,
     };
   } catch (error) {
@@ -1012,10 +1032,19 @@ export async function commitBatchEnrollmentJob(actor: AuthSession, batchId: stri
   }
 
   try {
-    await addCandidatesToBatch(actor, batchId, { candidateIds }, requestId);
-    await BatchEnrollmentRowModel.updateMany({ enrollmentJobId, status: "valid" }, { $set: { status: "committed" } });
+    const { addedIds } = await addLearners(actor, batchId, { candidateIds }, requestId);
+    if (addedIds.length === 0) {
+      throw new ApiError(409, "ENROLLMENT_NOTHING_TO_ADD", "All of these learners are already in this batch");
+    }
+    await BatchEnrollmentRowModel.updateMany({ candidateId: { $in: addedIds }, enrollmentJobId, status: "valid" }, { $set: { status: "committed" } });
+    // Someone else added these to the batch after the list was checked.
+    await BatchEnrollmentRowModel.updateMany(
+      { enrollmentJobId, status: "valid" },
+      { $set: { status: "duplicate", validationErrors: [{ message: "Learner was already in this batch when the list was saved" }] } },
+    );
     job.status = "committed";
-    job.committedRows = candidateIds.length;
+    job.committedRows = addedIds.length;
+    job.duplicateRows += candidateIds.length - addedIds.length;
     job.committedAt = new Date();
     await job.save();
 
@@ -1024,14 +1053,14 @@ export async function commitBatchEnrollmentJob(actor: AuthSession, batchId: stri
       actorUserId: actor.user.id,
       entityId: enrollmentJobId,
       entityType: "batch_enrollment_job",
-      metadata: { batchId, committedRows: candidateIds.length },
+      metadata: { batchId, committedRows: addedIds.length },
       requestId,
     });
 
     return serializeEnrollmentJob(job);
   } catch (error) {
-    job.status = "failed";
-    await job.save();
+    // Never over a save that went through in the meantime, for example after a double click.
+    await BatchEnrollmentJobModel.updateOne({ enrollmentJobId, status: { $ne: "committed" } }, { $set: { status: "failed" } });
     throw error;
   }
 }

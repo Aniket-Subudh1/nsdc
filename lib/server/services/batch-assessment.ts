@@ -14,7 +14,7 @@ import { connectToDatabase } from "@/lib/server/mongodb";
 import { getErrorOutcome } from "@/lib/server/push-attempts";
 import { canManageBatchSync } from "@/lib/server/rbac";
 import { writeAuditLog } from "@/lib/server/services/audit";
-import { getBatchAttendanceSummary, getBatchStatus, resolveSidhBatchIdForActor } from "@/lib/server/services/batches";
+import { getBatchAttendanceSummary, getBatchStatus, markBatchActive, resolveSidhBatchIdForActor } from "@/lib/server/services/batches";
 import type { AuthSession } from "@/lib/server/services/session";
 import { createSidhConnector, SidhConnectorError, toApiErrorFromSidh } from "@/lib/server/services/sidh-connector";
 import type { TrainingAssessmentSubmissionInput } from "@/lib/server/validation";
@@ -414,18 +414,21 @@ function sidhBatchIdMatch(sidhBatchId: string) {
  */
 export async function refreshBatchSidhLifecycleStatus(actor: AuthSession, batchId: string) {
   await connectToDatabase();
-  const { batch, sidhBatchId } = await resolveSidhBatchIdForActor(actor, batchId);
+  const { batch, sidhBatchId, syncState } = await resolveSidhBatchIdForActor(actor, batchId);
 
   // Everyone who may see the batch may press the button; only those who may push change anything.
   if (canManageBatchSync(actor.user.roles)) {
     await settleInterruptedSubmission(batch.batchId, actor.user.id);
+    if (syncState.batchSync?.remoteStatus !== "cancelled") {
+      await markBatchActive(batch.batchId);
+    }
     const accepted =
       (await BatchAssessmentSubmissionModel.exists({ batchId: batch.batchId, status: "accepted" })) ??
       (await SidhApiTransactionModel.exists({ operation: "batch.training_assessment_submit", success: true, ...sidhBatchIdMatch(String(sidhBatchId)) }));
     if (accepted) {
       await raiseBatchLifecycle(batch.batchId, "assessed", actor.user.id);
-      await bustDashboardCaches();
     }
+    await bustDashboardCaches();
   }
   return getBatchStatus(actor, batch.batchId);
 }

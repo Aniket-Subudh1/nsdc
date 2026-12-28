@@ -109,6 +109,10 @@ const importJobSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    skippedRows: {
+      type: Number,
+      default: 0,
+    },
     rows: {
       type: [importRowSchema],
       default: [],

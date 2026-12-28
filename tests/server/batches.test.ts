@@ -105,6 +105,12 @@ vi.mock("@/lib/server/models/batch-sync-state", () => ({
   },
 }));
 
+vi.mock("@/lib/server/models/batch-enrollment-job", () => ({
+  BatchEnrollmentJobModel: { deleteMany: vi.fn(), distinct: async () => [] },
+}));
+
+vi.mock("@/lib/server/models/batch-enrollment-row", () => ({ BatchEnrollmentRowModel: { deleteMany: vi.fn() } }));
+
 vi.mock("@/lib/server/models/attendance-upload", () => ({
   AttendanceUploadModel: {
     create: mocks.attendanceUploadCreate,
@@ -613,7 +619,7 @@ describe("batch services", () => {
         syncEnabled: true,
         trainingHoursPerDay: 8,
       }),
-    ).rejects.toThrow("Candidate cand_001: Learner is assigned to a different training center");
+    ).rejects.toThrow("Asha: Learner is assigned to a different training center");
 
     expect(mocks.batchCreate).not.toHaveBeenCalled();
     expect(mocks.batchCandidateInsertMany).not.toHaveBeenCalled();
@@ -1332,7 +1338,7 @@ describe("listConflictingCandidateIdsForBatch", () => {
     vi.useRealTimers();
   });
 
-  it("blocks unique learners in every other batch that has not ended, even when overlap was allowed", async () => {
+  it("blocks unique learners in every other batch that has not ended or is on the same days, even when overlap was allowed", async () => {
     mocks.batchFind.mockReturnValue(createSelectQuery([
       { batchId: "bat_current" },
       { batchId: "bat_future" },
@@ -1346,8 +1352,11 @@ describe("listConflictingCandidateIdsForBatch", () => {
     await expect(listConflictingCandidateIdsForBatch(targetBatch)).resolves.toEqual(["cand_001", "cand_002"]);
 
     expect(mocks.batchFind).toHaveBeenCalledWith({
+      $or: [
+        { endDate: { $gte: new Date("2026-09-07T00:00:00.000Z") } },
+        { endDate: { $gte: targetBatch.startDate }, startDate: { $lte: targetBatch.endDate } },
+      ],
       batchId: { $ne: "bat_target" },
-      endDate: { $gte: new Date("2026-09-07T00:00:00.000Z") },
       status: { $ne: "cancelled" },
     });
     expect(mocks.batchCandidateFind).toHaveBeenCalledWith({
@@ -1356,14 +1365,17 @@ describe("listConflictingCandidateIdsForBatch", () => {
     });
   });
 
-  it("allows learners when no non-cancelled batch remains on or after today", async () => {
+  it("allows learners when no such batch remains", async () => {
     mocks.batchFind.mockReturnValue(createSelectQuery([]));
 
     await expect(listConflictingCandidateIdsForBatch(targetBatch)).resolves.toEqual([]);
 
     expect(mocks.batchFind).toHaveBeenCalledWith({
+      $or: [
+        { endDate: { $gte: new Date("2026-09-07T00:00:00.000Z") } },
+        { endDate: { $gte: targetBatch.startDate }, startDate: { $lte: targetBatch.endDate } },
+      ],
       batchId: { $ne: "bat_target" },
-      endDate: { $gte: new Date("2026-09-07T00:00:00.000Z") },
       status: { $ne: "cancelled" },
     });
     expect(mocks.batchCandidateFind).not.toHaveBeenCalled();
@@ -1382,7 +1394,7 @@ describe("evaluateCandidateBatchAssignment", () => {
   };
   const course = { minimumAge: 18, programIds: ["prg_001"] };
   const context = {
-    conflictingCandidateIds: new Set<string>(),
+    conflictingBatches: new Map(),
     existingBatchCandidateIds: new Set<string>(),
   };
 
@@ -1498,7 +1510,7 @@ describe("evaluateCandidateBatchAssignment", () => {
       },
       {
         ...context,
-        conflictingCandidateIds: new Set(["cand_current"]),
+        conflictingBatches: new Map([["cand_current", { batchCode: "B-7", batchName: "Rice 7", endDate: new Date("2026-02-20T00:00:00.000Z"), startDate: new Date("2026-02-01T00:00:00.000Z") }]]),
       },
     );
 
@@ -1506,7 +1518,7 @@ describe("evaluateCandidateBatchAssignment", () => {
       status: "invalid",
       errors: [{
         field: "candidateId",
-        message: "Learner is already enrolled in a batch that has not ended",
+        message: expect.stringContaining('Learner is already in batch "Rice 7"'),
       }],
     });
   });

@@ -32,6 +32,10 @@ function fits(value: unknown, condition: unknown): boolean {
     switch (operator) {
       case "$in":
         return (expected as unknown[]).some((entry) => same(value, entry));
+      case "$exists":
+        return (value !== undefined) === expected;
+      case "$gte":
+        return value !== null && value !== undefined && (value as Date) >= (expected as Date);
       case "$lte":
         return value !== null && value !== undefined && (value as Date) <= (expected as Date);
       case "$ne":

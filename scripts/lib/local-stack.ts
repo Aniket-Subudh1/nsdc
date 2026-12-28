@@ -5,10 +5,14 @@ import mongoose from "mongoose";
 
 import { hashPassword } from "@/lib/server/auth";
 import { ensureBootstrapData } from "@/lib/server/bootstrap";
+import { BatchCandidateModel } from "@/lib/server/models/batch-candidate";
+import { BatchSyncStateModel } from "@/lib/server/models/batch-sync-state";
+import { CandidateModel } from "@/lib/server/models/candidate";
 import { CourseModel } from "@/lib/server/models/course";
 import { ProgramModel } from "@/lib/server/models/program";
 import { SchemeModel } from "@/lib/server/models/scheme";
 import { SectorModel } from "@/lib/server/models/sector";
+import { SyncJobModel } from "@/lib/server/models/sync-job";
 import { TrainingCenterModel } from "@/lib/server/models/training-center";
 import { UserModel } from "@/lib/server/models/user";
 
@@ -90,6 +94,8 @@ export async function prepareStack() {
   for (const collection of await mongoose.connection.db!.collections()) {
     await collection.deleteMany({});
   }
+  // Wait for the rules the database itself enforces; on a new database they are still being built.
+  await Promise.all([BatchCandidateModel, BatchSyncStateModel, CandidateModel, SyncJobModel].map((model) => model.init()));
   await ensureBootstrapData();
   await SectorModel.create({ code: "AGR", name: "Agriculture", sectorId: "sec_lt", status: "active" });
   await ProgramModel.create({ assessmentMode: "Self", code: "MLP", name: "NSDC Market led programme", programId: "prg_lt", skillingCategoryId: 1, skillingCategoryName: "NSDC Market led programme", skillingCategoryScheme: "Fee Based", status: "active" });

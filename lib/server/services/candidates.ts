@@ -10,12 +10,12 @@ import {
   normalizeCandidateNamePrefix,
   normalizeCandidateProgram,
 } from "@/lib/candidate-field-options";
-import { normalizeCandidateDistrict, normalizeCandidateState } from "@/lib/candidate-location-options";
 import { bustDashboardCaches } from "@/lib/server/cache/invalidation";
 import { ApiError } from "@/lib/server/http";
 import { createPrefixedId } from "@/lib/server/ids";
 import { connectToDatabase } from "@/lib/server/mongodb";
 import { readWorkbookSheetsFromArrayBuffer } from "@/lib/spreadsheet/node";
+import { excelRowNumber } from "@/lib/spreadsheet/shared";
 import { CandidateModel } from "@/lib/server/models/candidate";
 import { CourseModel } from "@/lib/server/models/course";
 import { CandidateImportRowModel } from "@/lib/server/models/candidate-import-row";
@@ -73,6 +73,8 @@ type CandidateCreateOptions = {
   registrationField?: "phone" | "mobileNumber";
   requestId?: string;
   skipAudit?: boolean;
+  /** For saving many learners at once; the caller then clears the caches after the last one. */
+  skipCacheBust?: boolean;
   sourceImportJobId?: string;
 };
 
@@ -148,6 +150,7 @@ type ImportJobLike = {
   invalidRows: number;
   programId: string;
   registrationMode: string;
+  skippedRows?: number | null;
   status: string;
   totalRows: number;
   updatedAt?: Date;
@@ -739,6 +742,8 @@ function serializeImportJob(job: ImportJobLike) {
     invalidRows: job.invalidRows,
     duplicateRows: job.duplicateRows,
     committedRows: job.committedRows,
+    /** Rows that were ready but could not be saved; each has its reason. */
+    skippedRows: job.skippedRows ?? 0,
     committedAt: toIsoDate(job.committedAt),
     createdAt: toIsoDate(job.createdAt),
     updatedAt: toIsoDate(job.updatedAt),
@@ -764,6 +769,53 @@ function serializeImportRow(row: Record<string, unknown>) {
     duplicateOfCandidateId: row.duplicateOfCandidateId ?? null,
     candidateId: row.candidateId ?? null,
     normalized: row.normalized ?? {},
+  };
+}
+
+type RowProblem = { field?: string | null; message: string };
+
+const isDuplicateKeyError = (error: unknown) => (error as { code?: number } | null)?.code === 11000;
+
+/** For a write that found, a moment after the check, that someone else has just saved the same learner. */
+function rethrowDuplicate(error: unknown): never {
+  if (isDuplicateKeyError(error)) {
+    throw new ApiError(409, "DUPLICATE_MOBILE_NUMBER", "A learner with this mobile number is already in the portal");
+  }
+  throw error;
+}
+
+/**
+ * Why a row cannot be used, in words, so the person can correct it. Returns null for anything that is
+ * not about the row itself, such as a lost database connection: that must stop the upload instead.
+ */
+function describeRowProblems(error: unknown): RowProblem[] | null {
+  if (error instanceof z.ZodError) {
+    return error.issues.map((issue) => ({ field: issue.path.join(".") || null, message: issue.message }));
+  }
+  if (error instanceof ApiError) {
+    return [{ message: error.message }, ...error.errors.map((detail) => ({ field: detail.field ?? null, message: detail.message }))];
+  }
+  return null;
+}
+
+/** Finds the training center a row names. A name that matches none is a mistake to correct, not to ignore. */
+async function loadImportCenterResolver(actor: AuthSession) {
+  const centers = (await TrainingCenterModel.find({ status: "active" }).select({ centerId: 1, centerName: 1 }).lean()) as Array<{ centerId: string; centerName: string }>;
+  const byName = new Map(centers.map((center) => [normalizeWhitespace(center.centerName).toLowerCase(), center]));
+
+  return (typedName?: string | null): { centerId?: string; problem?: RowProblem } => {
+    const name = normalizeWhitespace(typedName);
+    if (!name) {
+      return {};
+    }
+    const center = byName.get(name.toLowerCase());
+    if (!center) {
+      return { problem: { field: "locationDetails.centerName", message: `Training center "${name}" is not in the list. Choose one from the dropdown in the template, or leave it blank` } };
+    }
+    if (!actor.user.roles.includes("platform_admin") && !canAccessCenters(actor.user.roles, actor.user.centerIds, [center.centerId])) {
+      return { problem: { field: "locationDetails.centerName", message: `You do not have access to the training center "${center.centerName}"` } };
+    }
+    return { centerId: center.centerId };
   };
 }
 
@@ -1250,7 +1302,7 @@ async function createCandidateRecord(actor: AuthSession, input: CreateCandidateI
     sourceImportJobId: options.sourceImportJobId ?? null,
     createdByUserId: actor.user.id,
     updatedByUserId: actor.user.id,
-  });
+  }).catch(rethrowDuplicate);
 
   const serialized = serializeCandidate(created);
 
@@ -1273,7 +1325,9 @@ async function createCandidateRecord(actor: AuthSession, input: CreateCandidateI
     });
   }
 
-  await bustDashboardCaches();
+  if (!options.skipCacheBust) {
+    await bustDashboardCaches();
+  }
 
   if (options.queueSync && input.registrationMode === "internal_registration") {
     const syncJob = await createQueuedSyncJob(actor, serialized, options.requestId);
@@ -1386,11 +1440,8 @@ function mapImportRowToCandidateInput(row: Record<string, unknown>): CreateCandi
       phone: String(getCellValue(row, ["Phone", "MobileNo", "Mobile Number"])),
     },
     locationDetails: {
-      state: normalizeCandidateState(getCellValue(row, ["State"])),
-      district: normalizeCandidateDistrict(
-        getCellValue(row, ["State"]),
-        getCellValue(row, ["District", "City", "DomicileDistrict", "PermanentAddressDistrict"]),
-      ),
+      state: String(getCellValue(row, ["State"])),
+      district: String(getCellValue(row, ["District", "City", "DomicileDistrict", "PermanentAddressDistrict"])),
       centerName: String(getCellValue(row, ["Center Name", "Centre Name", "CenterName", "CentreName"])),
     },
     ...(courseName
@@ -1448,10 +1499,14 @@ export async function updateCandidate(actor: AuthSession, candidateId: string, p
           sectorName: candidate.referenceSectorName ?? null,
         };
 
-  await Promise.all([
-    learnerProgram ? null : ensureProgramExists(mergedInput.programId),
-    ensureTrainingCenterExists(mergedInput.centerId),
-  ]);
+  if (!learnerProgram) {
+    await ensureProgramExists(mergedInput.programId);
+  }
+  if (mergedInput.centerId !== candidate.centerId) {
+    // Moving a learner needs access to where they go, not only to where they are.
+    resolveScopedCenterFilter(actor, mergedInput.centerId);
+    normalized.centerName = (await ensureTrainingCenterExists(mergedInput.centerId)).centerName;
+  }
   await ensureUniqueMobileNumber(normalized.mobileNumber, { excludeCandidateId: candidateId });
 
   Object.assign(candidate, normalized, {
@@ -1460,7 +1515,7 @@ export async function updateCandidate(actor: AuthSession, candidateId: string, p
     referenceSectorName: referenceCourse.sectorName,
     updatedByUserId: actor.user.id,
   });
-  await candidate.save();
+  await candidate.save().catch(rethrowDuplicate);
 
   await writeAuditLog({
     action: "candidate.updated",
@@ -1478,6 +1533,7 @@ export async function updateCandidate(actor: AuthSession, candidateId: string, p
     requestId,
   });
 
+  await bustDashboardCaches();
   return serializeCandidate(candidate);
 }
 
@@ -1828,7 +1884,7 @@ export async function createCandidateImportJob(
   }
 
   const rawRows = importSheet.rows;
-  const programs = await listLearnerProgramNames();
+  const [programs, resolveCenter] = await Promise.all([listLearnerProgramNames(), loadImportCenterResolver(actor)]);
   const seenMobileNumbers = new Set<string>();
   const rows: Array<Record<string, unknown>> = [];
   let validRows = 0;
@@ -1836,9 +1892,13 @@ export async function createCandidateImportJob(
   let duplicateRows = 0;
 
   for (const [index, rawRow] of rawRows.entries()) {
-    const rowNumber = index + 2;
+    const rowNumber = excelRowNumber(rawRow, index);
     const rowId = createPrefixedId("impr");
     const registrationInput = mapImportRowToCandidateInput(rawRow);
+    const center = resolveCenter(registrationInput.locationDetails?.centerName);
+    if (center.centerId) {
+      registrationInput.locationDetails = { ...registrationInput.locationDetails!, centerId: center.centerId };
+    }
 
     try {
       const parsedRegistrationInput = parseCandidateRegistration(registrationInput, programs);
@@ -1857,7 +1917,10 @@ export async function createCandidateImportJob(
             },
           }
         : parsedRegistrationInput;
-      const candidateInput = expandCandidateRegistrationInput(stagedRegistrationInput, context);
+      if (center.problem) {
+        throw new ApiError(400, "IMPORT_CENTER_INVALID", center.problem.message);
+      }
+      const candidateInput = expandCandidateRegistrationInput(stagedRegistrationInput, { ...context, centerId: center.centerId ?? context.centerId });
       const parsed = createCandidateSchema.parse(candidateInput);
       const normalized = buildCandidateRecord(parsed);
       const mobileNumber = normalizeMobileNumber(parsed.contactDetails.mobileNumber);
@@ -1897,17 +1960,22 @@ export async function createCandidateImportJob(
         candidateId: null,
       });
     } catch (error) {
+      const problems = describeRowProblems(error);
+      if (!problems) {
+        throw error;
+      }
+      // Say everything that is wrong at once, also the center when something else came first.
+      if (center.problem && !problems.some((problem) => problem.message === center.problem!.message)) {
+        problems.push(center.problem);
+      }
       invalidRows += 1;
-      const issues = error instanceof ApiError ? error.errors : "issues" in (error as object) ? (error as { issues: Array<{ path: Array<string | number>; message: string }> }).issues : [];
       rows.push({
         rowId,
         rowNumber,
         raw: rawRow,
-          normalized: registrationInput,
+        normalized: registrationInput,
         status: "invalid",
-        errors: Array.isArray(issues)
-          ? issues.map((issue) => ({ field: "path" in issue && Array.isArray(issue.path) ? issue.path.join(".") : "field" in issue ? issue.field : undefined, message: issue.message }))
-          : [{ message: "Invalid row" }],
+        errors: problems,
         duplicateOfCandidateId: null,
         candidateId: null,
       });
@@ -2011,6 +2079,54 @@ export async function listCandidateImportRows(
   return listEmbeddedImportRows(job, page, pageSize, status, referenceFilters);
 }
 
+type ImportJobForSaving = { centerId: string; importJobId: string; programId: string; registrationMode: string };
+
+/** Saves one uploaded row as a learner, or says why it cannot be. Throws only when the upload itself must stop. */
+async function saveImportRow(actor: AuthSession, job: ImportJobForSaving, row: Record<string, unknown>, programs: readonly string[], requestId?: string) {
+  const normalizedRow = row.normalized as Record<string, unknown>;
+  try {
+    const location = normalizedRow.locationDetails as { centerId?: string | null } | null | undefined;
+    const centerId = location?.centerId?.trim() || job.centerId;
+    resolveScopedCenterFilter(actor, centerId);
+
+    const candidateInput = normalizeImportedRowToCandidateInput(
+      normalizedRow,
+      { centerId, programId: job.programId, registrationMode: job.registrationMode as "internal_registration" | "existing_sidh_link" },
+      programs,
+    );
+    const referenceDetails =
+      normalizedRow.referenceDetails && typeof normalizedRow.referenceDetails === "object"
+        ? (normalizedRow.referenceDetails as { courseId?: string; courseName?: string; sectorName?: string })
+        : null;
+    const referenceCourse = await resolveReferenceCourseDetails(referenceDetails);
+    const created = await createCandidateRecord(actor, candidateInput, {
+      queueSync: false,
+      requestId,
+      skipAudit: true,
+      skipCacheBust: true,
+      sourceImportJobId: job.importJobId,
+      referenceCourseId: referenceCourse.courseId,
+      referenceCourseName: referenceCourse.courseName,
+      referenceSectorName: referenceCourse.sectorName,
+    });
+    return { candidateId: created.candidateId };
+  } catch (error) {
+    if (error instanceof ApiError && error.errorCode === "DUPLICATE_MOBILE_NUMBER") {
+      // Saved by this same upload already: it was cut off before noting it, or Save was pressed twice.
+      const phone = (normalizedRow.contactDetails as { phone?: unknown } | undefined)?.phone;
+      const saved = await CandidateModel.findOne({ mobileNumber: normalizeMobileNumber(String(phone ?? "")), sourceImportJobId: job.importJobId }).select({ candidateId: 1 });
+      if (saved) {
+        return { candidateId: saved.candidateId };
+      }
+    }
+    const problems = describeRowProblems(error);
+    if (!problems) {
+      throw error;
+    }
+    return { problems };
+  }
+}
+
 export async function commitCandidateImportJob(
   actor: AuthSession,
   importJobId: string,
@@ -2033,140 +2149,62 @@ export async function commitCandidateImportJob(
   }
 
   const programs = await listLearnerProgramNames();
-  let committedInThisRun = 0;
   const sectorFilter = normalizeWhitespace(referenceFilters.sectorName);
   const courseFilter = normalizeWhitespace(referenceFilters.courseName);
+  const usesExternalRows = await importJobUsesExternalRows(importJobId);
+  const savedBefore = job.committedRows ?? 0;
+  let handledRows = 0;
+  let stoppedBy: unknown = null;
 
-  if (await importJobUsesExternalRows(importJobId)) {
-    const COMMIT_BATCH_SIZE = 100;
-    const commitFilter: Record<string, unknown> = { importJobId, status: "valid" };
-    if (sectorFilter) {
-      commitFilter["normalized.referenceDetails.sectorName"] = new RegExp(`^${escapeRegExp(sectorFilter)}$`, "i");
-    }
-    if (courseFilter) {
-      commitFilter["normalized.referenceDetails.courseName"] = new RegExp(`^${escapeRegExp(courseFilter)}$`, "i");
-    }
-
-    while (true) {
-      const batch = await CandidateImportRowModel.find(commitFilter)
-        .sort({ rowNumber: 1 })
-        .limit(COMMIT_BATCH_SIZE)
-        .lean();
-
-      if (batch.length === 0) {
-        break;
+  try {
+    if (usesExternalRows) {
+      const COMMIT_BATCH_SIZE = 100;
+      const commitFilter: Record<string, unknown> = { importJobId, status: "valid" };
+      if (sectorFilter) {
+        commitFilter["normalized.referenceDetails.sectorName"] = new RegExp(`^${escapeRegExp(sectorFilter)}$`, "i");
+      }
+      if (courseFilter) {
+        commitFilter["normalized.referenceDetails.courseName"] = new RegExp(`^${escapeRegExp(courseFilter)}$`, "i");
       }
 
-      for (const row of batch) {
-        try {
-          const normalizedRow = row.normalized as Record<string, unknown>;
-          const candidateInput = normalizeImportedRowToCandidateInput(normalizedRow, {
-            centerId: job.centerId,
-            programId: job.programId,
-            registrationMode: job.registrationMode as "internal_registration" | "existing_sidh_link",
-          }, programs);
-          const referenceDetails =
-            normalizedRow.referenceDetails && typeof normalizedRow.referenceDetails === "object"
-              ? (normalizedRow.referenceDetails as { courseId?: string; courseName?: string; sectorName?: string })
-              : null;
-          const referenceCourse = await resolveReferenceCourseDetails(referenceDetails);
-          const createdCandidate = await createCandidateRecord(actor, candidateInput, {
-            queueSync: false,
-            requestId,
-            skipAudit: true,
-            sourceImportJobId: importJobId,
-            referenceCourseId: referenceCourse.courseId,
-            referenceCourseName: referenceCourse.courseName,
-            referenceSectorName: referenceCourse.sectorName,
-          });
+      while (true) {
+        const batch = await CandidateImportRowModel.find(commitFilter)
+          .sort({ rowNumber: 1 })
+          .limit(COMMIT_BATCH_SIZE)
+          .lean();
 
-          committedInThisRun += 1;
+        if (batch.length === 0) {
+          break;
+        }
+
+        for (const row of batch) {
+          const result = await saveImportRow(actor, job, row as Record<string, unknown>, programs, requestId);
           await CandidateImportRowModel.updateOne(
             { rowId: row.rowId },
-            {
-              $set: {
-                status: "committed",
-                candidateId: createdCandidate.candidateId,
-              },
-            },
+            { $set: result.candidateId ? { candidateId: result.candidateId, status: "committed" } : { status: "skipped", validationErrors: result.problems } },
           );
-        } catch (error) {
-          await CandidateImportRowModel.updateOne(
-            { rowId: row.rowId },
-            {
-              $set: {
-                status: "skipped",
-                validationErrors: [
-                  ...readImportRowValidationErrors(row as Record<string, unknown>),
-                  {
-                    message: error instanceof Error ? error.message : "Unable to commit row",
-                  },
-                ],
-              },
-            },
-          );
+          handledRows += 1;
         }
       }
-    }
-  } else {
-    const updatedRows: Array<Record<string, unknown>> = [];
-
-    for (const row of Array.from(job.rows as unknown as Array<Record<string, unknown>>)) {
-      if (row.status !== "valid" || !importRowMatchesReferenceFilters(row, referenceFilters)) {
-        updatedRows.push(row);
-        continue;
+    } else {
+      const updatedRows: Array<Record<string, unknown>> = [];
+      for (const row of Array.from(job.rows as unknown as Array<Record<string, unknown>>)) {
+        if (row.status !== "valid" || !importRowMatchesReferenceFilters(row, referenceFilters)) {
+          updatedRows.push(row);
+          continue;
+        }
+        const result = await saveImportRow(actor, job, row, programs, requestId);
+        updatedRows.push(result.candidateId ? { ...row, candidateId: result.candidateId, status: "committed" } : { ...row, status: "skipped", validationErrors: result.problems });
+        handledRows += 1;
       }
-
-      try {
-        const normalizedRow = row.normalized as Record<string, unknown>;
-        const candidateInput = normalizeImportedRowToCandidateInput(normalizedRow, {
-          centerId: job.centerId,
-          programId: job.programId,
-          registrationMode: job.registrationMode as "internal_registration" | "existing_sidh_link",
-        }, programs);
-        const referenceDetails =
-          normalizedRow.referenceDetails && typeof normalizedRow.referenceDetails === "object"
-            ? (normalizedRow.referenceDetails as { courseId?: string; courseName?: string; sectorName?: string })
-            : null;
-        const referenceCourse = await resolveReferenceCourseDetails(referenceDetails);
-        const createdCandidate = await createCandidateRecord(actor, candidateInput, {
-          queueSync: false,
-          requestId,
-          skipAudit: true,
-          sourceImportJobId: importJobId,
-          referenceCourseId: referenceCourse.courseId,
-          referenceCourseName: referenceCourse.courseName,
-          referenceSectorName: referenceCourse.sectorName,
-        });
-
-        committedInThisRun += 1;
-        updatedRows.push({
-          ...row,
-          status: "committed",
-          candidateId: createdCandidate.candidateId,
-        });
-      } catch (error) {
-        updatedRows.push({
-          ...row,
-          status: "skipped",
-          validationErrors: [
-            ...readImportRowValidationErrors(row as Record<string, unknown>),
-            {
-              message: error instanceof Error ? error.message : "Unable to commit row",
-            },
-          ],
-        });
-      }
+      job.rows = updatedRows as never;
     }
-
-    job.rows = updatedRows as never;
+  } catch (error) {
+    // Not about one row, for example a lost connection. Record what was saved, then report it.
+    stoppedBy = error;
   }
 
-  const remainingValidCount = (await importJobUsesExternalRows(importJobId))
-    ? await CandidateImportRowModel.countDocuments({ importJobId, status: "valid" })
-    : Array.from(job.rows as unknown as Array<Record<string, unknown>>).filter((row) => row.status === "valid").length;
-
-  if (committedInThisRun === 0 && (sectorFilter || courseFilter)) {
+  if (!stoppedBy && handledRows === 0 && (sectorFilter || courseFilter)) {
     throw new ApiError(
       400,
       "IMPORT_FILTER_NO_ROWS",
@@ -2174,7 +2212,13 @@ export async function commitCandidateImportJob(
     );
   }
 
-  job.committedRows = (job.committedRows ?? 0) + committedInThisRun;
+  const countRows = async (status: "committed" | "skipped" | "valid") =>
+    usesExternalRows
+      ? CandidateImportRowModel.countDocuments({ importJobId, status })
+      : Array.from(job.rows as unknown as Array<Record<string, unknown>>).filter((row) => row.status === status).length;
+  const [savedRows, skippedRows, remainingValidCount] = await Promise.all([countRows("committed"), countRows("skipped"), countRows("valid")]);
+  job.committedRows = savedRows;
+  job.skippedRows = skippedRows;
   job.validRows = remainingValidCount;
 
   if (remainingValidCount === 0) {
@@ -2183,6 +2227,7 @@ export async function commitCandidateImportJob(
   }
 
   await job.save();
+  await bustDashboardCaches();
 
   await writeAuditLog({
     action: "candidate.import.committed",
@@ -2190,13 +2235,19 @@ export async function commitCandidateImportJob(
     entityType: "candidate_import",
     entityId: importJobId,
     metadata: {
-      committedRows: committedInThisRun,
+      committedRows: savedRows - savedBefore,
       remainingValidRows: remainingValidCount,
+      skippedRows,
       sectorName: sectorFilter || null,
       courseName: courseFilter || null,
     },
     requestId,
   });
+
+  if (stoppedBy) {
+    console.error(`[candidate import] ${importJobId} stopped after ${savedRows} saved rows`, stoppedBy);
+    throw new ApiError(500, "IMPORT_INTERRUPTED", `Saving stopped after ${savedRows} learners, and ${remainingValidCount} are still to be saved. Press Save again to continue; nobody is saved twice.`);
+  }
 
   return serializeImportJob(job);
 }
@@ -2469,11 +2520,15 @@ export async function retrySyncJob(actor: AuthSession, syncJobId: string, reques
     throw new ApiError(409, "SYNC_NOT_REQUIRED", "Candidate is already linked with Skill India");
   }
 
-  job.status = "queued";
-  job.lockId = null;
-  job.lockedAt = null;
-  job.nextRunAt = new Date();
-  await job.save();
+  // A fresh start with every try, unless the worker has picked it up in the meantime.
+  const requeued = await SyncJobModel.findOneAndUpdate(
+    { status: { $ne: "processing" }, syncJobId },
+    { $set: { lockId: null, lockedAt: null, nextRunAt: new Date(), retryCount: 0, status: "queued" } },
+    { returnDocument: "after" },
+  );
+  if (!requeued) {
+    throw new ApiError(409, "SYNC_JOB_BUSY", "Sync job is currently processing");
+  }
 
   candidate.syncState = {
     ...(candidate.syncState ?? {}),
@@ -2501,5 +2556,5 @@ export async function retrySyncJob(actor: AuthSession, syncJobId: string, reques
 
   await notifyCandidateSyncQueue();
 
-  return serializeSyncJob(job);
+  return serializeSyncJob(requeued as never);
 }

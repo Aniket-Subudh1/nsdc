@@ -121,6 +121,15 @@ vi.mock("@/lib/server/models/sector", () => ({
 
 vi.mock("@/lib/server/models/training-center", () => ({
   TrainingCenterModel: {
+    find: () => ({
+      select: () => ({
+        lean: async () => [
+          { centerId: "tc_001", centerName: "Center One" },
+          { centerId: "tc_001", centerName: "GTET Skill Training Center Paralakhemundi" },
+          { centerId: "tc_002", centerName: "Center Two" },
+        ],
+      }),
+    }),
     findOne: mocks.trainingCenterFindOne,
   },
 }));
@@ -703,7 +712,7 @@ describe("candidate services", () => {
   });
 
   it("edits a learner whose program is not a Master Data program", async () => {
-    const save = vi.fn();
+    const save = vi.fn().mockResolvedValue(undefined);
     mocks.programFindOne.mockReturnValue(createSelectQuery(null));
     mocks.candidateFindOne
       .mockResolvedValueOnce({
@@ -953,6 +962,7 @@ describe("candidate services", () => {
         expect.objectContaining({
           normalized: expect.objectContaining({
             locationDetails: {
+              centerId: "tc_001",
               centerName: "Center One",
               district: "CUTTACK",
               state: "ODISHA",

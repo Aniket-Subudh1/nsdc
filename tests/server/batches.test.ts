@@ -1517,6 +1517,84 @@ describe("enrollment sync worker", () => {
     expect(claimedState.enrollmentSync.status).toBe("manual_review");
   });
 
+  it("does not record anyone as enrolled when SIDH refuses the list because the batch already has learners", async () => {
+    // Batch 4049550: SIDH held 79 learners, a new one was added here, and SIDH refused the push.
+    const batch = createBatchDocument({ batchSize: 5, candidateCount: 5 });
+    const claimedState = createSyncState({
+      enrollmentSync: { attempts: [], lastJobId: "enjob_refused", retryCount: 0, status: "processing" },
+    });
+    const memberships = Array.from({ length: 5 }, (_, index) => ({
+      ...createQueuedMembership(index + 1),
+      // Four were recorded as enrolled by an earlier push; the fifth is new.
+      enrolledAt: index < 4 ? new Date("2026-01-10T00:00:00.000Z") : null,
+    }));
+    const candidates = memberships.map((_, index) => createEligibleCandidate(index + 1));
+
+    mocks.batchSyncStateFindOneAndUpdate.mockResolvedValueOnce(claimedState).mockResolvedValueOnce(null);
+    mocks.batchFindOne.mockResolvedValue(batch);
+    mocks.batchSyncStateFindOne.mockResolvedValue(claimedState);
+    mocks.batchCandidateFind.mockResolvedValue(memberships);
+    mocks.candidateFind.mockReturnValue(createSelectQuery(candidates));
+    const connector = {
+      enrollCandidate: vi.fn().mockRejectedValue(
+        new SidhConnectorError({
+          code: "SIDH_CONFLICT",
+          manualReview: true,
+          message: "Batch already has candidates, cannot enroll more",
+          status: 400,
+        }),
+      ),
+    };
+
+    const result = await processQueuedEnrollmentSyncJobs(actor as never, { limit: 1 }, { connector: connector as never, now: () => new Date("2026-01-15T00:00:00.000Z") });
+
+    expect(result.jobs[0]).toMatchObject({ failedCount: 1, status: "manual_review", succeededCount: 0 });
+    expect(memberships.slice(0, 4).every((membership) => membership.enrollmentStatus === "synced")).toBe(true);
+    expect(memberships[4]).toMatchObject({
+      enrollmentStatus: "manual_review",
+      lastEnrollmentFailureCode: "SIDH_BATCH_ALREADY_ENROLLED",
+      lastEnrollmentFailureMessage: "Batch already has candidates, cannot enroll more",
+    });
+    expect(claimedState.enrollmentSync).toMatchObject({ lastFailureCode: "SIDH_BATCH_ALREADY_ENROLLED", status: "manual_review" });
+  });
+
+  it("accepts 'already has learners' as success only for the same list sent again after an unanswered try", async () => {
+    const batch = createBatchDocument({ batchSize: 5, candidateCount: 5 });
+    const claimedState = createSyncState({
+      enrollmentSync: { attempts: [], lastJobId: "enjob_lost", retryCount: 0, status: "processing" },
+    });
+    const memberships = Array.from({ length: 5 }, (_, index) => createQueuedMembership(index + 1));
+    const candidates = memberships.map((_, index) => createEligibleCandidate(index + 1));
+
+    mocks.batchFindOne.mockResolvedValue(batch);
+    mocks.batchSyncStateFindOne.mockResolvedValue(claimedState);
+    mocks.batchCandidateFind.mockResolvedValue(memberships);
+    mocks.candidateFind.mockReturnValue(createSelectQuery(candidates));
+    const connector = {
+      enrollCandidate: vi
+        .fn()
+        // SIDH took the list, but the answer was lost.
+        .mockRejectedValueOnce(new SidhConnectorError({ code: "SIDH_TIMEOUT", message: "SIDH enrollment timed out", retryable: true, status: 504 }))
+        .mockRejectedValueOnce(
+          new SidhConnectorError({ code: "SIDH_CONFLICT", manualReview: true, message: "Batch already has candidates, cannot enroll more", status: 400 }),
+        ),
+    };
+    const run = () => {
+      // Each run claims this one job, then finds the queue empty.
+      mocks.batchSyncStateFindOneAndUpdate.mockReset();
+      mocks.batchSyncStateFindOneAndUpdate.mockResolvedValueOnce(claimedState).mockResolvedValue(null);
+      return processQueuedEnrollmentSyncJobs(actor as never, { limit: 1 }, { connector: connector as never, now: () => new Date("2026-01-15T00:00:00.000Z") });
+    };
+
+    const first = await run();
+    expect(first.jobs[0]?.status).toBe("queued");
+
+    const second = await run();
+    expect(second.jobs[0]).toMatchObject({ status: "succeeded", succeededCount: 5 });
+    expect(memberships.every((membership) => membership.enrollmentStatus === "synced")).toBe(true);
+    expect(claimedState.enrollmentSync.status).toBe("synced");
+  });
+
   it("does not send a batch where two learners share an NSDC_SIDH ID, and names them", async () => {
     // Batch B7: 80 learners, two of them one person on SIDH, so SIDH would count 79.
     const batch = createBatchDocument({ batchSize: 80, candidateCount: 80 });

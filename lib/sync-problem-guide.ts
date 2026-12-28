@@ -87,10 +87,13 @@ const RULES: Rule[] = [
     title: `NSDC_SIDH counted ${m?.[1] ?? "a different number of"} learners, but the batch size is ${m?.[2] ?? "different"}`,
     fix: "NSDC_SIDH needs exactly one learner per seat, each with a different NSDC_SIDH ID. Look for two learners in this batch with the same NSDC_SIDH ID (it counts that ID once) and remove the extra one, make sure the batch has exactly as many learners as its size, then push the enrollment again.",
   })),
-  byMessage(/already has candidates, cannot enroll more/i, () => ({
-    title: "Learners are already enrolled in this batch on the NSDC_SIDH portal",
-    fix: "NSDC_SIDH takes one enrollment per batch. Open the batch on the NSDC_SIDH portal and compare its learners with this list. If they match, nothing more is needed. If not, ask the NSDC_SIDH helpdesk to reset the batch's enrollment, or create a new batch for the learners who are missing.",
-  })),
+  {
+    match: ({ code, message }) => code === "SIDH_BATCH_ALREADY_ENROLLED" || message.match(/already has candidates, cannot enroll more/i),
+    explain: () => ({
+      title: "NSDC_SIDH already has learners in this batch and refused to add more",
+      fix: "NSDC_SIDH takes one enrollment per batch, so the learners marked Needs review here were not enrolled by this push. Compare this list with the batch's learners on the NSDC_SIDH portal. Remove from this batch anyone who is not on the portal's list; they can join another batch. If a learner marked here is on the portal's list, ask your developer to record them as enrolled.",
+    }),
+  },
   byCode(["ENROLLMENT_ROSTER_INCOMPLETE"], (_m, input) =>
     /CAN_ ID/i.test(input.message ?? "")
       ? {

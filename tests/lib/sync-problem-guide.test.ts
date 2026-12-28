@@ -19,7 +19,7 @@ const REAL_SIDH_REPLIES: Array<{ area: "registration" | "batch" | "enrollment" |
   { area: "enrollment", message: "<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body></body>\r\n</html>", title: /not responding/ },
   { area: "batch", message: "Unauthorized : csrf", title: /could not sign in/ },
   { area: "batch", message: "Error in finding Scheme with reference id:mongo: no documents in result", title: /does not recognise this batch's scheme/ },
-  { area: "enrollment", message: "Batch already has candidates, cannot enroll more", title: /already enrolled in this batch/ },
+  { area: "enrollment", message: "Batch already has candidates, cannot enroll more", title: /already has learners in this batch and refused to add more/ },
   { area: "registration", message: "Internal Server Error", title: /not responding/ },
   {
     area: "assessment",
@@ -51,6 +51,7 @@ describe("explainSyncProblem", () => {
       "DUPLICATE_SIDH_ID_IN_BATCH",
       "SIDH_DUPLICATE_CANDIDATE",
       "ENROLLMENT_ROSTER_INCOMPLETE",
+      "SIDH_BATCH_ALREADY_ENROLLED",
       "SIDH_REMOTE_BATCH_CANCELLED",
       "REMOTE_BATCH_CANCELLED",
       "SIDH_CANDIDATE_IDS_MISSING",

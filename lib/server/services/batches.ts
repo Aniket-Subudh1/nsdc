@@ -3331,7 +3331,15 @@ async function claimAndProcessNextEnrollmentSync(
     const sidhCandidateIds = roster.map((membership) => candidateMap.get(membership.candidateId)?.sidhCandidateId).filter((value): value is string => Boolean(value));
     // SIDH rejects any enroll whose ID count != batch size. Send the full roster in one request (1–500).
     const payload = buildEnrollmentPayload(batch, claimedState, sidhCandidateIds);
-    state.requestFingerprint = computeFingerprint(payload);
+    const requestFingerprint = computeFingerprint(payload);
+    // If this exact list was sent before and the answer never arrived (timeout, crash), SIDH may
+    // already hold it. Only then does "batch already has candidates" mean our own enrollment went through.
+    const previousAttempt = (state.attempts ?? []).at(-2);
+    const sameListMayAlreadyBeOnSidh =
+      state.requestFingerprint === requestFingerprint &&
+      Boolean(previousAttempt) &&
+      (previousAttempt?.status === "processing" || previousAttempt?.retryable === true);
+    state.requestFingerprint = requestFingerprint;
 
     try {
       await rateLimiter.acquire();
@@ -3424,6 +3432,54 @@ async function claimAndProcessNextEnrollmentSync(
           message: connectorError.message,
           queuedCount: 0,
           status: "cancelled",
+          succeededCount: 0,
+          syncStateId: claimedState.batchSyncStateId,
+        };
+      }
+
+      if (connectorError.code === "SIDH_CONFLICT" && !sameListMayAlreadyBeOnSidh) {
+        // SIDH holds learners for this batch that did not come from this request, and refused the
+        // list. Nobody new was enrolled, so nobody may be recorded as enrolled. Learners recorded as
+        // enrolled by an earlier push keep that; the rest need someone to compare with the SIDH portal.
+        let notEnrolledCount = 0;
+        for (const membership of roster) {
+          if (membership.enrolledAt) {
+            membership.enrollmentStatus = "synced";
+          } else {
+            notEnrolledCount += 1;
+            membership.enrollmentStatus = "manual_review";
+            membership.lastEnrollmentFailureCode = "SIDH_BATCH_ALREADY_ENROLLED";
+            membership.lastEnrollmentFailureMessage = connectorError.message;
+          }
+          membership.lastEnrollmentSyncAt = now();
+          await saveEnrollmentMembership(membership);
+        }
+        await bustDashboardCaches();
+
+        state.lastAttemptAt = now();
+        state.lastFailureCode = "SIDH_BATCH_ALREADY_ENROLLED";
+        state.lastFailureMessage = connectorError.message;
+        state.lockId = null;
+        state.lockedAt = null;
+        state.nextRunAt = null;
+        state.status = "manual_review";
+        updateLastAttempt(state, {
+          failureCode: "SIDH_BATCH_ALREADY_ENROLLED",
+          failureMessage: connectorError.message,
+          finishedAt: now(),
+          responseCode: connectorError.status,
+          retryable: false,
+          status: "manual_review",
+        });
+        claimedState.enrollmentSync = state;
+        await claimedState.save?.();
+        return {
+          batchId: batch.batchId,
+          cancelledCount: 0,
+          failedCount: notEnrolledCount,
+          message: connectorError.message,
+          queuedCount: 0,
+          status: "manual_review",
           succeededCount: 0,
           syncStateId: claimedState.batchSyncStateId,
         };

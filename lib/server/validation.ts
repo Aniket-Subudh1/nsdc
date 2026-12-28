@@ -1103,6 +1103,8 @@ export const multiBatchEnrollmentCommitSchema = z.object({
 });
 
 export const batchSyncRequestSchema = z.object({
+  /** SIDH gave no clear answer before, and someone checked its portal: the batch is not there. */
+  confirmedNotOnSidh: z.boolean().optional(),
   forceResync: z.boolean().default(false),
 });
 
@@ -1123,11 +1125,12 @@ export const trainingAssessmentSubmissionSchema = z.object({
         candidateID: requiredStringSchema,
         trainingDetails: z.object({
           trainingStatus: requiredStringSchema,
-          attendance: z.coerce.number().int().min(0).max(100),
+          // Not coerced: a blank would become 0 and be sent as real attendance.
+          attendance: z.number().int().min(0).max(100),
         }),
         assessmentDetails: z.object({
           assessmentStatus: requiredStringSchema,
-          assessmentPercentage: z.coerce.number().int().min(0).max(100),
+          assessmentPercentage: z.number().int().min(0).max(100),
           grade: requiredStringSchema.optional(),
           assessmentDataUploadedOn: userDateSchema,
           assessmentAgency: requiredStringSchema.default("Self"),

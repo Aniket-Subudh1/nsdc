@@ -200,6 +200,42 @@ export function parseBatchListFilters(params: Pick<URLSearchParams, "get">): Bat
   };
 }
 
+/**
+ * Why no more learners can join a batch, or null while they can. The server refuses all of these, so
+ * the screens say it before anyone picks learners. Short label for lists, full sentence for a notice.
+ */
+export function getClosedToLearnersReason(
+  batch: Pick<BatchListFilterable, "enrollmentCounts" | "status"> & {
+    batchSize: number;
+    candidateCount: number;
+    syncState: { batchSync: { remoteStatus?: string | null; status: string }; enrollmentSync: { mayBeOnSidh?: boolean; nextRunAt?: string | null; status: string } };
+  },
+) {
+  if (batch.status === "cancelled" || batch.syncState.batchSync.remoteStatus === "cancelled") {
+    return { label: "cancelled", text: "This batch is cancelled, so learners cannot be added to it." };
+  }
+  if (getEnrollmentCount(batch, "synced") > 0) {
+    return {
+      label: "enrolled on SIDH",
+      text: "NSDC_SIDH has enrolled this batch. It takes one enrollment per batch, so no more learners can be added to it.",
+    };
+  }
+  const enrollment = batch.syncState.enrollmentSync;
+  if (enrollment.status === "processing" || (enrollment.status === "queued" && enrollment.nextRunAt)) {
+    return { label: "being sent to SIDH", text: "The learners of this batch are being enrolled on NSDC_SIDH right now. The list cannot change until that ends." };
+  }
+  if (enrollment.mayBeOnSidh) {
+    return {
+      label: "waiting for SIDH's answer",
+      text: "NSDC_SIDH gave no clear answer when this list was sent, so it may already hold these learners. Open the batch and push the enrollment again; that settles it.",
+    };
+  }
+  if (batch.candidateCount >= batch.batchSize) {
+    return { label: "full", text: `This batch is full: ${batch.candidateCount} of ${batch.batchSize} seats are taken.` };
+  }
+  return null;
+}
+
 /** Short enrollment summary for a batch row, or null when every learner is enrolled or there are none. */
 export function describeEnrollmentProgress(batch: Pick<BatchListFilterable, "enrollmentCounts" | "syncState">) {
   const problems = countEnrollmentProblems(batch);

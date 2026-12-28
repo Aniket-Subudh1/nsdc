@@ -297,6 +297,108 @@ describe("SIDH connector", () => {
     ).rejects.toMatchObject({ code: "SIDH_SERVER_ERROR", retryable: true });
   });
 
+  it("reads a batch ID only when it is a number", () => {
+    // Used to be saved as the IDs "already" and "does".
+    expect(extractRemoteBatchId({ message: "Batch already exists" })).toBeNull();
+    expect(extractRemoteBatchId({ message: "Course selected for batch does not exist" })).toBeNull();
+    expect(extractRemoteBatchId("Batch already has candidates, cannot enroll more")).toBeNull();
+    expect(extractRemoteBatchId({ message: "Batch already exists with batch id: 4049550" })).toBe("4049550");
+  });
+
+  it.each([
+    ["Candidate CAN_1 does not exist", "SIDH_REQUEST_REJECTED"],
+    ["Batch does not exist", "SIDH_REQUEST_REJECTED"],
+    ["Batch already has candidates, cannot enroll more", "SIDH_CONFLICT"],
+  ])("files the reply '%s' as %s", async (message, code) => {
+    const connector = createSidhConnector({ env, fetchImpl: signedInFetch(createJsonResponse(message, { status: 400 })) });
+    await expect(connector.enrollCandidate({ attemptId: "a", payload: { batchId: 1, candidateIds: ["CAN_1"] }, syncJobId: "j" })).rejects.toMatchObject({
+      code,
+      operation: "batch.enroll_candidate",
+    });
+  });
+
+  it("signs in again when SIDH says the session is no longer valid", async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { headers: { "x-csrf-token": "c1" }, status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { headers: { "x-csrf-token": "c2" }, status: 200 }))
+      .mockResolvedValueOnce(createJsonResponse({ publicKey: "k", secretKey: "s" }))
+      .mockResolvedValueOnce(createJsonResponse({ accessToken: "old" }))
+      .mockResolvedValueOnce(createJsonResponse("Unauthorized : csrf", { status: 403 }))
+      .mockResolvedValueOnce(new Response(null, { headers: { "x-csrf-token": "c3" }, status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { headers: { "x-csrf-token": "c4" }, status: 200 }))
+      .mockResolvedValueOnce(createJsonResponse({ publicKey: "k", secretKey: "s" }))
+      .mockResolvedValueOnce(createJsonResponse({ accessToken: "new" }))
+      .mockResolvedValueOnce(createJsonResponse("Candidates Enrolled Successfully"));
+    const connector = createSidhConnector({ env, fetchImpl });
+    await expect(connector.enrollCandidate({ attemptId: "a", payload: { batchId: 1, candidateIds: ["CAN_1"] }, syncJobId: "j" })).resolves.toMatchObject({ responseStatus: 200 });
+    expect(fetchImpl).toHaveBeenCalledTimes(10);
+  });
+
+  it("does not send a request twice when SIDH refuses it with a 412 that is not about the session", async () => {
+    const fetchImpl = signedInFetch(createJsonResponse({ message: "The selected batch start date cannot be more than 30 days in the past" }, { status: 412 }));
+    const connector = createSidhConnector({ env, fetchImpl });
+    await expect(connector.createBatch({ attemptId: "a", payload: batchPayload("Self"), syncJobId: "j" })).rejects.toMatchObject({ code: "SIDH_REQUEST_REJECTED" });
+    expect(fetchImpl).toHaveBeenCalledTimes(5);
+  });
+
+  it("still reports success when only the request log could not be written", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mocks.createTransaction.mockRejectedValue(new Error("database is busy"));
+    const fetchImpl = signedInFetch(createJsonResponse("Candidates Enrolled Successfully"));
+    const connector = createSidhConnector({ env, fetchImpl });
+    await expect(connector.enrollCandidate({ attemptId: "a", payload: { batchId: 1, candidateIds: ["CAN_1"] }, syncJobId: "j" })).resolves.toMatchObject({ responseStatus: 200 });
+    expect(fetchImpl).toHaveBeenCalledTimes(5);
+  });
+
+  it("does not take a 200 reply without a confirmation for an enrollment", async () => {
+    const connector = createSidhConnector({ env, fetchImpl: signedInFetch(new Response("<html>Under maintenance</html>", { status: 200 })) });
+    await expect(connector.enrollCandidate({ attemptId: "a", payload: { batchId: 1, candidateIds: ["CAN_1"] }, syncJobId: "j" })).rejects.toMatchObject({
+      code: "SIDH_ENROLLMENT_UNCONFIRMED",
+      outcomeUnknown: true,
+      retryable: true,
+    });
+    expect(mocks.createTransaction).toHaveBeenLastCalledWith(expect.objectContaining({ operation: "batch.enroll_candidate", success: false }));
+  });
+
+  it.each([
+    ["ECONNREFUSED", false],
+    ["UND_ERR_CONNECT_TIMEOUT", false],
+    ["UND_ERR_SOCKET", true],
+    ["ECONNRESET", true],
+  ])("knows whether SIDH can have received the request when the connection fails with %s", async (code, outcomeUnknown) => {
+    const fetchImpl = signedInFetch(createJsonResponse({}));
+    // undici reports every failure as "fetch failed" and keeps the reason in the cause.
+    fetchImpl.mockReset();
+    for (const reply of [
+      new Response(null, { headers: { "x-csrf-token": "c1" }, status: 200 }),
+      new Response(null, { headers: { "x-csrf-token": "c2" }, status: 200 }),
+      createJsonResponse({ publicKey: "k", secretKey: "s" }),
+      createJsonResponse({ accessToken: "t" }),
+    ]) {
+      fetchImpl.mockResolvedValueOnce(reply);
+    }
+    fetchImpl.mockRejectedValueOnce(new TypeError("fetch failed", { cause: Object.assign(new Error("socket"), { code }) }));
+    const connector = createSidhConnector({ env, fetchImpl });
+    await expect(connector.createBatch({ attemptId: "a", payload: batchPayload("Self"), syncJobId: "j" })).rejects.toMatchObject({
+      code: "SIDH_NETWORK_ERROR",
+      message: `fetch failed (${code})`,
+      operation: "batch.create",
+      outcomeUnknown,
+    });
+  });
+
+  it("logs a refusal inside a 200 reply as a failure", async () => {
+    const connector = createSidhConnector({ env, fetchImpl: signedInFetch(createJsonResponse({ message: "No", status: "failure" })) });
+    await expect(connector.generateCertificate({ attemptId: "a", payload: { batchId: 1, userName: "CAN_1" }, syncJobId: "j" })).rejects.toBeInstanceOf(SidhConnectorError);
+    expect(mocks.createTransaction).toHaveBeenLastCalledWith(expect.objectContaining({ operation: "certificate.generate", success: false }));
+  });
+
+  it("does not hand over an error reply as a certificate file", async () => {
+    const connector = createSidhConnector({ env, fetchImpl: signedInFetch(createJsonResponse({ data: null, message: "Data not found", status: "failure" })) });
+    await expect(connector.downloadCertificate({ attemptId: "a", payload: { batchId: 1, candidateId: "CAN_1" }, syncJobId: "j" })).rejects.toMatchObject({ message: "Data not found" });
+  });
+
   it("recognises the replies that can never succeed on a retry", () => {
     for (const message of [
       "Assessment Mode should not be modified while batch creating or updating",
@@ -501,6 +603,26 @@ describe("SIDH connector", () => {
     expect(JSON.parse(String(fetchImpl.mock.calls[4]?.[1]?.body))).toMatchObject({
       batchId: 3877010,
     });
+  });
+
+  it("does not take a web page with status 200 for a yes to an assessment or a certificate", async () => {
+    const answer = (body: BodyInit, contentType: string) =>
+      createSidhConnector({
+        env,
+        fetchImpl: vi
+          .fn<typeof fetch>()
+          .mockResolvedValueOnce(new Response(null, { headers: { "x-csrf-token": "csrf-token" }, status: 200 }))
+          .mockResolvedValueOnce(new Response(null, { headers: { "x-csrf-token": "login-csrf-token" }, status: 200 }))
+          .mockResolvedValueOnce(createJsonResponse({ publicKey: "test-public-key", secretKey: "test-secret" }))
+          .mockResolvedValueOnce(createJsonResponse({ accessToken: "access-token" }))
+          .mockResolvedValueOnce(new Response(body, { headers: { "content-type": contentType }, status: 200 })),
+      });
+    const page = "<!DOCTYPE html><html><body>Successfully redirected to maintenance</body></html>";
+    const assessment = { attemptId: "a", payload: { batchId: 1, candidates: [] }, syncJobId: "j" };
+
+    await expect(answer(page, "text/html").submitTrainingAndAssessment(assessment)).rejects.toMatchObject({ code: "SIDH_ASSESSMENT_UNCONFIRMED", outcomeUnknown: true });
+    await expect(answer("{}", "application/json").submitTrainingAndAssessment(assessment)).rejects.toMatchObject({ code: "SIDH_ASSESSMENT_UNCONFIRMED", outcomeUnknown: true });
+    await expect(answer(page, "text/html").generateCertificate({ attemptId: "a", payload: { batchId: 1, userName: "CAN_1" }, syncJobId: "j" })).rejects.toMatchObject({ code: "SIDH_CERTIFICATE_UNCONFIRMED" });
   });
 
   it("generates certificates against the UAT SIDH endpoint", async () => {

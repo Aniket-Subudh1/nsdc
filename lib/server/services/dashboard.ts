@@ -1,7 +1,6 @@
 import { CANDIDATE_PROGRAM_OPTIONS } from "@/lib/candidate-field-options";
 import { batchNeedsAttention, BATCH_ENROLLMENT_STATUSES } from "@/lib/batch-list-filters";
 import {
-  buildNotStartedTrainingFilter,
   CANDIDATE_NEEDS_ATTENTION_STATUSES,
   CANDIDATE_PENDING_SYNC_STATUSES,
 } from "@/lib/candidate-sync-groups";
@@ -15,6 +14,7 @@ import { CandidateModel } from "@/lib/server/models/candidate";
 import { CourseModel } from "@/lib/server/models/course";
 import { SectorModel } from "@/lib/server/models/sector";
 import { TrainingCenterModel } from "@/lib/server/models/training-center";
+import { countTrainingProgress, groupTrainingProgress, loadTrainingProgressIds } from "@/lib/server/services/training-progress";
 import { ApiError } from "@/lib/server/http";
 import { listLearnerProgramNames } from "@/lib/server/services/learner-programs";
 import { type AuthSession } from "@/lib/server/services/session";
@@ -1023,12 +1023,11 @@ async function aggregateCenterMetrics(centerIds: string[]) {
     };
   }
 
-  const [learnerRows, batchRows, enrollmentRows] = await Promise.all([
+  const [progress, learnerRows, batchRows, enrollmentRows] = await Promise.all([
+    loadTrainingProgressIds().then((ids) => groupTrainingProgress({ centerId: { $in: centerIds } }, "$centerId", ids)),
     CandidateModel.aggregate<{
       _id: string;
       learnerCount: number;
-      ongoingLearners: number;
-      completedLearners: number;
       pendingSyncLearners: number;
     }>([
       { $match: { centerId: { $in: centerIds } } },
@@ -1036,8 +1035,6 @@ async function aggregateCenterMetrics(centerIds: string[]) {
         $group: {
           _id: "$centerId",
           learnerCount: { $sum: 1 },
-          ongoingLearners: { $sum: { $cond: [{ $eq: ["$trainingStatus", "ongoing"] }, 1, 0] } },
-          completedLearners: { $sum: { $cond: [{ $eq: ["$trainingStatus", "completed"] }, 1, 0] } },
           pendingSyncLearners: {
             $sum: {
               $cond: [
@@ -1084,8 +1081,8 @@ async function aggregateCenterMetrics(centerIds: string[]) {
         row._id,
         {
           learnerCount: row.learnerCount,
-          ongoingLearners: row.ongoingLearners,
-          completedLearners: row.completedLearners,
+          ongoingLearners: progress.ongoing.get(row._id) ?? 0,
+          completedLearners: progress.completed.get(row._id) ?? 0,
           pendingSyncLearners: row.pendingSyncLearners,
         },
       ]),
@@ -1691,11 +1688,13 @@ export function buildProgramLearnerBreakdown(
 
 export async function getDashboardSummary(actor: AuthSession): Promise<DashboardSummary> {
   return cachedJson(
-    buildCacheKey("dash:summary:v5", buildCacheScope(actor)),
+    buildCacheKey("dash:summary:v6", buildCacheScope(actor)),
     resolveCacheTtlSeconds("dashboard"),
     () => computeDashboardSummary(actor),
   );
 }
+
+const PROGRAM_KEY = { $trim: { input: { $ifNull: ["$programId", ""] } } };
 
 async function computeDashboardSummary(actor: AuthSession): Promise<DashboardSummary> {
   await connectToDatabase();
@@ -1706,20 +1705,20 @@ async function computeDashboardSummary(actor: AuthSession): Promise<DashboardSum
   const now = new Date();
   const assessmentWindowEnd = new Date(now);
   assessmentWindowEnd.setDate(assessmentWindowEnd.getDate() + 30);
+  const progressIds = await loadTrainingProgressIds(now);
 
   const [
     learners,
     activeBatches,
     trainingCenters,
     enrolledInBatches,
-    currentlyTraining,
-    trainingCompleted,
     pendingGovernmentSync,
     upcomingAssessments,
     batchStatus,
     learnerProgress,
     enrollmentStatus,
     topCenterRows,
+    programProgress,
     programRows,
     recentActivity,
     centerOverview,
@@ -1733,8 +1732,6 @@ async function computeDashboardSummary(actor: AuthSession): Promise<DashboardSum
     BatchModel.countDocuments({ ...centerFilter, status: "active" }),
     TrainingCenterModel.countDocuments({ ...centerFilter, status: "active" }),
     countBatchCandidatesForCenterFilter(centerFilter),
-    CandidateModel.countDocuments({ ...centerFilter, trainingStatus: "ongoing" }),
-    CandidateModel.countDocuments({ ...centerFilter, trainingStatus: "completed" }),
     CandidateModel.countDocuments({
       ...centerFilter,
       "syncState.status": { $in: [...CANDIDATE_PENDING_SYNC_STATUSES] },
@@ -1745,20 +1742,7 @@ async function computeDashboardSummary(actor: AuthSession): Promise<DashboardSum
       assessmentDate: { $gte: now, $lte: assessmentWindowEnd },
     }),
     countByField(BatchModel, centerFilter, "status", ["draft", "ready", "active", "completed", "cancelled"]),
-    Promise.all([
-      CandidateModel.countDocuments({ ...centerFilter, trainingStatus: "ongoing" }),
-      CandidateModel.countDocuments({ ...centerFilter, trainingStatus: "completed" }),
-      CandidateModel.countDocuments({ ...centerFilter, trainingStatus: "dropout" }),
-      CandidateModel.countDocuments({
-        ...centerFilter,
-        $or: buildNotStartedTrainingFilter(),
-      }),
-    ]).then(([ongoing, completed, dropout, notStarted]) => ({
-      ongoing,
-      completed,
-      dropout,
-      notStarted,
-    })),
+    countTrainingProgress(centerFilter, progressIds),
     countEnrollmentStatusForCenterFilter(centerFilter),
     CandidateModel.aggregate<{ _id: string; count: number }>([
       ...(Object.keys(centerFilter).length > 0 ? [{ $match: centerFilter }] : []),
@@ -1766,20 +1750,17 @@ async function computeDashboardSummary(actor: AuthSession): Promise<DashboardSum
       { $sort: { count: -1 } },
       { $limit: 5 },
     ]),
+    groupTrainingProgress(centerFilter, PROGRAM_KEY, progressIds),
     CandidateModel.aggregate<{
       _id: string;
-      completedLearners: number;
       learnerCount: number;
-      ongoingLearners: number;
       syncedLearners: number;
     }>([
       ...(Object.keys(centerFilter).length > 0 ? [{ $match: centerFilter }] : []),
       {
         $group: {
-          _id: { $trim: { input: { $ifNull: ["$programId", ""] } } },
-          completedLearners: { $sum: { $cond: [{ $eq: ["$trainingStatus", "completed"] }, 1, 0] } },
+          _id: PROGRAM_KEY,
           learnerCount: { $sum: 1 },
-          ongoingLearners: { $sum: { $cond: [{ $eq: ["$trainingStatus", "ongoing"] }, 1, 0] } },
           syncedLearners: {
             $sum: { $cond: [{ $in: ["$syncState.status", ["synced", "linked"]] }, 1, 0] },
           },
@@ -1815,8 +1796,8 @@ async function computeDashboardSummary(actor: AuthSession): Promise<DashboardSum
       enrolledInBatches,
     },
     highlights: {
-      currentlyTraining,
-      trainingCompleted,
+      currentlyTraining: learnerProgress.ongoing,
+      trainingCompleted: learnerProgress.completed,
       pendingGovernmentSync,
       upcomingAssessments,
     },
@@ -1829,7 +1810,14 @@ async function computeDashboardSummary(actor: AuthSession): Promise<DashboardSum
       learnersSharingSidhId,
     },
     topCenters,
-    programs: buildProgramLearnerBreakdown(programRows, programNames),
+    programs: buildProgramLearnerBreakdown(
+      programRows.map((row) => ({
+        ...row,
+        completedLearners: programProgress.completed.get(row._id) ?? 0,
+        ongoingLearners: programProgress.ongoing.get(row._id) ?? 0,
+      })),
+      programNames,
+    ),
     centerOverview,
     platformOverview,
     recentActivity: recentActivity.map((entry) => ({

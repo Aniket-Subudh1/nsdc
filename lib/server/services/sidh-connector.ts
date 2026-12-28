@@ -173,6 +173,9 @@ export type DownloadCertificateResult = {
   responseStatus: number;
 };
 
+/** SIDH may have done what was asked although it did not say so: no answer, or a server error. */
+const OUTCOME_UNKNOWN_CODES = ["SIDH_NETWORK_ERROR", "SIDH_SERVER_ERROR", "SIDH_TIMEOUT"];
+
 export class SidhConnectorError extends Error {
   code: string;
   manualReview: boolean;
@@ -181,11 +184,17 @@ export class SidhConnectorError extends Error {
   responseBody: unknown;
   retryable: boolean;
   status: number | null;
+  /** The SIDH call that failed. Signing in can fail too, and then the real request was never sent. */
+  operation: string | null;
+  /** True when SIDH may have carried out this call. Its gateway answers 502 for work it goes on to finish. */
+  outcomeUnknown: boolean;
 
   constructor(input: {
     code: string;
     manualReview?: boolean;
     message: string;
+    operation?: string | null;
+    outcomeUnknown?: boolean;
     remoteBatchId?: string | null;
     remoteCandidateId?: string | null;
     responseBody?: unknown;
@@ -200,6 +209,8 @@ export class SidhConnectorError extends Error {
     this.responseBody = input.responseBody ?? null;
     this.retryable = input.retryable ?? false;
     this.status = input.status ?? null;
+    this.operation = input.operation ?? null;
+    this.outcomeUnknown = input.outcomeUnknown ?? OUTCOME_UNKNOWN_CODES.includes(input.code);
   }
 }
 
@@ -219,10 +230,13 @@ type RequestOptions = {
   attemptId: string;
   body?: Record<string, unknown> | URLSearchParams;
   headers?: Record<string, string>;
+  /** Tells a real confirmation from any other 200 reply, so the request log does not call it a success. */
+  isConfirmed?: (payload: unknown) => boolean;
   operation: string;
   path: string;
   session?: ConnectorSession;
   syncJobId: string;
+  timeoutMs?: number;
 };
 
 /**
@@ -289,6 +303,30 @@ const defaultSidhFetch = ((url: string | URL, init: RequestInit = {}) =>
 
 function isAbortError(error: unknown) {
   return error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError");
+}
+
+const NOT_CONNECTED_CODES = ["EAI_AGAIN", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH", "ENOTFOUND", "UND_ERR_CONNECT_TIMEOUT"];
+
+/** The reason behind undici's "fetch failed", for example ECONNREFUSED. */
+function getNetworkErrorCode(error: unknown) {
+  const code = (error as { cause?: { code?: unknown } } | null)?.cause?.code ?? (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" ? code : null;
+}
+
+/** Describes a call that got no answer. When the connection was never made, SIDH cannot have acted on it. */
+function toNoAnswerError(error: unknown, operation: string, timeoutMs: number) {
+  if (isAbortError(error)) {
+    return new SidhConnectorError({ code: "SIDH_TIMEOUT", message: `SIDH ${operation} timed out after ${timeoutMs}ms`, operation, retryable: true });
+  }
+  const networkCode = getNetworkErrorCode(error);
+  const message = error instanceof Error ? error.message : "Unable to reach SIDH";
+  return new SidhConnectorError({
+    code: "SIDH_NETWORK_ERROR",
+    message: networkCode ? `${message} (${networkCode})` : message,
+    operation,
+    outcomeUnknown: !NOT_CONNECTED_CODES.includes(networkCode ?? ""),
+    retryable: true,
+  });
 }
 
 function normalizePublicKey(publicKey: string) {
@@ -409,6 +447,10 @@ function extractFailedSidhPayloadMessage(payload: unknown) {
 
 function looksLikeDuplicateConflict(message: string) {
   const normalized = message.toLowerCase();
+  // "Candidate CAN_1 does not exist" is a refusal, not "already there".
+  if (/\b(?:not|never|cannot|can't|doesn't|didn't|no longer)\s+(?:\w+\s+)?exists?\b|\bnon-?existent\b/.test(normalized)) {
+    return false;
+  }
   return (
     normalized.includes("already") ||
     normalized.includes("duplicate") ||
@@ -538,7 +580,8 @@ export function extractRemoteBatchId(payload: unknown) {
       : extractJsonValue<string>(payload, ["message", "Message", "error", "errorMessage"]);
 
   if (typeof message === "string") {
-    const labeled = message.match(/batch(?:\s*id|Id|ID)?\s*[:=]?\s*([A-Za-z0-9_-]{3,})/i)?.[1];
+    // SIDH batch IDs are numbers. Accepting any word here would read "Batch already exists" as the ID "already".
+    const labeled = message.match(/\bbatch\s*(?:id)?\s*(?:[:=#-]\s*)?(\d{4,})\b/i)?.[1];
     if (labeled) {
       return labeled;
     }
@@ -557,6 +600,51 @@ export function extractRemoteEnrollmentId(payload: unknown) {
   ]);
 
   return coerceRemoteId(value);
+}
+
+/** SIDH confirms an enrollment with "Candidates Enrolled Successfully". Any other 200 reply proves nothing. */
+export function isEnrollmentConfirmed(payload: unknown) {
+  return extractRemoteEnrollmentId(payload) !== null || /enrolled successfully/i.test(extractErrorMessage(payload, ""));
+}
+
+/**
+ * SIDH confirms an assessment with "Updated batch with candidate in candidate collection". Sending it
+ * again after any other 200 reply is safe: a batch that has an assessment takes no second one.
+ */
+export function isAssessmentConfirmed(payload: unknown) {
+  const message = extractErrorMessage(payload, "");
+  return !isWebPage(message) && /\b(updated batch|successfully)\b/i.test(message);
+}
+
+/** A maintenance or login page answers with status 200, but is not a reply from the SIDH API. */
+function isWebPage(payload: unknown) {
+  return typeof payload === "string" && /^\s*<(!doctype|html|\?xml)/i.test(payload);
+}
+
+function toUnconfirmedError(response: { payload: unknown; status: number }, code: string, operation: string, action: string) {
+  return new SidhConnectorError({
+    code,
+    message: `NSDC_SIDH answered without confirming the ${action}: ${extractErrorMessage(response.payload, "empty reply").slice(0, 200)}`,
+    operation,
+    outcomeUnknown: true,
+    responseBody: response.payload,
+    retryable: true,
+    status: response.status,
+  });
+}
+
+/** What a logged SIDH reply says about the request it answered. */
+export function readLoggedOutcome(row: { responsePayload?: unknown; responseStatus?: number | null; success?: boolean | null }) {
+  const status = row.responseStatus ?? null;
+  const message = extractErrorMessage(row.responsePayload, "");
+  if (row.success) {
+    return "accepted" as const;
+  }
+  // After an expired session the app signs in and sends the request again, so this was not the last word.
+  if (status === null || isExpiredSessionReply(status, message) || (status >= 500 && !isPermanentSidhReply(message))) {
+    return "unknown" as const;
+  }
+  return status < 300 && extractFailedSidhPayloadMessage(row.responsePayload) === null ? ("unknown" as const) : ("refused" as const);
 }
 
 function encryptPassword(password: string, publicKey: string, secretKey: string) {
@@ -597,20 +685,26 @@ async function logTransaction(input: {
     // Tests and early boot may call the connector before env is fully wired.
   }
 
-  await SidhApiTransactionModel.create({
-    attemptId: input.attemptId,
-    endpoint: input.endpoint,
-    expiresAt: new Date(Date.now() + retentionDays * 24 * 60 * 60 * 1000),
-    operation: input.operation,
-    requestHeaders: truncateTransactionPayload(redactValue(input.requestHeaders)),
-    requestPayload: truncateTransactionPayload(redactValue(input.requestPayload)),
-    responseHeaders: truncateTransactionPayload(redactValue(input.responseHeaders)),
-    responsePayload: truncateTransactionPayload(redactValue(input.responsePayload)),
-    responseStatus: input.responseStatus,
-    success: input.success,
-    syncJobId: input.syncJobId,
-    transactionId: createPrefixedId("txn"),
-  });
+  // The log is a record of a call that has already happened. If writing it fails, the call must not be
+  // reported as failed: the caller would send it again and SIDH would get it twice.
+  try {
+    await SidhApiTransactionModel.create({
+      attemptId: input.attemptId,
+      endpoint: input.endpoint,
+      expiresAt: new Date(Date.now() + retentionDays * 24 * 60 * 60 * 1000),
+      operation: input.operation,
+      requestHeaders: truncateTransactionPayload(redactValue(input.requestHeaders)),
+      requestPayload: truncateTransactionPayload(redactValue(input.requestPayload)),
+      responseHeaders: truncateTransactionPayload(redactValue(input.responseHeaders)),
+      responsePayload: truncateTransactionPayload(redactValue(input.responsePayload)),
+      responseStatus: input.responseStatus,
+      success: input.success,
+      syncJobId: input.syncJobId,
+      transactionId: createPrefixedId("txn"),
+    });
+  } catch (error) {
+    console.error(`[SIDH log] could not record ${input.operation} (${input.attemptId})`, error);
+  }
 }
 
 /**
@@ -632,6 +726,16 @@ export function isPermanentSidhReply(message: string) {
   return PERMANENT_REPLY_PATTERNS.some((pattern) => pattern.test(message));
 }
 
+/** SIDH answers an expired session with 401, 412, or 403 "Unauthorized : csrf". */
+function isExpiredSessionReply(status: number, message: string) {
+  return status === 401 || (status === 403 && /csrf/i.test(message)) || (status === 412 && !isPermanentSidhReply(message));
+}
+
+/** A fresh sign-in may fix these; anything else would only send the same request twice. */
+function isSessionError(error: unknown): error is SidhConnectorError {
+  return error instanceof SidhConnectorError && ["SIDH_AUTH_FAILED", "SIDH_PRECONDITION_FAILED"].includes(error.code);
+}
+
 function classifyError(responseStatus: number, responseBody: unknown, fallbackMessage: string, operation?: string) {
   const remoteCandidateId = extractRemoteCandidateId(responseBody);
   const remoteBatchId = extractRemoteBatchId(responseBody);
@@ -639,8 +743,9 @@ function classifyError(responseStatus: number, responseBody: unknown, fallbackMe
     responseStatus === 409 ||
     ((responseStatus === 400 || responseStatus === 422) && looksLikeDuplicateConflict(fallbackMessage));
 
-  if (responseStatus === 401) {
+  if (responseStatus === 401 || (responseStatus === 403 && /csrf/i.test(fallbackMessage))) {
     return new SidhConnectorError({
+      operation,
       code: "SIDH_AUTH_FAILED",
       message: fallbackMessage,
       responseBody,
@@ -651,6 +756,7 @@ function classifyError(responseStatus: number, responseBody: unknown, fallbackMe
 
   if (responseStatus === 403) {
     return new SidhConnectorError({
+      operation,
       code: operation === "auth.login" ? "SIDH_LOGIN_REJECTED" : "SIDH_ACCESS_DENIED",
       manualReview: true,
       message:
@@ -665,6 +771,7 @@ function classifyError(responseStatus: number, responseBody: unknown, fallbackMe
 
   if (isDuplicateConflict) {
     return new SidhConnectorError({
+      operation,
       code: "SIDH_CONFLICT",
       manualReview: remoteCandidateId === null && remoteBatchId === null,
       message: fallbackMessage,
@@ -677,6 +784,7 @@ function classifyError(responseStatus: number, responseBody: unknown, fallbackMe
 
   if (responseStatus === 412 && !isPermanentSidhReply(fallbackMessage)) {
     return new SidhConnectorError({
+      operation,
       code: "SIDH_PRECONDITION_FAILED",
       message: fallbackMessage,
       responseBody,
@@ -687,6 +795,7 @@ function classifyError(responseStatus: number, responseBody: unknown, fallbackMe
 
   if (responseStatus === 406) {
     return new SidhConnectorError({
+      operation,
       code: "SIDH_REMOTE_BATCH_CANCELLED",
       manualReview: true,
       message: fallbackMessage,
@@ -697,6 +806,7 @@ function classifyError(responseStatus: number, responseBody: unknown, fallbackMe
 
   if (responseStatus >= 500 && !isPermanentSidhReply(fallbackMessage)) {
     return new SidhConnectorError({
+      operation,
       code: "SIDH_SERVER_ERROR",
       message: fallbackMessage,
       responseBody,
@@ -706,6 +816,7 @@ function classifyError(responseStatus: number, responseBody: unknown, fallbackMe
   }
 
   return new SidhConnectorError({
+    operation,
     code: "SIDH_REQUEST_REJECTED",
     manualReview: true,
     message: fallbackMessage,
@@ -718,6 +829,8 @@ export function createSidhConnector(dependencies: ConnectorDependencies = {}) {
   const env = dependencies.env ?? getEnv();
   const fetchImpl = dependencies.fetchImpl ?? defaultSidhFetch;
   const requestTimeoutMs = dependencies.requestTimeoutMs ?? env.SIDH_REQUEST_TIMEOUT_MS;
+  // Enrollment and assessment carry a whole batch in one call.
+  const longRequestTimeoutMs = dependencies.requestTimeoutMs ?? env.SIDH_LONG_REQUEST_TIMEOUT_MS;
   const sessionStore = dependencies.sessionStore ?? createInMemorySidhSessionStore();
   const credentials = getSidhCredentials(env);
 
@@ -746,11 +859,7 @@ export function createSidhConnector(dependencies: ConnectorDependencies = {}) {
         syncJobId,
       });
 
-      throw new SidhConnectorError({
-        code: isAbortError(error) ? "SIDH_TIMEOUT" : "SIDH_NETWORK_ERROR",
-        message: isAbortError(error) ? `SIDH ${operation} timed out after ${requestTimeoutMs}ms` : error instanceof Error ? error.message : "Unable to reach SIDH",
-        retryable: true,
-      });
+      throw toNoAnswerError(error, operation, requestTimeoutMs);
     }
 
     const csrfHeaders = Object.fromEntries(csrfResponse.headers.entries());
@@ -769,7 +878,7 @@ export function createSidhConnector(dependencies: ConnectorDependencies = {}) {
     });
 
     if (!csrfResponse.ok) {
-      throw classifyError(csrfResponse.status, {}, "Unable to fetch SIDH CSRF token");
+      throw classifyError(csrfResponse.status, {}, "Unable to fetch SIDH CSRF token", operation);
     }
 
     const csrfToken = csrfResponse.headers.get("x-csrf-token")?.trim();
@@ -791,6 +900,7 @@ export function createSidhConnector(dependencies: ConnectorDependencies = {}) {
 
   async function requestJson(options: RequestOptions): Promise<{ headers: Headers; payload: unknown; status: number }> {
     const url = new URL(options.path, credentials.baseUrl).toString();
+    const timeoutMs = options.timeoutMs ?? requestTimeoutMs;
     const serializedBody = serializeRequestBody(options.body);
     const requestHeaders = {
       Accept: "application/json",
@@ -804,7 +914,7 @@ export function createSidhConnector(dependencies: ConnectorDependencies = {}) {
         body: serializedBody.payload,
         headers: requestHeaders,
         method: options.headers?.["x-http-method"] ?? (options.body ? "POST" : "GET"),
-        signal: AbortSignal.timeout(requestTimeoutMs),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       const responseHeaders = Object.fromEntries(response.headers.entries());
       const text = await response.text();
@@ -819,15 +929,16 @@ export function createSidhConnector(dependencies: ConnectorDependencies = {}) {
         responseHeaders,
         responsePayload: payload,
         responseStatus: response.status,
-        success: response.ok,
+        // SIDH sometimes answers 200 with "success": false in the body.
+        success: response.ok && extractFailedSidhPayloadMessage(payload) === null && (options.isConfirmed?.(payload) ?? true),
         syncJobId: options.syncJobId,
       });
 
       if (!response.ok) {
-        if (response.status === 401 || response.status === 412) {
+        const message = extractErrorMessage(payload, `SIDH ${options.operation} failed`);
+        if (isExpiredSessionReply(response.status, message)) {
           await sessionStore.clear();
         }
-        const message = extractErrorMessage(payload, `SIDH ${options.operation} failed`);
         throw classifyError(response.status, payload, message, options.operation);
       }
 
@@ -854,11 +965,7 @@ export function createSidhConnector(dependencies: ConnectorDependencies = {}) {
         syncJobId: options.syncJobId,
       });
 
-      throw new SidhConnectorError({
-        code: isAbortError(error) ? "SIDH_TIMEOUT" : "SIDH_NETWORK_ERROR",
-        message: isAbortError(error) ? `SIDH ${options.operation} timed out after ${requestTimeoutMs}ms` : error instanceof Error ? error.message : "Unable to reach SIDH",
-        retryable: true,
-      });
+      throw toNoAnswerError(error, options.operation, timeoutMs);
     }
   }
 
@@ -900,10 +1007,10 @@ export function createSidhConnector(dependencies: ConnectorDependencies = {}) {
       });
 
       if (!response.ok) {
-        if (response.status === 401 || response.status === 412) {
+        const message = extractErrorMessage(responsePayload, `SIDH ${options.operation} failed`);
+        if (isExpiredSessionReply(response.status, message)) {
           await sessionStore.clear();
         }
-        const message = extractErrorMessage(responsePayload, `SIDH ${options.operation} failed`);
         throw classifyError(response.status, responsePayload, message, options.operation);
       }
 
@@ -930,11 +1037,7 @@ export function createSidhConnector(dependencies: ConnectorDependencies = {}) {
         syncJobId: options.syncJobId,
       });
 
-      throw new SidhConnectorError({
-        code: isAbortError(error) ? "SIDH_TIMEOUT" : "SIDH_NETWORK_ERROR",
-        message: isAbortError(error) ? `SIDH ${options.operation} timed out after ${requestTimeoutMs}ms` : error instanceof Error ? error.message : "Unable to reach SIDH",
-        retryable: true,
-      });
+      throw toNoAnswerError(error, options.operation, requestTimeoutMs);
     }
   }
 
@@ -1039,10 +1142,7 @@ export function createSidhConnector(dependencies: ConnectorDependencies = {}) {
           throw error;
         }
 
-        if (
-          error instanceof SidhConnectorError &&
-          (error.status === 401 || error.status === 412 || error.code === "SIDH_AUTH_FAILED")
-        ) {
+        if (isSessionError(error)) {
           await sessionStore.clear();
           const result = await executeRegistration(true);
           if (!result.remoteCandidateId) {
@@ -1084,6 +1184,18 @@ export function createSidhConnector(dependencies: ConnectorDependencies = {}) {
         } satisfies CreateBatchResult;
       };
 
+      // SIDH said yes, so the batch is there, only its number is not known here.
+      const missingBatchId = (result: CreateBatchResult) =>
+        new SidhConnectorError({
+          code: "SIDH_BATCH_ID_MISSING",
+          manualReview: true,
+          message: "SIDH batch create succeeded but did not return a batchId",
+          operation: "batch.create",
+          outcomeUnknown: true,
+          responseBody: result.responseBody,
+          status: result.responseStatus,
+        });
+
       const executeCreateBatch = async (forceRefresh = false) => {
         const session = await ensureSession(input.syncJobId, input.attemptId, forceRefresh);
         return runCreateBatch(session);
@@ -1092,13 +1204,7 @@ export function createSidhConnector(dependencies: ConnectorDependencies = {}) {
       try {
         const result = await executeCreateBatch();
         if (!result.remoteBatchId) {
-          throw new SidhConnectorError({
-            code: "SIDH_BATCH_ID_MISSING",
-            manualReview: true,
-            message: "SIDH batch create succeeded but did not return a batchId",
-            responseBody: result.responseBody,
-            status: result.responseStatus,
-          });
+          throw missingBatchId(result);
         }
         return result;
       } catch (error) {
@@ -1109,20 +1215,11 @@ export function createSidhConnector(dependencies: ConnectorDependencies = {}) {
           throw error;
         }
 
-        if (
-          error instanceof SidhConnectorError &&
-          (error.status === 401 || error.status === 412 || error.code === "SIDH_AUTH_FAILED")
-        ) {
+        if (isSessionError(error)) {
           await sessionStore.clear();
           const result = await executeCreateBatch(true);
           if (!result.remoteBatchId) {
-            throw new SidhConnectorError({
-              code: "SIDH_BATCH_ID_MISSING",
-              manualReview: true,
-              message: "SIDH batch create succeeded but did not return a batchId",
-              responseBody: result.responseBody,
-              status: result.responseStatus,
-            });
+            throw missingBatchId(result);
           }
           return result;
         }
@@ -1158,14 +1255,20 @@ export function createSidhConnector(dependencies: ConnectorDependencies = {}) {
             batchId,
             candidateIds,
           },
+          isConfirmed: isEnrollmentConfirmed,
           operation: "batch.enroll_candidate",
           path: "/api/thirdparty/v1/enroll/Candidate",
           session,
           syncJobId: input.syncJobId,
+          timeoutMs: longRequestTimeoutMs,
         });
         const failedMessage = extractFailedSidhPayloadMessage(response.payload);
         if (failedMessage) {
           throw classifyError(response.status || 502, response.payload, failedMessage, "batch.enroll_candidate");
+        }
+        if (!isEnrollmentConfirmed(response.payload)) {
+          // Sending the same list again settles it: SIDH enrolls it, or says the batch already has learners.
+          throw toUnconfirmedError(response, "SIDH_ENROLLMENT_UNCONFIRMED", "batch.enroll_candidate", "enrollment");
         }
 
         return {
@@ -1183,10 +1286,7 @@ export function createSidhConnector(dependencies: ConnectorDependencies = {}) {
       try {
         return await executeEnrollment();
       } catch (error) {
-        if (
-          error instanceof SidhConnectorError &&
-          (error.status === 401 || error.status === 412 || error.code === "SIDH_AUTH_FAILED")
-        ) {
+        if (isSessionError(error)) {
           await sessionStore.clear();
           return executeEnrollment(true);
         }
@@ -1205,14 +1305,19 @@ export function createSidhConnector(dependencies: ConnectorDependencies = {}) {
         const response = await requestJson({
           attemptId: input.attemptId,
           body: payload,
+          isConfirmed: isAssessmentConfirmed,
           operation: "batch.training_assessment_submit",
           path: "/v1/candidates/candidate/pushBatchEachCandidate",
           session,
           syncJobId: input.syncJobId,
+          timeoutMs: longRequestTimeoutMs,
         });
         const failedMessage = extractFailedSidhPayloadMessage(response.payload);
         if (failedMessage) {
           throw classifyError(response.status || 502, response.payload, failedMessage, "batch.training_assessment_submit");
+        }
+        if (!isAssessmentConfirmed(response.payload)) {
+          throw toUnconfirmedError(response, "SIDH_ASSESSMENT_UNCONFIRMED", "batch.training_assessment_submit", "assessment");
         }
 
         return {
@@ -1229,10 +1334,7 @@ export function createSidhConnector(dependencies: ConnectorDependencies = {}) {
       try {
         return await executeSubmission();
       } catch (error) {
-        if (
-          error instanceof SidhConnectorError &&
-          (error.status === 401 || error.status === 412 || error.code === "SIDH_AUTH_FAILED")
-        ) {
+        if (isSessionError(error)) {
           await sessionStore.clear();
           return executeSubmission(true);
         }
@@ -1246,11 +1348,19 @@ export function createSidhConnector(dependencies: ConnectorDependencies = {}) {
         const response = await requestJson({
           attemptId: input.attemptId,
           body: input.payload,
+          isConfirmed: (payload) => !isWebPage(payload),
           operation: "certificate.generate",
           path: "/api/v1/cert/certificate?for=trainingPartner",
           session,
           syncJobId: input.syncJobId,
         });
+        const failedMessage = extractFailedSidhPayloadMessage(response.payload);
+        if (failedMessage) {
+          throw classifyError(response.status || 502, response.payload, failedMessage, "certificate.generate");
+        }
+        if (isWebPage(response.payload)) {
+          throw toUnconfirmedError(response, "SIDH_CERTIFICATE_UNCONFIRMED", "certificate.generate", "certificate");
+        }
 
         return {
           responseBody: response.payload,
@@ -1266,10 +1376,7 @@ export function createSidhConnector(dependencies: ConnectorDependencies = {}) {
       try {
         return await executeGeneration();
       } catch (error) {
-        if (
-          error instanceof SidhConnectorError &&
-          (error.status === 401 || error.status === 412 || error.code === "SIDH_AUTH_FAILED")
-        ) {
+        if (isSessionError(error)) {
           await sessionStore.clear();
           return executeGeneration(true);
         }
@@ -1292,6 +1399,11 @@ export function createSidhConnector(dependencies: ConnectorDependencies = {}) {
           session,
           syncJobId: input.syncJobId,
         });
+        const contentType = response.headers.get("content-type") ?? "";
+        if (/json|html/i.test(contentType)) {
+          const reply = parseResponsePayload(Buffer.from(response.payload).toString("utf8"), contentType);
+          throw classifyError(502, reply, extractErrorMessage(reply, "SIDH did not return a certificate file"), "certificate.download");
+        }
 
         return {
           contentType: response.headers.get("content-type"),
@@ -1309,10 +1421,7 @@ export function createSidhConnector(dependencies: ConnectorDependencies = {}) {
       try {
         return await executeDownload();
       } catch (error) {
-        if (
-          error instanceof SidhConnectorError &&
-          (error.status === 401 || error.status === 412 || error.code === "SIDH_AUTH_FAILED")
-        ) {
+        if (isSessionError(error)) {
           await sessionStore.clear();
           return executeDownload(true);
         }

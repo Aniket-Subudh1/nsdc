@@ -96,8 +96,13 @@ export function truncateTransactionPayload(value: unknown, maxChars = MAX_PAYLOA
       return value;
     }
 
+    // Keep what the log is searched by. Without it a large enrollment or assessment could never be found again.
+    const record = value as { batchId?: unknown; candidateIds?: unknown[]; candidates?: unknown[] };
+    const learners = record.candidateIds ?? record.candidates;
     return {
       _truncated: true,
+      ...(record.batchId !== undefined ? { batchId: record.batchId } : {}),
+      ...(Array.isArray(learners) ? { learnerCount: learners.length } : {}),
       preview: `${serialized.slice(0, maxChars)}…`,
       originalChars: serialized.length,
     };

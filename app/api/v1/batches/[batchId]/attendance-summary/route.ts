@@ -1,5 +1,5 @@
 import { handleRoute } from "@/lib/server/http";
-import { getBatchAttendanceSummary } from "@/lib/server/services/batches";
+import { getBatchAssessmentPage } from "@/lib/server/services/batch-assessment";
 import { requireAuth } from "@/lib/server/services/session";
 
 export const runtime = "nodejs";
@@ -17,7 +17,7 @@ export async function GET(request: Request, context: RouteContext) {
       const session = await requireAuth(request);
       const { batchId } = await context.params;
 
-      return getBatchAttendanceSummary(session, batchId);
+      return getBatchAssessmentPage(session, batchId);
     },
     {
       message: "Batch attendance summary loaded",

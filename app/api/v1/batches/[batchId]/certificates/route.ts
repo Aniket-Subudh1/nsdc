@@ -1,6 +1,7 @@
 import { ApiError, apiError, getRequestId, handleRoute } from "@/lib/server/http";
 import { createPrefixedId } from "@/lib/server/ids";
 import { canManageBatchSync } from "@/lib/server/rbac";
+import { recordCertificateGenerated } from "@/lib/server/services/batch-assessment";
 import { resolveCertificateDownloadFileName, resolveSidhBatchIdForActor } from "@/lib/server/services/batches";
 import { requireAuth } from "@/lib/server/services/session";
 import { createSidhConnector, SidhConnectorError, toApiErrorFromSidh } from "@/lib/server/services/sidh-connector";
@@ -30,18 +31,24 @@ export async function POST(request: Request, context: RouteContext) {
       const requestId = request.headers.get("x-request-id") ?? createPrefixedId("certjob");
       const { batchId } = await context.params;
       const body = certificateGenerationRequestSchema.parse(await request.json());
-      const { sidhBatchId } = await resolveSidhBatchIdForActor(session, batchId);
+      const { batch, sidhBatchId } = await resolveSidhBatchIdForActor(session, batchId);
       const connector = createSidhConnector();
 
       try {
-        return await connector.generateCertificate({
+        const userName = body.userName ?? body.candidateId ?? "";
+        const result = await connector.generateCertificate({
           attemptId: createPrefixedId("certatt"),
           payload: {
             batchId: sidhBatchId,
-            userName: body.userName ?? body.candidateId ?? "",
+            userName,
           },
           syncJobId: requestId,
         });
+        // The certificate exists on SIDH whether or not this can be noted here.
+        await recordCertificateGenerated(batch.batchId, userName, session.user.id).catch((error) => {
+          console.error(`[certificates] generated on SIDH but not noted for ${batch.batchId}`, error);
+        });
+        return result;
       } catch (error) {
         if (error instanceof SidhConnectorError) {
           throw toApiErrorFromSidh(error);

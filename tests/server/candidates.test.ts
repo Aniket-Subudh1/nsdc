@@ -131,6 +131,12 @@ vi.mock("@/lib/server/models/sidh-api-transaction", () => ({
   },
 }));
 
+// Which learner belongs to which group is tested in training-progress.test.ts.
+vi.mock("@/lib/server/services/training-progress", () => ({
+  buildTrainingProgressCondition: (status: string, ids: unknown) => ({ ids, progress: status }),
+  loadTrainingProgressIds: async () => "batch data",
+}));
+
 vi.mock("@/lib/server/services/completed-course-learners", () => ({
   applyCompletedCourseEligibility: mocks.applyCompletedCourseEligibility,
 }));
@@ -1445,33 +1451,17 @@ describe("candidate services", () => {
     );
   });
 
-  it("lists every learner with a training status when completed learners are included", async () => {
+  it.each(["not_started", "ongoing", "completed", "dropout"])("lists the learners the dashboard counts as %s", async (trainingStatus) => {
     mockEmptyCandidatePage();
 
     await listCandidates(
       actor as never,
-      candidateListQuerySchema.parse({ page: 1, pageSize: 20, trainingStatus: "completed", completedCourse: "include" }),
+      candidateListQuerySchema.parse({ page: 1, pageSize: 20, trainingStatus, completedCourse: "include" }),
     );
 
     const filter = mocks.candidateFind.mock.calls.at(-1)?.[0];
-    expect(filter.$and).toEqual(expect.arrayContaining([{ trainingStatus: "completed" }]));
+    expect(filter.$and).toEqual(expect.arrayContaining([{ ids: "batch data", progress: trainingStatus }]));
     expect(filter.trainingStatus).toBeUndefined();
-  });
-
-  it("lists learners with no training status as not started", async () => {
-    mockEmptyCandidatePage();
-
-    await listCandidates(
-      actor as never,
-      candidateListQuerySchema.parse({ page: 1, pageSize: 20, trainingStatus: "not_started" }),
-    );
-
-    const filter = mocks.candidateFind.mock.calls.at(-1)?.[0];
-    expect(filter.$and).toEqual(
-      expect.arrayContaining([
-        { $or: [{ trainingStatus: null }, { trainingStatus: { $exists: false } }, { trainingStatus: "" }] },
-      ]),
-    );
   });
 });
 

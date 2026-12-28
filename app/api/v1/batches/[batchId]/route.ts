@@ -48,7 +48,8 @@ export async function DELETE(request: Request, context: RouteContext) {
       const session = await requireAuth(request);
       const { batchId } = await context.params;
 
-      return deleteBatch(session, batchId, request.headers.get("x-request-id") ?? undefined);
+      const confirmedNotOnSidh = new URL(request.url).searchParams.get("confirmedNotOnSidh") === "true";
+      return deleteBatch(session, batchId, request.headers.get("x-request-id") ?? undefined, { confirmedNotOnSidh });
     },
     {
       message: "Batch deleted successfully",

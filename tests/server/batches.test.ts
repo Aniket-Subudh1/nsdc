@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { writeWorkbookToArrayBuffer } from "@/lib/spreadsheet/node";
 
+import { applyUpdate, copyOf, matches } from "../helpers/document-double";
+
 const mocks = vi.hoisted(() => ({
   attendanceRecordDeleteMany: vi.fn(),
   attendanceRecordFind: vi.fn(),
@@ -13,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   batchCandidateCountDocuments: vi.fn(),
   batchCandidateDeleteOne: vi.fn(),
   batchCandidateFind: vi.fn(),
+  batchCandidateFindOne: vi.fn(),
   batchCandidateInsertMany: vi.fn(),
   batchCandidateUpdateMany: vi.fn(),
   batchDailySessionFind: vi.fn(),
@@ -25,7 +28,13 @@ const mocks = vi.hoisted(() => ({
   batchSyncStateCreate: vi.fn(),
   batchSyncStateFind: vi.fn(),
   batchSyncStateFindOne: vi.fn(),
+  batchSyncStateDeleteOne: vi.fn(),
   batchSyncStateFindOneAndUpdate: vi.fn(),
+  batchSyncStateUpdateOne: vi.fn(),
+  batchDeleteOne: vi.fn(),
+  batchCandidateDeleteMany: vi.fn(),
+  batchDailySessionDeleteMany: vi.fn(),
+  attendanceUploadDeleteMany: vi.fn(),
   candidateFind: vi.fn(),
   candidateTrainingStatusDeleteMany: vi.fn(),
   candidateTrainingStatusFind: vi.fn(),
@@ -39,8 +48,14 @@ const mocks = vi.hoisted(() => ({
   schemeFindOne: vi.fn(),
   trainingCenterFindOne: vi.fn(),
   writeAuditLog: vi.fn(),
+  sidhTxnFind: vi.fn(),
   sidhTxnFindOne: vi.fn(),
   bustDashboardCaches: vi.fn(),
+}));
+
+vi.mock("@/lib/server/env", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/server/env")>()),
+  getEnv: () => ({ SIDH_ENROLLMENT_LEASE_TTL_MS: 600_000, SIDH_LEASE_TTL_MS: 120_000 }),
 }));
 
 vi.mock("@/lib/server/mongodb", () => ({
@@ -59,6 +74,7 @@ vi.mock("@/lib/server/models/batch", () => ({
   BatchModel: {
     countDocuments: mocks.batchCountDocuments,
     create: mocks.batchCreate,
+    deleteOne: mocks.batchDeleteOne,
     find: mocks.batchFind,
     findOne: mocks.batchFindOne,
     updateOne: mocks.batchUpdateOne,
@@ -69,8 +85,10 @@ vi.mock("@/lib/server/models/batch-candidate", () => ({
   BatchCandidateModel: {
     aggregate: mocks.batchCandidateAggregate,
     countDocuments: mocks.batchCandidateCountDocuments,
+    deleteMany: mocks.batchCandidateDeleteMany,
     deleteOne: mocks.batchCandidateDeleteOne,
     find: mocks.batchCandidateFind,
+    findOne: mocks.batchCandidateFindOne,
     insertMany: mocks.batchCandidateInsertMany,
     updateMany: mocks.batchCandidateUpdateMany,
   },
@@ -79,15 +97,18 @@ vi.mock("@/lib/server/models/batch-candidate", () => ({
 vi.mock("@/lib/server/models/batch-sync-state", () => ({
   BatchSyncStateModel: {
     create: mocks.batchSyncStateCreate,
+    deleteOne: mocks.batchSyncStateDeleteOne,
     find: mocks.batchSyncStateFind,
     findOne: mocks.batchSyncStateFindOne,
     findOneAndUpdate: mocks.batchSyncStateFindOneAndUpdate,
+    updateOne: mocks.batchSyncStateUpdateOne,
   },
 }));
 
 vi.mock("@/lib/server/models/attendance-upload", () => ({
   AttendanceUploadModel: {
     create: mocks.attendanceUploadCreate,
+    deleteMany: mocks.attendanceUploadDeleteMany,
     findOne: mocks.attendanceUploadFindOne,
   },
 }));
@@ -103,6 +124,7 @@ vi.mock("@/lib/server/models/attendance-record", () => ({
 
 vi.mock("@/lib/server/models/batch-daily-session", () => ({
   BatchDailySessionModel: {
+    deleteMany: mocks.batchDailySessionDeleteMany,
     find: mocks.batchDailySessionFind,
     updateOne: mocks.batchDailySessionUpdateOne,
   },
@@ -151,26 +173,29 @@ vi.mock("@/lib/server/models/training-center", () => ({
 
 vi.mock("@/lib/server/models/sidh-api-transaction", () => ({
   SidhApiTransactionModel: {
+    find: mocks.sidhTxnFind,
     findOne: mocks.sidhTxnFindOne,
   },
   truncateTransactionPayload: (value: unknown) => value,
 }));
 
 import {
+  addCandidatesToBatch,
   createAttendanceImport,
   createBatch,
+  deleteBatch,
   describeEnrollmentRosterWait,
   evaluateCandidateBatchAssignment,
   getBatchAttendanceSummary,
   listConflictingCandidateIdsForBatch,
-  markBatchAssessedOnSidh,
-  refreshBatchSidhLifecycleStatus,
   linkBatchToSidh,
   listBatches,
   processQueuedBatchSyncJobs,
   processQueuedEnrollmentSyncJobs,
   queueBatchSync,
   queueEnrollmentSync,
+  removeAllCandidatesFromBatch,
+  removeCandidateFromBatch,
 } from "@/lib/server/services/batches";
 import { SidhConnectorError } from "@/lib/server/services/sidh-connector";
 
@@ -247,6 +272,48 @@ function createSyncState(overrides: Record<string, unknown> = {}) {
   };
 }
 
+type SyncStateDouble = ReturnType<typeof createSyncState>;
+
+/** Puts one sync state in the "database". Reading gives a copy; writing changes `state` only when the filter fits. */
+function storeSyncState(state: SyncStateDouble) {
+  const update = (filter: Record<string, unknown>, change: Record<string, unknown>) => {
+    if (!matches(state, filter)) {
+      return false;
+    }
+    applyUpdate(state, change);
+    return true;
+  };
+  mocks.batchSyncStateFindOne.mockImplementation(async (filter: Record<string, unknown>) => (matches(state, filter) ? copyOf(state) : null));
+  mocks.batchSyncStateFindOneAndUpdate.mockImplementation(async (filter: Record<string, unknown>, change: Record<string, unknown>) => (update(filter, change) ? copyOf(state) : null));
+  mocks.batchSyncStateUpdateOne.mockImplementation(async (filter: Record<string, unknown>, change: Record<string, unknown>) => ({ matchedCount: update(filter, change) ? 1 : 0 }));
+  mocks.batchUpdateOne.mockResolvedValue({ matchedCount: 1 });
+  mocks.sidhTxnFindOne.mockReturnValue(createSortQuery(null));
+  return state;
+}
+
+/** A sync state whose batch push or enrollment is waiting for the worker. */
+function queueForWorker(key: "batchSync" | "enrollmentSync", state: SyncStateDouble) {
+  Object.assign(state[key], { nextRunAt: new Date("2025-01-01T00:00:00.000Z"), status: "queued" });
+  return storeSyncState(state);
+}
+
+const syncEligibleCourse = {
+  approvalStatus: "approved",
+  associatedQpOrJobRole: "Retail Sales Associate",
+  courseId: "course_001",
+  courseName: "Retail Course",
+  minimumAge: 18,
+  nsqfLevel: 4,
+  programIds: ["prg_001"],
+  qpCode: "QP001",
+  schemeIds: ["scheme_001"],
+  sidhCourseId: "SIDH_COURSE_001",
+  status: "active",
+  trainingHours: 240,
+  validityEndDate: new Date("2026-12-31T00:00:00.000Z"),
+  validityStartDate: new Date("2025-01-01T00:00:00.000Z"),
+};
+
 function createQueuedMembership(index: number) {
   const suffix = String(index).padStart(3, "0");
 
@@ -294,7 +361,7 @@ describe("batch services", () => {
     mocks.batchCandidateCountDocuments.mockResolvedValue(2);
     mocks.batchCandidateAggregate.mockResolvedValue([{ _id: "queued", count: 1 }]);
     mocks.batchSyncStateFind.mockResolvedValue([]);
-    mocks.batchUpdateOne.mockResolvedValue(undefined);
+    mocks.batchUpdateOne.mockResolvedValue({ matchedCount: 1 });
     mocks.attendanceRecordDeleteMany.mockResolvedValue(undefined);
     mocks.attendanceRecordInsertMany.mockResolvedValue(undefined);
     mocks.batchDailySessionUpdateOne.mockResolvedValue(undefined);
@@ -637,7 +704,7 @@ describe("batch services", () => {
       sidhBatchId: null,
     });
 
-    mocks.batchSyncStateFindOneAndUpdate.mockResolvedValueOnce(claimedState).mockResolvedValueOnce(null);
+    queueForWorker("batchSync", claimedState);
     mocks.batchFindOne.mockResolvedValue(batch);
     mocks.courseFindOne.mockReturnValue(
       createSelectQuery({
@@ -704,7 +771,7 @@ describe("batch services", () => {
       sidhBatchId: null,
     });
 
-    mocks.batchSyncStateFindOneAndUpdate.mockResolvedValueOnce(claimedState).mockResolvedValueOnce(null);
+    queueForWorker("batchSync", claimedState);
     mocks.batchFindOne.mockResolvedValue(batch);
     mocks.courseFindOne.mockReturnValue(
       createSelectQuery({
@@ -761,7 +828,7 @@ describe("batch services", () => {
     });
 
     mocks.batchFindOne.mockResolvedValue(batch);
-    mocks.batchSyncStateFindOne.mockResolvedValue(syncState);
+    storeSyncState(syncState);
     mocks.courseFindOne.mockReturnValue(
       createSelectQuery({
         approvalStatus: "approved",
@@ -781,8 +848,6 @@ describe("batch services", () => {
       }),
     );
     mocks.batchCandidateAggregate.mockResolvedValue([]);
-    // No queued job claimed — we only assert that incomplete synced state is re-queued.
-    mocks.batchSyncStateFindOneAndUpdate.mockResolvedValueOnce(null);
 
     const result = await queueBatchSync(actor as never, "bat_001", { forceResync: false }, "req_resync");
 
@@ -797,6 +862,287 @@ describe("batch services", () => {
     );
   });
 
+  it("never creates a batch again once it has a SIDH ID, even when forced", async () => {
+    const batch = createBatchDocument({ sidhBatchId: "4049550" });
+    const syncState = createSyncState({ sidhBatchId: "4049550" });
+    mocks.batchFindOne.mockResolvedValue(batch);
+    storeSyncState(syncState);
+    mocks.courseFindOne.mockReturnValue(createSelectQuery(syncEligibleCourse));
+    mocks.batchCandidateAggregate.mockResolvedValue([]);
+
+    const result = await queueBatchSync(actor as never, "bat_001", { forceResync: true }, "req_force");
+
+    expect(result.batchSync.status).toBe("synced");
+    // A new push would have been given a new job ID.
+    expect(syncState.batchSync.lastJobId).toBe("bsjob_001");
+  });
+
+  it("ignores a second push while the first is running", async () => {
+    const batch = createBatchDocument({ sidhBatchId: null });
+    const syncState = createSyncState({ batchSync: { attempts: [], lastJobId: "bsjob_001", lockedAt: new Date(), retryCount: 0, status: "processing" }, sidhBatchId: null });
+    mocks.batchFindOne.mockResolvedValue(batch);
+    storeSyncState(syncState);
+    mocks.courseFindOne.mockReturnValue(createSelectQuery(syncEligibleCourse));
+    mocks.batchCandidateAggregate.mockResolvedValue([]);
+
+    const result = await queueBatchSync(actor as never, "bat_001", { forceResync: true }, "req_twice");
+
+    expect(result.batchSync.status).toBe("processing");
+    // A new push would have been given a new job ID.
+    expect(syncState.batchSync.lastJobId).toBe("bsjob_001");
+  });
+
+  it.each([
+    ["a gateway error while creating", new SidhConnectorError({ code: "SIDH_SERVER_ERROR", message: "502 Bad Gateway", operation: "batch.create", retryable: true, status: 502 }), "manual_review", "SIDH_BATCH_CREATE_UNCONFIRMED"],
+    ["no answer while creating", new SidhConnectorError({ code: "SIDH_TIMEOUT", message: "timed out", operation: "batch.create", retryable: true }), "manual_review", "SIDH_BATCH_CREATE_UNCONFIRMED"],
+    ["a gateway error while signing in", new SidhConnectorError({ code: "SIDH_SERVER_ERROR", message: "502 Bad Gateway", operation: "auth.login", retryable: true, status: 502 }), "queued", "SIDH_SERVER_ERROR"],
+    ["a refused connection", new SidhConnectorError({ code: "SIDH_NETWORK_ERROR", message: "connect ECONNREFUSED", operation: "batch.create", outcomeUnknown: false, retryable: true }), "queued", "SIDH_NETWORK_ERROR"],
+    ["SIDH's own error while creating", new SidhConnectorError({ code: "SIDH_SERVER_ERROR", message: "Internal Server Error", operation: "batch.create", retryable: true, status: 500 }), "manual_review", "SIDH_BATCH_CREATE_UNCONFIRMED"],
+    ["a yes without the batch number", new SidhConnectorError({ code: "SIDH_BATCH_ID_MISSING", manualReview: true, message: "no batchId", operation: "batch.create", outcomeUnknown: true, status: 200 }), "manual_review", "SIDH_BATCH_CREATE_UNCONFIRMED"],
+    ["a session that ended", new SidhConnectorError({ code: "SIDH_AUTH_FAILED", message: "Unauthorized : csrf", operation: "batch.create", retryable: true, status: 403 }), "queued", "SIDH_AUTH_FAILED"],
+  ])("creating a batch: %s", async (_label, error, expectedStatus, expectedCode) => {
+    const batch = createBatchDocument({ sidhBatchId: null });
+    const claimedState = createSyncState({ batchSync: { attempts: [], lastJobId: "bsjob_x", retryCount: 0, status: "processing" }, sidhBatchId: null });
+    queueForWorker("batchSync", claimedState);
+    mocks.batchFindOne.mockResolvedValue(batch);
+    mocks.courseFindOne.mockReturnValue(createSelectQuery(syncEligibleCourse));
+    mocks.batchCandidateFind.mockReturnValue(createSortQuery([]));
+    const connector = { createBatch: vi.fn().mockRejectedValue(error) };
+
+    await processQueuedBatchSyncJobs(actor as never, { limit: 1 }, { connector: connector as never });
+
+    expect(claimedState.batchSync).toMatchObject({ lastFailureCode: expectedCode, status: expectedStatus });
+  });
+
+  it("asks a person when the app stopped in the middle of creating a batch and SIDH's answer is unknown", async () => {
+    const batch = createBatchDocument({ sidhBatchId: null });
+    const attempts = [{ attemptId: "batatt_cut", operation: "batch_sync", requestFingerprint: "abc", status: "processing" }];
+    const claimedState = createSyncState({ batchSync: { attempts, lastJobId: "bsjob_cut", retryCount: 0, status: "processing" }, sidhBatchId: null });
+    queueForWorker("batchSync", claimedState);
+    mocks.batchFindOne.mockResolvedValue(batch);
+    const connector = { createBatch: vi.fn() };
+
+    await processQueuedBatchSyncJobs(actor as never, { limit: 1 }, { connector: connector as never });
+
+    expect(connector.createBatch).not.toHaveBeenCalled();
+    expect(claimedState.batchSync).toMatchObject({ lastFailureCode: "SIDH_BATCH_CREATE_UNCONFIRMED", status: "manual_review" });
+  });
+
+  it("picks up the ID SIDH returned just before the app stopped", async () => {
+    const batch = createBatchDocument({ sidhBatchId: null });
+    const attempts = [{ attemptId: "batatt_cut", operation: "batch_sync", requestFingerprint: "abc", status: "processing" }];
+    const claimedState = createSyncState({ batchSync: { attempts, lastJobId: "bsjob_cut", retryCount: 0, status: "processing" }, sidhBatchId: null });
+    queueForWorker("batchSync", claimedState);
+    mocks.batchFindOne.mockResolvedValue(batch);
+    mocks.batchCandidateCountDocuments.mockResolvedValue(0);
+    mocks.sidhTxnFindOne.mockReturnValue(createSortQuery({ responsePayload: { batchId: 4050902, Message: "Created" }, responseStatus: 201, success: true }));
+    const connector = { createBatch: vi.fn() };
+
+    await processQueuedBatchSyncJobs(actor as never, { limit: 1 }, { connector: connector as never });
+
+    expect(connector.createBatch).not.toHaveBeenCalled();
+    expect(batch.sidhBatchId).toBe("4050902");
+    expect(claimedState).toMatchObject({ batchSync: { status: "synced" }, sidhBatchId: "4050902" });
+  });
+
+  describe("when it is not certain that SIDH has the batch", () => {
+    const at = new Date("2026-01-15T00:00:00.000Z");
+    const openAttempt = { attemptId: "batatt_open", failureMessage: "502 Bad Gateway", operation: "batch_sync", outcome: "unknown", status: "manual_review" };
+    const prepare = (batchSync: Record<string, unknown>) => {
+      const batch = createBatchDocument({ sidhBatchId: null });
+      const state = createSyncState({ batchSync: { attempts: [], lastJobId: "bsjob_x", retryCount: 0, status: "manual_review", ...batchSync }, sidhBatchId: null });
+      storeSyncState(state);
+      mocks.batchFindOne.mockResolvedValue(batch);
+      mocks.courseFindOne.mockReturnValue(createSelectQuery(syncEligibleCourse));
+      mocks.batchCandidateFind.mockReturnValue(createSortQuery([]));
+      mocks.batchCandidateCountDocuments.mockResolvedValue(0);
+      mocks.batchCandidateAggregate.mockResolvedValue([]);
+      return { batch, state };
+    };
+    const runWorker = (connector: object) => processQueuedBatchSyncJobs(actor as never, { limit: 1 }, { connector: connector as never, now: () => at });
+
+    it("does not push it again until someone confirms that the portal does not have it", async () => {
+      const { state } = prepare({ attempts: [openAttempt], lastFailureCode: "SIDH_BATCH_CREATE_UNCONFIRMED" });
+      await expect(queueBatchSync(actor as never, "bat_001", { forceResync: true })).rejects.toMatchObject({ errorCode: "SIDH_BATCH_CREATE_UNCONFIRMED" });
+      expect(state.batchSync.status).toBe("manual_review");
+
+      await queueBatchSync(actor as never, "bat_001", { confirmedNotOnSidh: true, forceResync: true });
+      expect(state.batchSync).toMatchObject({ attempts: [{ outcome: "cleared" }], status: "queued" });
+      expect(mocks.writeAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: "batch.sync.queued", metadata: expect.objectContaining({ confirmedNotOnSidh: true }) }));
+    });
+
+    it("leaves the push alone once another worker has taken it over", async () => {
+      const { state } = prepare({});
+      queueForWorker("batchSync", state);
+      const connector = {
+        createBatch: vi.fn().mockImplementation(async () => {
+          Object.assign(state.batchSync, { lockId: "lock_other" });
+          throw new SidhConnectorError({ code: "SIDH_REQUEST_REJECTED", message: "Bad dates", operation: "batch.create", status: 400 });
+        }),
+      };
+      await runWorker(connector);
+      expect(connector.createBatch).toHaveBeenCalledTimes(1);
+      expect(state.batchSync).toMatchObject({ lockId: "lock_other", status: "processing" });
+    });
+
+    it("keeps a number that was linked meanwhile, and leaves a trace of the second one", async () => {
+      const { state } = prepare({});
+      queueForWorker("batchSync", state);
+      const connector = {
+        createBatch: vi.fn().mockImplementation(async () => {
+          state.sidhBatchId = "4040404";
+          return { remoteBatchId: "4050902", responseBody: {}, responseStatus: 201 };
+        }),
+      };
+      await runWorker(connector);
+      expect(state.sidhBatchId).toBe("4040404");
+      expect(mocks.writeAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: "batch.sync.second_sidh_id", metadata: { ignoredSidhBatchId: "4050902" } }));
+    });
+
+    it("does not delete it without that confirmation either", async () => {
+      prepare({ attempts: [openAttempt] });
+      mocks.batchSyncStateDeleteOne.mockResolvedValue({ deletedCount: 1 });
+      await expect(deleteBatch(actor as never, "bat_001")).rejects.toMatchObject({ errorCode: "SIDH_BATCH_CREATE_UNCONFIRMED" });
+      expect(mocks.batchDeleteOne).not.toHaveBeenCalled();
+      await expect(deleteBatch(actor as never, "bat_001", "req", { confirmedNotOnSidh: true })).resolves.toMatchObject({ deleted: true });
+    });
+
+    it("does not delete a batch a worker has just started to send", async () => {
+      prepare({ status: "failed" });
+      mocks.batchSyncStateDeleteOne.mockResolvedValue({ deletedCount: 0 });
+      await expect(deleteBatch(actor as never, "bat_001")).rejects.toMatchObject({ errorCode: "BATCH_SYNC_IN_PROGRESS" });
+      expect(mocks.batchDeleteOne).not.toHaveBeenCalled();
+      expect(mocks.batchCandidateDeleteMany).not.toHaveBeenCalled();
+    });
+
+    it("asks a person when the last thing SIDH said before the app stopped was that the session had ended", async () => {
+      const { state } = prepare({ attempts: [{ attemptId: "batatt_cut", operation: "batch_sync", requestFingerprint: "abc", status: "processing" }] });
+      queueForWorker("batchSync", state);
+      mocks.sidhTxnFindOne.mockImplementation((filter: { success?: boolean }) =>
+        createSortQuery(filter.success ? null : { responsePayload: "Unauthorized : csrf", responseStatus: 403, success: false }),
+      );
+      const connector = { createBatch: vi.fn() };
+      await runWorker(connector);
+      expect(connector.createBatch).not.toHaveBeenCalled();
+      expect(state.batchSync).toMatchObject({ lastFailureCode: "SIDH_BATCH_CREATE_UNCONFIRMED", status: "manual_review" });
+    });
+
+    it("sends it when the app stopped before anything had been sent", async () => {
+      const { state } = prepare({ attempts: [{ attemptId: "batatt_cut", operation: "batch_sync", status: "processing" }] });
+      queueForWorker("batchSync", state);
+      const connector = { createBatch: vi.fn().mockResolvedValue({ remoteBatchId: "4050903", responseBody: {}, responseStatus: 201 }) };
+      await runWorker(connector);
+      expect(state).toMatchObject({ batchSync: { status: "synced" }, sidhBatchId: "4050903" });
+    });
+
+    it("keeps the number SIDH gave when saving it fails, and never asks for a second batch", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const { batch, state } = prepare({});
+      queueForWorker("batchSync", state);
+      mocks.batchUpdateOne.mockRejectedValueOnce(new Error("database is busy"));
+      const connector = { createBatch: vi.fn().mockResolvedValue({ remoteBatchId: "4050904", responseBody: {}, responseStatus: 201 }) };
+      await runWorker(connector);
+      expect(state).toMatchObject({ batchSync: { status: "queued" }, sidhBatchId: "4050904" });
+
+      state.batchSync.status = "queued";
+      Object.assign(state.batchSync, { nextRunAt: at });
+      await runWorker(connector);
+      expect(connector.createBatch).toHaveBeenCalledTimes(1);
+      expect(batch.sidhBatchId).toBe("4050904");
+      expect(state.batchSync.status).toBe("synced");
+    });
+
+    it("does not call SIDH when someone linked a number while the push was being prepared", async () => {
+      const { state } = prepare({});
+      queueForWorker("batchSync", state);
+      const limiter = {
+        // The link closes the push at the last moment before the call.
+        acquire: vi.fn().mockImplementation(async () => {
+          Object.assign(state.batchSync, { lockId: null, status: "synced" });
+          Object.assign(state, { sidhBatchId: "3873236" });
+        }),
+      };
+      const connector = { createBatch: vi.fn() };
+      await processQueuedBatchSyncJobs(actor as never, { limit: 1 }, { connector: connector as never, now: () => at, rateLimiter: limiter as never });
+      expect(connector.createBatch).not.toHaveBeenCalled();
+      expect(state).toMatchObject({ batchSync: { status: "synced" }, sidhBatchId: "3873236" });
+    });
+
+    it("puts the learners in line before it closes the push, so a crash in between loses nothing", async () => {
+      const { state } = prepare({});
+      queueForWorker("batchSync", state);
+      mocks.batchCandidateCountDocuments.mockResolvedValue(1);
+      const member = createQueuedMembership(1);
+      let pushStatusWhenQueued: string | undefined;
+      mocks.batchFindOne.mockResolvedValue(createBatchDocument({ batchSize: 1, sidhBatchId: null }));
+      mocks.batchCandidateFind.mockImplementation(() => Object.assign(Promise.resolve([member]), createSortQuery([member])));
+      mocks.candidateFind.mockReturnValue(createSelectQuery([createEligibleCandidate(1)]));
+      mocks.batchCandidateUpdateMany.mockImplementation(async () => {
+        pushStatusWhenQueued ??= state.batchSync.status;
+      });
+      const connector = { createBatch: vi.fn().mockResolvedValue({ remoteBatchId: "4050905", responseBody: {}, responseStatus: 201 }) };
+      await runWorker(connector);
+      expect(pushStatusWhenQueued).toBe("processing");
+      expect(state).toMatchObject({ batchSync: { status: "synced" }, enrollmentSync: { status: "queued" } });
+    });
+  });
+
+  it("does not change the list while SIDH may already hold it", async () => {
+    mocks.batchFindOne.mockResolvedValue(createBatchDocument());
+    storeSyncState(createSyncState({ enrollmentSync: { attempts: [{ attemptId: "enatt_1", operation: "enrollment_sync", outcome: "unknown", status: "failed" }], retryCount: 6, status: "failed" } }));
+    mocks.batchCandidateFindOne.mockResolvedValue({ ...createQueuedMembership(1), enrolledAt: null, enrollmentStatus: "failed" });
+
+    await expect(removeCandidateFromBatch(actor as never, "bat_001", "cand_001")).rejects.toMatchObject({ errorCode: "ENROLLMENT_UNCONFIRMED" });
+    await expect(removeAllCandidatesFromBatch(actor as never, "bat_001")).rejects.toMatchObject({ errorCode: "ENROLLMENT_UNCONFIRMED" });
+    await expect(addCandidatesToBatch(actor as never, "bat_001", { candidateIds: ["cand_new"] })).rejects.toMatchObject({ errorCode: "ENROLLMENT_UNCONFIRMED" });
+    expect(mocks.batchCandidateDeleteOne).not.toHaveBeenCalled();
+  });
+
+  it("does not name another center's batch when an ID is taken", async () => {
+    const batch = createBatchDocument({ sidhBatchId: null });
+    mocks.batchFindOne.mockImplementation((query: { $or?: unknown }) => (query.$or ? createSelectQuery({ batchCode: "BAT-9", batchName: "Secret", centerId: "tc_other" }) : Promise.resolve(batch)));
+    storeSyncState(createSyncState({ batchSync: { attempts: [], retryCount: 0, status: "failed" }, sidhBatchId: null }));
+    mocks.courseFindOne.mockReturnValue(createSelectQuery(syncEligibleCourse));
+
+    await expect(linkBatchToSidh(actor as never, "bat_001", { sidhBatchId: 3873236 })).rejects.toMatchObject({
+      errorCode: "SIDH_BATCH_ID_IN_USE",
+      message: expect.not.stringContaining("Secret"),
+    });
+  });
+
+  it.each([
+    ["a word", "already", null, {}, "SIDH_BATCH_ID_INVALID"],
+    ["an ID another batch has", 3873236, { batchCode: "BAT-002", batchName: "Other Batch", centerId: "tc_001" }, {}, "SIDH_BATCH_ID_IN_USE"],
+    ["any ID while the push is running", 3873236, null, { lockedAt: new Date(), status: "processing" }, "BATCH_SYNC_IN_PROGRESS"],
+  ])("refuses to link %s", async (_label, sidhBatchId, otherBatch, batchSync, errorCode) => {
+    const batch = createBatchDocument({ sidhBatchId: null });
+    mocks.batchFindOne.mockImplementation((query: { $or?: unknown }) => (query.$or ? createSelectQuery(otherBatch) : Promise.resolve(batch)));
+    storeSyncState(createSyncState({ batchSync: { attempts: [], retryCount: 0, status: "failed", ...batchSync }, sidhBatchId: null }));
+    mocks.courseFindOne.mockReturnValue(createSelectQuery(syncEligibleCourse));
+
+    await expect(linkBatchToSidh(actor as never, "bat_001", { sidhBatchId })).rejects.toMatchObject({ errorCode });
+    expect(batch.sidhBatchId).toBeNull();
+  });
+
+  it("does not let an enrolled learner be removed, whatever their status says", async () => {
+    mocks.batchFindOne.mockResolvedValue(createBatchDocument({ sidhBatchId: null }));
+    mocks.batchCandidateFindOne.mockResolvedValue({ ...createQueuedMembership(1), enrolledAt: new Date(), enrollmentStatus: "queued" });
+
+    await expect(removeCandidateFromBatch(actor as never, "bat_001", "cand_001")).rejects.toMatchObject({ errorCode: "CANDIDATE_ALREADY_ENROLLED" });
+    expect(mocks.batchCandidateDeleteOne).not.toHaveBeenCalled();
+  });
+
+  it("does not add learners to a batch SIDH has enrolled, or while it is being sent", async () => {
+    mocks.batchFindOne.mockResolvedValue(createBatchDocument());
+    storeSyncState(createSyncState());
+    mocks.batchCandidateFindOne.mockReturnValue(createSelectQuery({ batchCandidateId: "batc_001" }));
+    await expect(addCandidatesToBatch(actor as never, "bat_001", { candidateIds: ["cand_new"] })).rejects.toMatchObject({ errorCode: "SIDH_BATCH_ALREADY_ENROLLED" });
+
+    storeSyncState(createSyncState({ enrollmentSync: { attempts: [], nextRunAt: new Date(), retryCount: 1, status: "queued" } }));
+    await expect(addCandidatesToBatch(actor as never, "bat_001", { candidateIds: ["cand_new"] })).rejects.toMatchObject({ errorCode: "ENROLLMENT_PUSH_IN_PROGRESS" });
+    expect(mocks.batchCandidateInsertMany).not.toHaveBeenCalled();
+  });
+
   it("links an existing SIDH batch id without calling create", async () => {
     const batch = createBatchDocument({ sidhBatchId: null, save: vi.fn().mockResolvedValue(undefined) });
     const syncState = createSyncState({
@@ -804,31 +1150,15 @@ describe("batch services", () => {
         attempts: [],
         lastJobId: "bsjob_001",
         retryCount: 0,
-        status: "processing",
+        status: "manual_review",
       },
       sidhBatchId: null,
     });
 
-    mocks.batchFindOne.mockResolvedValue(batch);
-    mocks.batchSyncStateFindOne.mockResolvedValue(syncState);
-    mocks.courseFindOne.mockReturnValue(
-      createSelectQuery({
-        approvalStatus: "approved",
-        associatedQpOrJobRole: "Retail Sales Associate",
-        courseId: "course_001",
-        courseName: "Retail Course",
-        minimumAge: 18,
-        nsqfLevel: 4,
-        programIds: ["prg_001"],
-        qpCode: "QP001",
-        schemeIds: ["scheme_001"],
-        sidhCourseId: "SIDH_COURSE_001",
-        status: "active",
-        trainingHours: 240,
-        validityEndDate: new Date("2026-12-31T00:00:00.000Z"),
-        validityStartDate: new Date("2025-01-01T00:00:00.000Z"),
-      }),
-    );
+    // No other batch uses the ID.
+    mocks.batchFindOne.mockImplementation((query: { $or?: unknown }) => (query.$or ? createSelectQuery(null) : Promise.resolve(batch)));
+    storeSyncState(syncState);
+    mocks.courseFindOne.mockReturnValue(createSelectQuery(syncEligibleCourse));
     mocks.batchCandidateAggregate.mockResolvedValue([]);
 
     const result = await linkBatchToSidh(actor as never, "bat_001", { sidhBatchId: 3873236 }, "req_link");
@@ -857,7 +1187,7 @@ describe("batch services", () => {
       sidhBatchId: null,
     });
 
-    mocks.batchSyncStateFindOneAndUpdate.mockResolvedValueOnce(claimedState).mockResolvedValueOnce(null);
+    queueForWorker("batchSync", claimedState);
     mocks.batchFindOne.mockResolvedValue(batch);
 
     const connector = {
@@ -879,7 +1209,7 @@ describe("batch services", () => {
 
     mocks.batchFindOne.mockResolvedValueOnce(batch).mockResolvedValueOnce(batch);
     mocks.batchCandidateFind.mockResolvedValue([{ batchCandidateId: "batc_001", batchId: "bat_001", candidateId: "cand_001", enrollmentStatus: "not_enrolled" }]);
-    mocks.batchSyncStateFindOne.mockResolvedValue(syncState);
+    storeSyncState(syncState);
     mocks.candidateFind.mockReturnValue(createSelectQuery([{ candidateId: "cand_001", sidhCandidateId: "CAN_001" }]));
     mocks.batchCandidateUpdateMany.mockResolvedValue(undefined);
     mocks.batchCandidateAggregate.mockResolvedValue([{ _id: "queued", count: 1 }]);
@@ -1215,9 +1545,8 @@ describe("enrollment sync worker", () => {
       },
     });
 
-    mocks.batchSyncStateFindOneAndUpdate.mockResolvedValueOnce(claimedState).mockResolvedValueOnce(null);
+    queueForWorker("enrollmentSync", claimedState);
     mocks.batchFindOne.mockResolvedValue(batch);
-    mocks.batchSyncStateFindOne.mockResolvedValue(claimedState);
     mocks.batchCandidateFind.mockResolvedValue([{ batchCandidateId: "batc_001", batchId: "bat_001", candidateId: "cand_001", enrollmentStatus: "queued" }]);
     mocks.candidateFind.mockReturnValue(
       createSelectQuery([{ candidateId: "cand_001", fullName: "Asha", mobileNumber: "9876543210", registrationMode: "internal_registration", sidhCandidateId: "CAN_001" }]),
@@ -1257,9 +1586,8 @@ describe("enrollment sync worker", () => {
     const memberships = Array.from({ length: 120 }, (_, index) => createQueuedMembership(index + 1));
     const candidates = memberships.map((_, index) => createEligibleCandidate(index + 1));
 
-    mocks.batchSyncStateFindOneAndUpdate.mockResolvedValueOnce(claimedState).mockResolvedValueOnce(null);
+    queueForWorker("enrollmentSync", claimedState);
     mocks.batchFindOne.mockResolvedValue(batch);
-    mocks.batchSyncStateFindOne.mockResolvedValue(claimedState);
     mocks.batchCandidateFind.mockResolvedValue(memberships);
     mocks.candidateFind.mockReturnValue(createSelectQuery(candidates));
 
@@ -1289,9 +1617,8 @@ describe("enrollment sync worker", () => {
     const memberships = Array.from({ length: 80 }, (_, index) => createQueuedMembership(index + 1));
     const candidates = memberships.map((_, index) => createEligibleCandidate(index + 1));
 
-    mocks.batchSyncStateFindOneAndUpdate.mockResolvedValueOnce(claimedState).mockResolvedValueOnce(null);
+    queueForWorker("enrollmentSync", claimedState);
     mocks.batchFindOne.mockResolvedValue(batch);
-    mocks.batchSyncStateFindOne.mockResolvedValue(claimedState);
     mocks.batchCandidateFind.mockResolvedValue(memberships);
     mocks.candidateFind.mockReturnValue(createSelectQuery(candidates));
 
@@ -1323,9 +1650,8 @@ describe("enrollment sync worker", () => {
     const memberships = Array.from({ length: 500 }, (_, index) => createQueuedMembership(index + 1));
     const candidates = memberships.map((_, index) => createEligibleCandidate(index + 1));
 
-    mocks.batchSyncStateFindOneAndUpdate.mockResolvedValueOnce(claimedState).mockResolvedValueOnce(null);
+    queueForWorker("enrollmentSync", claimedState);
     mocks.batchFindOne.mockResolvedValue(batch);
-    mocks.batchSyncStateFindOne.mockResolvedValue(claimedState);
     mocks.batchCandidateFind.mockResolvedValue(memberships);
     mocks.candidateFind.mockReturnValue(createSelectQuery(candidates));
 
@@ -1355,9 +1681,8 @@ describe("enrollment sync worker", () => {
     const memberships = [createQueuedMembership(1)];
     const candidates = [createEligibleCandidate(1)];
 
-    mocks.batchSyncStateFindOneAndUpdate.mockResolvedValueOnce(claimedState).mockResolvedValueOnce(null);
+    queueForWorker("enrollmentSync", claimedState);
     mocks.batchFindOne.mockResolvedValue(batch);
-    mocks.batchSyncStateFindOne.mockResolvedValue(claimedState);
     mocks.batchCandidateFind.mockResolvedValue(memberships);
     mocks.candidateFind.mockReturnValue(createSelectQuery(candidates));
 
@@ -1386,9 +1711,8 @@ describe("enrollment sync worker", () => {
     const memberships = Array.from({ length: 30 }, (_, index) => createQueuedMembership(index + 1));
     const candidates = memberships.map((_, index) => createEligibleCandidate(index + 1));
 
-    mocks.batchSyncStateFindOneAndUpdate.mockResolvedValueOnce(claimedState).mockResolvedValueOnce(null);
+    queueForWorker("enrollmentSync", claimedState);
     mocks.batchFindOne.mockResolvedValue(batch);
-    mocks.batchSyncStateFindOne.mockResolvedValue(claimedState);
     mocks.batchCandidateFind.mockResolvedValue(memberships);
     mocks.candidateFind.mockReturnValue(createSelectQuery(candidates));
 
@@ -1419,9 +1743,8 @@ describe("enrollment sync worker", () => {
     const memberships = Array.from({ length: 30 }, (_, index) => createQueuedMembership(index + 1));
     const candidates = memberships.map((_, index) => createEligibleCandidate(index + 1));
 
-    mocks.batchSyncStateFindOneAndUpdate.mockResolvedValueOnce(claimedState).mockResolvedValueOnce(null);
+    queueForWorker("enrollmentSync", claimedState);
     mocks.batchFindOne.mockResolvedValue(batch);
-    mocks.batchSyncStateFindOne.mockResolvedValue(claimedState);
     mocks.batchCandidateFind.mockResolvedValue(memberships);
     mocks.candidateFind.mockReturnValue(createSelectQuery(candidates));
 
@@ -1452,9 +1775,8 @@ describe("enrollment sync worker", () => {
     const memberships = Array.from({ length: 30 }, (_, index) => createQueuedMembership(index + 1));
     const candidates = memberships.map((_, index) => createEligibleCandidate(index + 1));
 
-    mocks.batchSyncStateFindOneAndUpdate.mockResolvedValueOnce(claimedState).mockResolvedValueOnce(null);
+    queueForWorker("enrollmentSync", claimedState);
     mocks.batchFindOne.mockResolvedValue(batch);
-    mocks.batchSyncStateFindOne.mockResolvedValue(claimedState);
     mocks.batchCandidateFind.mockResolvedValue(memberships);
     mocks.candidateFind.mockReturnValue(createSelectQuery(candidates));
 
@@ -1492,9 +1814,8 @@ describe("enrollment sync worker", () => {
     const memberships = Array.from({ length: 30 }, (_, index) => createQueuedMembership(index + 1));
     const candidates = memberships.map((_, index) => createEligibleCandidate(index + 1));
 
-    mocks.batchSyncStateFindOneAndUpdate.mockResolvedValueOnce(claimedState).mockResolvedValueOnce(null);
+    queueForWorker("enrollmentSync", claimedState);
     mocks.batchFindOne.mockResolvedValue(batch);
-    mocks.batchSyncStateFindOne.mockResolvedValue(claimedState);
     mocks.batchCandidateFind.mockResolvedValue(memberships);
     mocks.candidateFind.mockReturnValue(createSelectQuery(candidates));
 
@@ -1525,14 +1846,12 @@ describe("enrollment sync worker", () => {
     });
     const memberships = Array.from({ length: 5 }, (_, index) => ({
       ...createQueuedMembership(index + 1),
-      // Four were recorded as enrolled by an earlier push; the fifth is new.
-      enrolledAt: index < 4 ? new Date("2026-01-10T00:00:00.000Z") : null,
+      enrolledAt: null,
     }));
     const candidates = memberships.map((_, index) => createEligibleCandidate(index + 1));
 
-    mocks.batchSyncStateFindOneAndUpdate.mockResolvedValueOnce(claimedState).mockResolvedValueOnce(null);
+    queueForWorker("enrollmentSync", claimedState);
     mocks.batchFindOne.mockResolvedValue(batch);
-    mocks.batchSyncStateFindOne.mockResolvedValue(claimedState);
     mocks.batchCandidateFind.mockResolvedValue(memberships);
     mocks.candidateFind.mockReturnValue(createSelectQuery(candidates));
     const connector = {
@@ -1548,14 +1867,77 @@ describe("enrollment sync worker", () => {
 
     const result = await processQueuedEnrollmentSyncJobs(actor as never, { limit: 1 }, { connector: connector as never, now: () => new Date("2026-01-15T00:00:00.000Z") });
 
-    expect(result.jobs[0]).toMatchObject({ failedCount: 1, status: "manual_review", succeededCount: 0 });
-    expect(memberships.slice(0, 4).every((membership) => membership.enrollmentStatus === "synced")).toBe(true);
+    expect(connector.enrollCandidate).toHaveBeenCalledTimes(1);
+    expect(result.jobs[0]).toMatchObject({ failedCount: 5, status: "manual_review", succeededCount: 0 });
+    expect(memberships.some((membership) => membership.enrollmentStatus === "synced")).toBe(false);
     expect(memberships[4]).toMatchObject({
       enrollmentStatus: "manual_review",
       lastEnrollmentFailureCode: "SIDH_BATCH_ALREADY_ENROLLED",
       lastEnrollmentFailureMessage: "Batch already has candidates, cannot enroll more",
     });
     expect(claimedState.enrollmentSync).toMatchObject({ lastFailureCode: "SIDH_BATCH_ALREADY_ENROLLED", status: "manual_review" });
+  });
+
+  it("never sends a batch again, or touches its enrolled learners, once SIDH has enrolled it", async () => {
+    const batch = createBatchDocument({ batchSize: 5, candidateCount: 5 });
+    const claimedState = createSyncState({ enrollmentSync: { attempts: [], lastJobId: "enjob_again", retryCount: 0, status: "processing" } });
+    const enrolledAt = new Date("2026-01-10T00:00:00.000Z");
+    // Four are on SIDH; one of them was wrongly turned back to "queued" by an older version. The fifth is new.
+    const memberships = Array.from({ length: 5 }, (_, index) => ({
+      ...createQueuedMembership(index + 1),
+      enrolledAt: index < 4 ? enrolledAt : null,
+      enrollmentStatus: index < 3 ? "synced" : "queued",
+    }));
+    queueForWorker("enrollmentSync", claimedState);
+    mocks.batchFindOne.mockResolvedValue(batch);
+    mocks.batchCandidateFind.mockResolvedValue(memberships);
+    mocks.candidateFind.mockReturnValue(createSelectQuery(memberships.map((_, index) => createEligibleCandidate(index + 1))));
+    const connector = { enrollCandidate: vi.fn() };
+
+    const result = await processQueuedEnrollmentSyncJobs(actor as never, { limit: 1 }, { connector: connector as never });
+
+    expect(connector.enrollCandidate).not.toHaveBeenCalled();
+    expect(result.jobs[0]).toMatchObject({ failedCount: 1, status: "manual_review" });
+    expect(memberships.slice(0, 4).every((membership) => membership.enrollmentStatus === "synced" && membership.enrolledAt === enrolledAt)).toBe(true);
+    expect(memberships[4]).toMatchObject({ enrollmentStatus: "manual_review", lastEnrollmentFailureCode: "SIDH_BATCH_ALREADY_ENROLLED" });
+  });
+
+  it("marks the learners as failed, not waiting, when the tries run out", async () => {
+    const batch = createBatchDocument({ batchSize: 2, candidateCount: 2 });
+    const claimedState = createSyncState({ enrollmentSync: { attempts: [], lastJobId: "enjob_last", maxAttempts: 6, retryCount: 5, status: "processing" } });
+    const memberships = [createQueuedMembership(1), createQueuedMembership(2)];
+    queueForWorker("enrollmentSync", claimedState);
+    mocks.batchFindOne.mockResolvedValue(batch);
+    mocks.batchCandidateFind.mockResolvedValue(memberships);
+    mocks.candidateFind.mockReturnValue(createSelectQuery([createEligibleCandidate(1), createEligibleCandidate(2)]));
+    const connector = { enrollCandidate: vi.fn().mockRejectedValue(new SidhConnectorError({ code: "SIDH_SERVER_ERROR", message: "Bad Gateway", operation: "batch.enroll_candidate", retryable: true, status: 502 })) };
+
+    await processQueuedEnrollmentSyncJobs(actor as never, { limit: 1 }, { connector: connector as never });
+
+    expect(claimedState.enrollmentSync.status).toBe("failed");
+    expect(memberships.every((membership) => membership.enrollmentStatus === "failed")).toBe(true);
+  });
+
+  it("does not take a failed sign-in for a list SIDH may have received", async () => {
+    const batch = createBatchDocument({ batchSize: 2, candidateCount: 2 });
+    const claimedState = createSyncState({ enrollmentSync: { attempts: [], lastJobId: "enjob_login", retryCount: 0, status: "processing" } });
+    const memberships = [createQueuedMembership(1), createQueuedMembership(2)];
+    mocks.batchFindOne.mockResolvedValue(batch);
+    mocks.batchCandidateFind.mockResolvedValue(memberships);
+    mocks.candidateFind.mockReturnValue(createSelectQuery([createEligibleCandidate(1), createEligibleCandidate(2)]));
+    const connector = {
+      enrollCandidate: vi
+        .fn()
+        .mockRejectedValueOnce(new SidhConnectorError({ code: "SIDH_SERVER_ERROR", message: "Bad Gateway", operation: "auth.login", retryable: true, status: 502 }))
+        .mockRejectedValueOnce(new SidhConnectorError({ code: "SIDH_CONFLICT", message: "Batch already has candidates, cannot enroll more", operation: "batch.enroll_candidate", status: 400 })),
+    };
+    for (let run = 0; run < 2; run += 1) {
+      queueForWorker("enrollmentSync", claimedState);
+      await processQueuedEnrollmentSyncJobs(actor as never, { limit: 1 }, { connector: connector as never });
+    }
+
+    expect(claimedState.enrollmentSync).toMatchObject({ lastFailureCode: "SIDH_BATCH_ALREADY_ENROLLED", status: "manual_review" });
+    expect(memberships.some((membership) => membership.enrollmentStatus === "synced")).toBe(false);
   });
 
   it("accepts 'already has learners' as success only for the same list sent again after an unanswered try", async () => {
@@ -1567,22 +1949,19 @@ describe("enrollment sync worker", () => {
     const candidates = memberships.map((_, index) => createEligibleCandidate(index + 1));
 
     mocks.batchFindOne.mockResolvedValue(batch);
-    mocks.batchSyncStateFindOne.mockResolvedValue(claimedState);
     mocks.batchCandidateFind.mockResolvedValue(memberships);
     mocks.candidateFind.mockReturnValue(createSelectQuery(candidates));
     const connector = {
       enrollCandidate: vi
         .fn()
         // SIDH took the list, but the answer was lost.
-        .mockRejectedValueOnce(new SidhConnectorError({ code: "SIDH_TIMEOUT", message: "SIDH enrollment timed out", retryable: true, status: 504 }))
+        .mockRejectedValueOnce(new SidhConnectorError({ code: "SIDH_TIMEOUT", message: "SIDH enrollment timed out", operation: "batch.enroll_candidate", retryable: true, status: 504 }))
         .mockRejectedValueOnce(
           new SidhConnectorError({ code: "SIDH_CONFLICT", manualReview: true, message: "Batch already has candidates, cannot enroll more", status: 400 }),
         ),
     };
     const run = () => {
-      // Each run claims this one job, then finds the queue empty.
-      mocks.batchSyncStateFindOneAndUpdate.mockReset();
-      mocks.batchSyncStateFindOneAndUpdate.mockResolvedValueOnce(claimedState).mockResolvedValue(null);
+      queueForWorker("enrollmentSync", claimedState);
       return processQueuedEnrollmentSyncJobs(actor as never, { limit: 1 }, { connector: connector as never, now: () => new Date("2026-01-15T00:00:00.000Z") });
     };
 
@@ -1593,6 +1972,112 @@ describe("enrollment sync worker", () => {
     expect(second.jobs[0]).toMatchObject({ status: "succeeded", succeededCount: 5 });
     expect(memberships.every((membership) => membership.enrollmentStatus === "synced")).toBe(true);
     expect(claimedState.enrollmentSync.status).toBe("synced");
+  });
+
+  describe("after an earlier try was cut off", () => {
+    const at = new Date("2026-01-15T00:00:00.000Z");
+    const conflict = () => new SidhConnectorError({ code: "SIDH_CONFLICT", message: "Batch already has candidates, cannot enroll more", operation: "batch.enroll_candidate", status: 400 });
+    const prepare = (memberships: Array<Record<string, unknown>>, attempts: Array<Record<string, unknown>>) => {
+      const state = createSyncState({ enrollmentSync: { attempts, lastJobId: "enjob_x", retryCount: 0, status: "queued" } } as never);
+      queueForWorker("enrollmentSync", state);
+      mocks.batchFindOne.mockResolvedValue(createBatchDocument({ batchSize: memberships.length }));
+      mocks.batchCandidateFind.mockResolvedValue(memberships);
+      mocks.candidateFind.mockReturnValue(createSelectQuery(memberships.map((_, index) => createEligibleCandidate(index + 1))));
+      return state;
+    };
+    const members = (createdAt: (index: number) => Date = () => new Date("2026-01-01T00:00:00.000Z")) =>
+      Array.from({ length: 3 }, (_, index) => ({ ...createQueuedMembership(index + 1), createdAt: createdAt(index), enrolledAt: null as Date | null }));
+    const runWorker = (state: SyncStateDouble, connector: object) => {
+      Object.assign(state.enrollmentSync, { nextRunAt: at, status: "queued" });
+      return processQueuedEnrollmentSyncJobs(actor as never, { limit: 1 }, { connector: connector as never, now: () => at });
+    };
+    /** What the same three learners look like on record, taken from a try that timed out. */
+    const fingerprintOf = async () => {
+      const state = prepare(members(), []);
+      await runWorker(state, { enrollCandidate: vi.fn().mockRejectedValue(new SidhConnectorError({ code: "SIDH_TIMEOUT", message: "x", operation: "batch.enroll_candidate", retryable: true })) });
+      return (state.enrollmentSync.attempts as Array<{ requestFingerprint?: string }>)[0]!.requestFingerprint!;
+    };
+    const oldTimeout = { attemptId: "enatt_old", failureCode: "SIDH_TIMEOUT", operation: "enrollment_sync", retryable: true, startedAt: new Date("2026-01-10T00:00:00.000Z"), status: "failed" };
+
+    it("recognises a list sent by the previous version of the app, which kept no fingerprint", async () => {
+      const learners = members();
+      const state = prepare(learners, [oldTimeout]);
+      const result = await runWorker(state, { enrollCandidate: vi.fn().mockRejectedValue(conflict()) });
+      expect(result.jobs[0]).toMatchObject({ status: "succeeded", succeededCount: 3 });
+      expect(learners.every((learner) => learner.enrollmentStatus === "synced")).toBe(true);
+    });
+
+    it("does not when one of the learners was added after that try", async () => {
+      const learners = members((index) => new Date(index === 2 ? "2026-01-12T00:00:00.000Z" : "2026-01-01T00:00:00.000Z"));
+      const state = prepare(learners, [oldTimeout]);
+      const result = await runWorker(state, { enrollCandidate: vi.fn().mockRejectedValue(conflict()) });
+      expect(result.jobs[0]).toMatchObject({ status: "manual_review", succeededCount: 0 });
+      expect(learners.some((learner) => learner.enrollmentStatus === "synced")).toBe(false);
+    });
+
+    it("marks everyone when only some had been marked before the app stopped", async () => {
+      const requestFingerprint = await fingerprintOf();
+      const learners = members();
+      learners[0] = { ...learners[0]!, enrolledAt: at, enrollmentStatus: "synced" };
+      const state = prepare(learners, [{ attemptId: "enatt_cut", operation: "enrollment_sync", requestFingerprint, status: "processing" }]);
+      const connector = { enrollCandidate: vi.fn() };
+      await runWorker(state, connector);
+      expect(connector.enrollCandidate).not.toHaveBeenCalled();
+      expect(learners.every((learner) => learner.enrollmentStatus === "synced")).toBe(true);
+      expect(state.enrollmentSync.status).toBe("synced");
+    });
+
+    it("uses SIDH's answer from the request log instead of asking again", async () => {
+      const requestFingerprint = await fingerprintOf();
+      const learners = members();
+      const state = prepare(learners, [{ attemptId: "enatt_cut", operation: "enrollment_sync", requestFingerprint, status: "processing" }]);
+      mocks.sidhTxnFindOne.mockReturnValue(createSortQuery({ responsePayload: "Candidates Enrolled Successfully", responseStatus: 200, success: true }));
+      const connector = { enrollCandidate: vi.fn() };
+      await runWorker(state, connector);
+      expect(connector.enrollCandidate).not.toHaveBeenCalled();
+      expect(learners.every((learner) => learner.enrollmentStatus === "synced")).toBe(true);
+    });
+
+    it("finishes by itself when saving the enrollment failed", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const learners = members();
+      const state = prepare(learners, []);
+      mocks.batchCandidateUpdateMany.mockRejectedValueOnce(new Error("database is busy"));
+      const connector = { enrollCandidate: vi.fn().mockResolvedValue({ remoteEnrollmentId: null, responseBody: "", responseStatus: 200 }) };
+      const first = await runWorker(state, connector);
+      expect(first.jobs[0]?.status).toBe("queued");
+      expect(learners.some((learner) => learner.enrollmentStatus === "synced")).toBe(false);
+
+      const second = await runWorker(state, connector);
+      expect(second.jobs[0]).toMatchObject({ status: "succeeded", succeededCount: 3 });
+      expect(connector.enrollCandidate).toHaveBeenCalledTimes(1);
+      expect(learners.every((learner) => learner.enrollmentStatus === "synced")).toBe(true);
+    });
+
+    it("does not send a list that changed while it was being prepared", async () => {
+      const learners = members();
+      const state = prepare(learners, []);
+      mocks.batchCandidateFind.mockReset();
+      mocks.batchCandidateFind.mockResolvedValueOnce(learners).mockResolvedValue(learners.slice(0, 2));
+      const connector = { enrollCandidate: vi.fn() };
+      await runWorker(state, connector);
+      expect(connector.enrollCandidate).not.toHaveBeenCalled();
+      expect(state.enrollmentSync).toMatchObject({ attempts: [], status: "queued" });
+    });
+
+    it("records a cancelled batch as cancelled when the app stopped halfway through saving that", async () => {
+      const state = prepare([], []);
+      mocks.batchCandidateFindOne.mockResolvedValue({ enrollmentStatus: "cancelled", lastEnrollmentFailureMessage: "Batch is cancelled" });
+      mocks.batchCandidateCountDocuments.mockResolvedValue(3);
+      await runWorker(state, { enrollCandidate: vi.fn() });
+      expect(state).toMatchObject({ batchSync: { remoteStatus: "cancelled" }, enrollmentSync: { lastFailureMessage: "Batch is cancelled", status: "cancelled" } });
+    });
+
+    it("never turns back a learner who was marked as enrolled in the meantime", async () => {
+      const state = prepare(members(), []);
+      await runWorker(state, { enrollCandidate: vi.fn().mockRejectedValue(new SidhConnectorError({ code: "SIDH_TIMEOUT", message: "x", operation: "batch.enroll_candidate", retryable: true })) });
+      expect(mocks.batchCandidateUpdateMany).toHaveBeenCalledWith(expect.objectContaining({ enrolledAt: null, enrollmentStatus: { $ne: "synced" } }), expect.anything());
+    });
   });
 
   it("does not send a batch where two learners share an NSDC_SIDH ID, and names them", async () => {
@@ -1606,9 +2091,8 @@ describe("enrollment sync worker", () => {
     candidates[0] = { ...candidates[0]!, fullName: "Rajarao Sabar", mobileNumber: "8260417646", sidhCandidateId: "CAN_42095131" };
     candidates[1] = { ...candidates[1]!, fullName: "Rajarao Sabar", mobileNumber: "9860179000", sidhCandidateId: "CAN_42095131" };
 
-    mocks.batchSyncStateFindOneAndUpdate.mockResolvedValueOnce(claimedState).mockResolvedValueOnce(null);
+    queueForWorker("enrollmentSync", claimedState);
     mocks.batchFindOne.mockResolvedValue(batch);
-    mocks.batchSyncStateFindOne.mockResolvedValue(claimedState);
     mocks.batchCandidateFind.mockResolvedValue(memberships);
     mocks.candidateFind.mockReturnValue(createSelectQuery(candidates));
     const connector = { enrollCandidate: vi.fn() };
@@ -1632,71 +2116,5 @@ describe("enrollment sync worker", () => {
 describe("describeEnrollmentRosterWait", () => {
   it("explains a short roster without marking SIDH IDs missing", () => {
     expect(describeEnrollmentRosterWait(80, 30)).toBe("SIDH requires exactly 80 learners in one enrollment. This batch has 30.");
-  });
-});
-
-describe("SIDH assessment status sync", () => {
-  const actor = {
-    permissions: [],
-    sessionId: "ses_001",
-    user: {
-      centerIds: ["tc_001"],
-      email: "admin@example.com",
-      id: "usr_001",
-      lastLoginAt: null,
-      mobileNumber: "9876543210",
-      mustChangePassword: false,
-      name: "Platform Admin",
-      role: "training_partner_admin",
-      roles: ["training_partner_admin"],
-      status: "active",
-    },
-  };
-
-  beforeEach(() => {
-    vi.resetAllMocks();
-    mocks.batchCandidateAggregate.mockResolvedValue([]);
-    mocks.batchUpdateOne.mockResolvedValue(undefined);
-    mocks.batchSyncStateFindOneAndUpdate.mockResolvedValue(createSyncState());
-    mocks.writeAuditLog.mockResolvedValue(undefined);
-  });
-
-  it("marks a synced batch completed and assessed after SIDH accepts assessment", async () => {
-    const batch = createBatchDocument({ status: "draft" });
-    mocks.batchFindOne.mockResolvedValue(batch);
-    mocks.batchSyncStateFindOne.mockResolvedValue(createSyncState());
-
-    const status = await markBatchAssessedOnSidh(actor as never, "bat_001");
-
-    expect(mocks.batchUpdateOne).toHaveBeenCalledWith(
-      { batchId: "bat_001" },
-      { $set: { status: "completed", updatedByUserId: "usr_001" } },
-    );
-    expect(mocks.batchSyncStateFindOneAndUpdate).toHaveBeenCalledWith(
-      { batchId: "bat_001" },
-      { $set: { "batchSync.remoteStatus": "assessed" } },
-    );
-    expect(status.sidhBatchId).toBe("BATCH_REMOTE_001");
-  });
-
-  it("refreshes lifecycle status from successful SIDH assessment transactions", async () => {
-    const batch = createBatchDocument({ status: "draft" });
-    mocks.batchFindOne.mockResolvedValue(batch);
-    mocks.batchSyncStateFindOne.mockResolvedValue(createSyncState());
-    mocks.sidhTxnFindOne
-      .mockReturnValueOnce({ sort: vi.fn().mockResolvedValue({ transactionId: "txn_assess" }) })
-      .mockReturnValueOnce({ sort: vi.fn().mockResolvedValue(null) });
-
-    const status = await refreshBatchSidhLifecycleStatus(actor as never, "bat_001");
-
-    expect(mocks.batchUpdateOne).toHaveBeenCalledWith(
-      { batchId: "bat_001" },
-      { $set: { status: "completed", updatedByUserId: "usr_001" } },
-    );
-    expect(mocks.batchSyncStateFindOneAndUpdate).toHaveBeenCalledWith(
-      { batchId: "bat_001" },
-      { $set: { "batchSync.remoteStatus": "assessed" } },
-    );
-    expect(status.batchId).toBe("bat_001");
   });
 });

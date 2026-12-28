@@ -131,6 +131,27 @@ const RULES: Rule[] = [
     title: "NSDC_SIDH does not recognise this batch's scheme",
     fix: "In Master data → Schemes, correct the SIDH Scheme Reference ID for this batch's scheme so it matches the NSDC_SIDH portal, then push the batch again.",
   })),
+  byCode(["SIDH_BATCH_CREATE_UNCONFIRMED"], () => ({
+    title: "It is not certain whether NSDC_SIDH created this batch",
+    fix: "NSDC_SIDH gave no clear answer, and trying again could create the batch twice. Look for the batch on the NSDC_SIDH portal. If it is there, use Link SIDH ID with its number. If it is not, press Retry push and confirm that you looked.",
+  })),
+  byCode(["ENROLLMENT_PUSH_IN_PROGRESS"], () => ({
+    title: "This batch is being enrolled on NSDC_SIDH right now",
+    fix: "Wait until it finishes, then try again. A large batch can take a few minutes.",
+  })),
+  byCode(["ENROLLMENT_UNCONFIRMED", "SIDH_ENROLLMENT_UNCONFIRMED"], () => ({
+    title: "It is not certain whether NSDC_SIDH enrolled these learners",
+    fix: "NSDC_SIDH gave no clear answer. Open the batch and press Push enrollments to SIDH again. It cannot enroll anyone twice: if NSDC_SIDH already has the list it says so, and the learners are marked as enrolled. Until then the list cannot be changed.",
+  })),
+  byCode(["SIDH_BATCH_ID_IN_USE"], (_m, input) => ({
+    title: "This SIDH batch ID already belongs to another batch",
+    fix: `${input.message ?? ""} Two batches here cannot be the same batch on NSDC_SIDH.`.trim(),
+    quotesMessage: true,
+  })),
+  byCode(["BATCH_SYNC_IN_PROGRESS"], () => ({
+    title: "This batch is being sent to NSDC_SIDH right now",
+    fix: "Wait until the push has ended, then try again.",
+  })),
   byCode(["SIDH_BATCH_ID_MISSING", "SIDH_BATCH_ID_REQUIRED", "BATCH_NOT_SYNCED"], () => ({
     title: "This batch is not on NSDC_SIDH yet",
     fix: "Push the batch to NSDC_SIDH first, or connect an existing one with Link SIDH ID, then enroll the learners.",
@@ -182,6 +203,20 @@ const RULES: Rule[] = [
         ? "NSDC_SIDH no longer takes new learners for this batch. Ask the NSDC_SIDH helpdesk to reopen it for enrollment, or create a new batch for these learners."
         : "Assessment details can no longer be changed on NSDC_SIDH for this batch. If they are wrong, contact the NSDC_SIDH helpdesk.",
   })),
+  {
+    match: ({ code, message }) => code === "ASSESSMENT_UNCONFIRMED" || message.match(/may or may not have saved the assessment/i),
+    explain: () => ({
+      title: "NSDC_SIDH gave no clear answer, so the assessment may or may not be saved there",
+      fix: "Everything you entered is kept. Press Send again: if NSDC_SIDH already has the first one, it says so, the batch is marked as assessed and nothing is saved twice.",
+    }),
+  },
+  {
+    match: ({ code, message }) => code === "SIDH_CERTIFICATE_UNCONFIRMED" || message.match(/without confirming the certificate/i),
+    explain: () => ({
+      title: "NSDC_SIDH did not confirm that the certificate was made",
+      fix: "NSDC_SIDH may be under maintenance. Try again in a few minutes: asking twice for the same certificate does no harm.",
+    }),
+  },
   byMessage(/Training Status must be either Completed or Dropout/i, () => ({
     title: "Learners must be marked Completed or Dropped out first",
     fix: "Set every learner's training status to Completed or Dropout before submitting the assessment.",

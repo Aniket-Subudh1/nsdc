@@ -45,11 +45,20 @@ import { formatSidhLifecycleLabel } from "@/lib/assessment-excel";
 import {
   describeSharedSidhIdForLearner,
   describeSharedSidhIdsInBatch,
-  describeSyncProblem,
   explainSyncProblem,
   findSharedSidhIds,
 } from "@/lib/sync-problem-guide";
-import { SyncProblemNotice, toastSyncProblem } from "@/components/management/sync-problem-notice";
+import { SyncProblemNotice, toastApiProblem } from "@/components/management/sync-problem-notice";
+import {
+  followPush,
+  formatPushElapsed,
+  isPushInProgress,
+  isPushWaitingOrRunning,
+  type PushKind,
+  type PushStage,
+  type PushStatus,
+  type PushSyncState,
+} from "@/lib/batch-push-progress";
 import {
   BATCH_ENROLLMENT_STATUSES,
   BATCH_ENROLLMENT_STATUS_LABELS,
@@ -58,6 +67,7 @@ import {
   countActiveBatchListFilters,
   describeEnrollmentProgress,
   EMPTY_BATCH_LIST_FILTERS,
+  getClosedToLearnersReason,
   getEffectiveSyncStatus,
   hasEnrollmentProblem,
   hasIncompleteSidhLink,
@@ -182,13 +192,8 @@ type BatchListItem = {
   startTime: string;
   status?: string;
   syncState: {
-    batchSync: {
-      lastFailureCode?: string | null;
-      lastFailureMessage?: string | null;
-      remoteStatus?: string | null;
-      status: string;
-    };
-    enrollmentSync: { lastFailureCode?: string | null; lastFailureMessage?: string | null; status: string };
+    batchSync: PushSyncState & { remoteStatus?: string | null };
+    enrollmentSync: PushSyncState;
   };
   trainingHoursPerDay: number;
 };
@@ -299,6 +304,7 @@ type BatchDetail = BatchListItem & {
     candidateId: string;
     candidateMobileNumber: string | null;
     candidateName: string | null;
+    enrolledAt?: string | null;
     enrollmentStatus: string;
     lastEnrollmentFailureCode?: string | null;
     lastEnrollmentFailureMessage?: string | null;
@@ -341,20 +347,7 @@ type BatchFormState = {
   trainingHoursPerDay: string;
 };
 
-type BatchSyncStatus = {
-  batchId: string;
-  batchSync: {
-    lastFailureCode?: string | null;
-    lastFailureMessage?: string | null;
-    status: string;
-  };
-  enrollmentSync: {
-    lastFailureCode?: string | null;
-    lastFailureMessage?: string | null;
-    status: string;
-  };
-  sidhBatchId: string | null;
-};
+type BatchSyncStatus = PushStatus & { batchId: string };
 
 const portalContent = {
   admin: {
@@ -435,21 +428,65 @@ function canPushBatch(batch: Pick<BatchListItem, "sidhBatchId" | "syncState">) {
   return !batch.sidhBatchId && !["queued", "processing", "synced"].includes(status);
 }
 
+/** Not while SIDH is being asked: another try could only get in the way. */
 function canRetryBatchSync(batch: Pick<BatchListItem, "sidhBatchId" | "syncState">) {
-  const status = getEffectiveSyncStatus(batch);
-  return !batch.sidhBatchId && ["queued", "processing", "failed", "manual_review"].includes(status);
+  return (
+    !batch.sidhBatchId &&
+    !isPushInProgress(batch.syncState.batchSync) &&
+    ["queued", "failed", "manual_review"].includes(getEffectiveSyncStatus(batch))
+  );
 }
 
+/**
+ * SIDH gave no clear answer to an earlier push, so it may have this batch. Pushing again can create it
+ * twice and deleting it here would lose it, so both ask for a look at the portal first.
+ */
+function mayBeOnSidh(batch: Pick<BatchListItem, "sidhBatchId" | "syncState">) {
+  return !batch.sidhBatchId && Boolean(batch.syncState.batchSync.mayBeOnSidh);
+}
+
+/** Not while SIDH is creating it: the batch would end up with one ID here and another there. */
 function canLinkSidhBatch(batch: Pick<BatchListItem, "sidhBatchId" | "syncState">) {
-  return !batch.sidhBatchId;
+  return !batch.sidhBatchId && !isPushInProgress(batch.syncState.batchSync);
 }
 
-function canRemoveCandidate(batch: Pick<BatchListItem, "sidhBatchId">, enrollmentStatus: string) {
-  return !batch.sidhBatchId || enrollmentStatus !== "synced";
+/** The list is being sent to SIDH, is about to be, or may already be there, so it must not change. */
+function isRosterLocked(batch: Pick<BatchListItem, "syncState">) {
+  const { mayBeOnSidh: listMayBeOnSidh, nextRunAt, status } = batch.syncState.enrollmentSync;
+  return status === "processing" || (status === "queued" && Boolean(nextRunAt)) || Boolean(listMayBeOnSidh);
 }
 
-function canPushEnrollments(batch: Pick<BatchDetail, "sidhBatchId" | "candidates">) {
-  return Boolean(batch.sidhBatchId) && batch.candidates.some((candidate) => candidate.enrollmentStatus !== "synced");
+/** Same rule as the server: once SIDH has a learner, only a batch cancelled there lets go of them. */
+function isEnrolledOnSidh(candidate: Pick<BatchDetail["candidates"][number], "enrolledAt" | "enrollmentStatus">) {
+  return candidate.enrollmentStatus !== "cancelled" && (candidate.enrollmentStatus === "synced" || Boolean(candidate.enrolledAt));
+}
+
+function canRemoveCandidate(batch: Pick<BatchListItem, "syncState">, candidate: BatchDetail["candidates"][number]) {
+  return !isEnrolledOnSidh(candidate) && !isRosterLocked(batch);
+}
+
+/** What happens to a batch's learners after some were added, in one sentence. */
+function describeNextEnrollmentStep(batch: Pick<BatchDetail, "batchSize" | "candidateCount" | "sidhBatchId" | "syncState">) {
+  const enrollment = batch.syncState.enrollmentSync;
+  if (isPushInProgress(enrollment)) {
+    return "The batch is full, so its learners are now being enrolled on NSDC_SIDH.";
+  }
+  if (batch.candidateCount < batch.batchSize) {
+    return `NSDC_SIDH enrolls the whole batch at once, so nothing is sent until it has all ${batch.batchSize} learners (now ${batch.candidateCount}).`;
+  }
+  if (!batch.sidhBatchId) {
+    return "The batch is full. Push it to NSDC_SIDH and its learners are enrolled right after it.";
+  }
+  const problem = explainSyncProblem({ area: "enrollment", code: enrollment.lastFailureCode, message: enrollment.lastFailureMessage });
+  return problem ? `The batch is full but was not sent to NSDC_SIDH. ${problem.title}. ${problem.fix}` : "The batch is full. Open it and press Push enrollments to SIDH.";
+}
+
+function canPushEnrollments(batch: Pick<BatchDetail, "candidates" | "sidhBatchId" | "syncState">) {
+  return (
+    Boolean(batch.sidhBatchId) &&
+    !isPushInProgress(batch.syncState.enrollmentSync) &&
+    batch.candidates.some((candidate) => !["cancelled", "synced"].includes(candidate.enrollmentStatus))
+  );
 }
 
 /** True when a fee was typed in, or the course carries its own price. A blank fee must not go out as 0. */
@@ -748,7 +785,8 @@ function formatBatchEnrollmentLabel(input: { batchCode?: string | null; batchId?
 function formatBatchOptionLabel(batch: BatchListItem) {
   const name = batch.batchName?.trim();
   const title = name && name !== batch.batchCode ? `${name} · ${batch.batchCode}` : batch.batchCode;
-  return `${title} · ${batch.candidateCount}/${batch.batchSize}`;
+  const closed = getClosedToLearnersReason(batch);
+  return `${title} · ${batch.candidateCount}/${batch.batchSize}${closed ? ` · ${closed.label}` : ""}`;
 }
 
 function formatCourseOptionLabel(course: CourseOption) {
@@ -1107,6 +1145,10 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
   const assignCandidateRequestId = useRef(0);
   const enrollmentRequestGeneration = useRef(0);
   const enrollmentScopeRequestId = useRef(0);
+  const batchesRef = useRef<BatchListItem[]>([]);
+  const selectedBatchIdRef = useRef<string | null>(null);
+  const followedPushes = useRef(new Set<string>());
+  const isMounted = useRef(false);
   const [enrollmentScopeBatches, setEnrollmentScopeBatches] = useState<BatchListItem[]>([]);
   const [isAssigningCandidates, setIsAssigningCandidates] = useState(false);
   const [currentEnrollmentJob, setCurrentEnrollmentJob] = useState<EnrollmentJobRecord | null>(null);
@@ -1335,7 +1377,22 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     clearLinkedFilterQuery();
   }, []);
 
-  const unpushedBatches = useMemo(() => batches.filter((batch) => canEditBatch(batch)), [batches]);
+  const unpushedBatches = useMemo(() => batches.filter((batch) => canEditBatch(batch) && !mayBeOnSidh(batch)), [batches]);
+
+  // Pushes started in another tab, before a reload, or for several batches at once have no message of
+  // their own, so the list keeps itself up to date until the last of them ends.
+  const hasRunningPush = batches.some((batch) => [batch.syncState.batchSync, batch.syncState.enrollmentSync].some(isPushWaitingOrRunning));
+  useEffect(() => {
+    if (!hasRunningPush) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void mutateBatches().catch(() => undefined);
+      }
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [hasRunningPush, mutateBatches]);
 
   const selectedSharedSidhIds = useMemo(
     () => (selectedBatch ? findSharedSidhIdsInBatch(selectedBatch) : []),
@@ -1355,7 +1412,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
   }, [selectedSharedSidhIds]);
 
   const removableCandidates = useMemo(
-    () => (selectedBatch ? selectedBatch.candidates.filter((candidate) => canRemoveCandidate(selectedBatch, candidate.enrollmentStatus)) : []),
+    () => (selectedBatch ? selectedBatch.candidates.filter((candidate) => canRemoveCandidate(selectedBatch, candidate)) : []),
     [selectedBatch],
   );
 
@@ -1402,6 +1459,19 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     }
   }, [batchesPage]);
 
+  // What a push that ends minutes later needs to know about the page as it is then.
+  useEffect(() => {
+    batchesRef.current = batches;
+    selectedBatchIdRef.current = selectedBatch?.batchId ?? null;
+  }, [batches, selectedBatch]);
+
+  useEffect(() => {
+    isMounted.current = true;
+    return () => {
+      isMounted.current = false;
+    };
+  }, []);
+
   useEffect(() => {
     if (!batchesSwrError) {
       return;
@@ -1434,7 +1504,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     try {
       await Promise.all([mutateBatches(), revalidateKeys(PORTAL_OPTIONS_KEY, "/api/v1/dashboard/summary")]);
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to load batch details");
+      toastApiProblem(error, "Unable to load batch details", "batch");
     }
   }
 
@@ -1442,7 +1512,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     try {
       await mutateBatches();
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to refresh batches");
+      toastApiProblem(error, "Unable to refresh batches", "batch");
     }
   }
 
@@ -1460,7 +1530,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
         setShowDetailModal(true);
       }
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to load batch details");
+      toastApiProblem(error, "Unable to load batch details", "batch");
     } finally {
       setDetailLoadingId(null);
     }
@@ -1508,7 +1578,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       setEnrollmentScopeBatches(items);
     } catch (error) {
       if (enrollmentScopeRequestId.current === requestId) {
-        toast.error(error instanceof ClientApiError ? error.message : "Unable to load batches for enrollment");
+        toastApiProblem(error, "Unable to load batches for enrollment", "batch");
       }
     }
   }
@@ -1597,6 +1667,9 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     }
   }
 
+  // Only whether the batch is there: depending on the list itself would load the learners again, and
+  // drop the ones already picked, each time the list refreshes in the background.
+  const hasAssignBatch = batches.some((item) => item.batchId === assignBatchId);
   const loadAssignableCandidates = useCallback(async (
     batchId: string,
     options: {
@@ -1607,9 +1680,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       search?: string;
     } = {},
   ) => {
-    const batch = batches.find((item) => item.batchId === batchId);
-
-    if (!batch) {
+    if (!hasAssignBatch) {
       setAssignCandidates([]);
       setAssignCandidatePagination((current) => ({ ...current, page: 1, total: 0 }));
       setIsLoadingCandidates(false);
@@ -1645,14 +1716,14 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       });
     } catch (error) {
       if (requestId === assignCandidateRequestId.current) {
-        toast.error(error instanceof ClientApiError ? error.message : "Unable to load eligible learners");
+        toastApiProblem(error, "Unable to load eligible learners", "batch");
       }
     } finally {
       if (requestId === assignCandidateRequestId.current) {
         setIsLoadingCandidates(false);
       }
     }
-  }, [assignCompletedCourse, batches]);
+  }, [assignCompletedCourse, hasAssignBatch]);
 
   useEffect(() => {
     if (
@@ -1729,7 +1800,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       setEnrollmentPagination({ page: rowPage.page, pageSize: rowPage.pageSize, total: rowPage.total });
     } catch (error) {
       if (isCurrentEnrollmentGeneration(generation)) {
-        toast.error(error instanceof ClientApiError ? error.message : "Unable to load staged enrollment rows");
+        toastApiProblem(error, "Unable to load staged enrollment rows", "batch");
       }
     } finally {
       if (isCurrentEnrollmentGeneration(generation)) {
@@ -1762,7 +1833,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       setBulkCourseId(assignBatch.courseId);
       setDistributeCenterId(assignBatch.centerId);
       if (mode === "distribute") {
-        setDistributeBatchIds(assignBatch.batchId ? [assignBatch.batchId] : []);
+        setDistributeBatchIds(getClosedToLearnersReason(assignBatch) ? [] : [assignBatch.batchId]);
       }
     }
   }
@@ -2108,7 +2179,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       }
     } catch (error) {
       if (isCurrentEnrollmentGeneration(generation)) {
-        toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to commit multi-batch enrollment", "enrollment");
+        toastApiProblem(error, "Unable to commit multi-batch enrollment", "enrollment");
       }
     } finally {
       if (isCurrentEnrollmentGeneration(generation)) {
@@ -2167,7 +2238,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       setBatches((current) => upsertBatchListItem(current, createdBatch));
       await handleViewBatch(createdBatch.batchId, true);
     } catch (error) {
-      toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to create batch", "batch");
+      toastApiProblem(error, "Unable to create batch", "batch");
     } finally {
       setIsSaving(false);
     }
@@ -2251,7 +2322,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
           setSectorCourses([]);
         }
       } catch (error) {
-        toast.error(error instanceof ClientApiError ? error.message : "Unable to load batch for editing");
+        toastApiProblem(error, "Unable to load batch for editing", "batch");
         setShowEditModal(false);
         setEditingBatchId(null);
       }
@@ -2306,77 +2377,136 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       setSelectedBatch(updatedBatch);
       setBatches((current) => upsertBatchListItem(current, updatedBatch));
     } catch (error) {
-      toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to update batch", "batch");
+      toastApiProblem(error, "Unable to update batch", "batch");
     } finally {
       setIsSaving(false);
     }
   }
 
-  async function pollBatchSyncStatus(batchId: string, attempts = 15) {
-    for (let index = 0; index < attempts; index += 1) {
-      await new Promise((resolve) => window.setTimeout(resolve, 2000));
-      const status = await apiFetch<BatchSyncStatus>(`/api/v1/batches/${batchId}/status`);
-
-      if (status.batchSync.status === "synced" && status.sidhBatchId) {
-        toast.success(`Batch pushed to SIDH successfully. NSDC_SIDH batch ID: ${status.sidhBatchId}`);
-        await refreshBatches();
-        if (selectedBatch?.batchId === batchId) {
-          await handleViewBatch(batchId, false);
-        }
-        return;
-      }
-
-      if (["failed", "manual_review"].includes(status.batchSync.status)) {
-        toast.error(
-          describeSyncProblem({ area: "batch", code: status.batchSync.lastFailureCode, message: status.batchSync.lastFailureMessage }) ||
-            "Batch push to SIDH failed",
-          { duration: 12000 },
-        );
-        await refreshBatches();
-        if (selectedBatch?.batchId === batchId) {
-          await handleViewBatch(batchId, false);
-        }
-        return;
-      }
-    }
-
-    toast.message("Batch push is still processing. Refresh the page to check the latest status.");
+  /** The page has moved on by the time a push ends, so this reads what is open now, not at the click. */
+  async function refreshAfterPushChange(batchId: string) {
     await refreshBatches();
+    if (selectedBatchIdRef.current !== batchId) {
+      return;
+    }
+    const detail = await apiFetch<BatchDetail>(`/api/v1/batches/${batchId}`).catch(() => null);
+    // Another batch may have been opened while this one was loading.
+    if (detail && selectedBatchIdRef.current === batchId) {
+      setSelectedBatch(detail);
+    }
   }
 
-  async function pollEnrollmentSyncStatus(batchId: string, attempts = 15) {
-    for (let index = 0; index < attempts; index += 1) {
-      await new Promise((resolve) => window.setTimeout(resolve, 2000));
-      const status = await apiFetch<BatchSyncStatus>(`/api/v1/batches/${batchId}/status`);
-
-      if (status.enrollmentSync.status === "synced") {
-        toast.success("Learners enrolled on SIDH");
-        await refreshBatches();
-        if (selectedBatch?.batchId === batchId) {
-          await handleViewBatch(batchId, false);
-        }
-        return;
-      }
-
-      if (["failed", "manual_review", "cancelled", "not_synced"].includes(status.enrollmentSync.status)) {
-        toast.error(
-          describeSyncProblem({
-            area: "enrollment",
-            code: status.enrollmentSync.lastFailureCode,
-            message: status.enrollmentSync.lastFailureMessage,
-          }) || "Enrollment push to SIDH did not complete",
-          { duration: 12000 },
-        );
-        await refreshBatches();
-        if (selectedBatch?.batchId === batchId) {
-          await handleViewBatch(batchId, false);
-        }
-        return;
-      }
+  /** Shows a push until SIDH has answered for good. One follower per push, whatever is clicked. */
+  async function followPushToSidh(kind: PushKind, batchId: string) {
+    const key = `${kind}:${batchId}`;
+    if (followedPushes.current.has(key)) {
+      return;
     }
+    followedPushes.current.add(key);
 
-    toast.message("Enrollment push is still processing. Refresh the page to check the latest status.");
-    await refreshBatches();
+    const toastId = `push-${key}`;
+    const batch = batchesRef.current.find((item) => item.batchId === batchId);
+    const name = batch?.batchName ?? batch?.batchCode ?? "this batch";
+    const working = kind === "batch" ? `Creating ${name} on NSDC_SIDH` : `Enrolling the learners of ${name} on NSDC_SIDH`;
+    let shownStage: PushStage = "sending";
+    toast.loading(working, { id: toastId });
+
+    try {
+      const result = await followPush<BatchSyncStatus>({
+        getStatus: () => apiFetch<BatchSyncStatus>(`/api/v1/batches/${batchId}/status`),
+        isActive: () => isMounted.current,
+        // Signed out or no access: asking again cannot help.
+        isTemporaryError: (error) => !(error instanceof ClientApiError && [401, 403, 404].includes(error.status)),
+        kind,
+        onProgress: (stage, elapsedMs) => {
+          if (stage === "retrying") {
+            toast.loading(`${working}: NSDC_SIDH did not answer properly`, {
+              description: "It will be tried again by itself in a moment. You can leave this page.",
+              id: toastId,
+            });
+          } else if (stage === "sending" && elapsedMs >= 20_000) {
+            toast.loading(working, {
+              description: `NSDC_SIDH is still working on it (${formatPushElapsed(elapsedMs)}). A full batch can take some minutes. You can leave this page.`,
+              id: toastId,
+            });
+          }
+          if (stage !== shownStage && (stage === "sending" || stage === "retrying")) {
+            shownStage = stage;
+            void refreshAfterPushChange(batchId);
+          }
+        },
+      });
+
+      if (result.outcome === "left") {
+        toast.dismiss(toastId);
+        return;
+      }
+
+      if (result.outcome === "done") {
+        toast.success(
+          kind === "batch" ? `${name} is on NSDC_SIDH. Batch ID: ${result.status.sidhBatchId}` : `The learners of ${name} are enrolled on NSDC_SIDH`,
+          { description: undefined, duration: 8000, id: toastId },
+        );
+      } else if (result.outcome === "stopped") {
+        const state = kind === "batch" ? result.status.batchSync : result.status.enrollmentSync;
+        const explanation = explainSyncProblem({ area: kind, code: state.lastFailureCode, message: state.lastFailureMessage });
+        toast.error(
+          explanation?.title ?? (kind === "batch" ? `${name} was not created on NSDC_SIDH` : `The learners of ${name} were not enrolled on NSDC_SIDH`),
+          { description: explanation?.fix ?? "Open the batch to see its status.", duration: 15000, id: toastId },
+        );
+      } else {
+        toast.info(result.outcome === "unreachable" ? "The status of the push could not be loaded" : `${working} is taking longer than usual`, {
+          description: "Nothing is lost: it carries on by itself. Refresh this page later to see how it ended.",
+          duration: 15000,
+          id: toastId,
+        });
+      }
+
+      await refreshAfterPushChange(batchId);
+      // The learners of a full batch are sent by themselves, a moment after the batch exists on SIDH.
+      if (kind === "batch" && result.outcome === "done" && batch?.candidateCount) {
+        for (let check = 0; check < 3 && isMounted.current; check += 1) {
+          const status = await apiFetch<BatchSyncStatus>(`/api/v1/batches/${batchId}/status`).catch(() => null);
+          if (status && status.enrollmentSync.status !== "not_synced") {
+            void followPushToSidh("enrollment", batchId);
+            break;
+          }
+          await new Promise((resolve) => window.setTimeout(resolve, 1500));
+        }
+      }
+    } finally {
+      followedPushes.current.delete(key);
+    }
+  }
+
+  /** Asks the server to push a batch. False when the person decided to look at the portal first. */
+  async function requestBatchPush(batchId: string) {
+    const push = (confirmedNotOnSidh: boolean) =>
+      apiFetch(`/api/v1/batches/${batchId}/sync`, {
+        body: JSON.stringify({ confirmedNotOnSidh, forceResync: true }),
+        method: "POST",
+      });
+    const name = batchesRef.current.find((item) => item.batchId === batchId)?.batchName ?? "this batch";
+    const confirmNotOnPortal = () =>
+      window.confirm(
+        `NSDC_SIDH may already have "${name}": it gave no clear answer to an earlier push. Pushing again could create the batch twice, and NSDC_SIDH cannot delete batches.\n\n` +
+          "First look for it on the NSDC_SIDH portal.\n" +
+          "• If it is there: press Cancel, then use Link SIDH with its number.\n" +
+          "• If it is not there: press OK to push it again.",
+      );
+
+    try {
+      await push(false);
+    } catch (error) {
+      if (!(error instanceof ClientApiError) || error.code !== "SIDH_BATCH_CREATE_UNCONFIRMED") {
+        throw error;
+      }
+      if (!confirmNotOnPortal()) {
+        return false;
+      }
+      await push(true);
+    }
+    return true;
   }
 
   async function handlePushToSidh(batchId: string) {
@@ -2389,17 +2519,13 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     setSyncingBatchId(batchId);
 
     try {
-      // Force resync when a prior push left status=synced without a SIDH batch ID.
-      const forceResync = Boolean(batch && (!batch.sidhBatchId || hasIncompleteSidhLink(batch)));
-      await apiFetch(`/api/v1/batches/${batchId}/sync`, {
-        body: JSON.stringify({ forceResync }),
-        method: "POST",
-      });
-      toast.success("Batch push to SIDH started");
-      await refreshBatches();
-      await pollBatchSyncStatus(batchId);
+      if (!(await requestBatchPush(batchId))) {
+        return;
+      }
+      await refreshAfterPushChange(batchId);
+      void followPushToSidh("batch", batchId);
     } catch (error) {
-      toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to push batch to SIDH", "batch");
+      toastApiProblem(error, "Unable to push batch to SIDH", "batch");
     } finally {
       setSyncingBatchId(null);
     }
@@ -2420,7 +2546,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
         await handleViewBatch(batchId, false);
       }
     } catch (error) {
-      toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to refresh SIDH batch status", "batch");
+      toastApiProblem(error, "Unable to refresh SIDH batch status", "batch");
     } finally {
       setRefreshingStatusBatchId(null);
     }
@@ -2474,7 +2600,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       await refreshBatches();
       await handlePushToSidh(batchId);
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to save batch before push");
+      toastApiProblem(error, "Unable to save batch before push", "batch");
     } finally {
       setIsSaving(false);
     }
@@ -2484,18 +2610,13 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     setSyncingBatchId(batchId);
 
     try {
-      await apiFetch(`/api/v1/batches/${batchId}/sync`, {
-        body: JSON.stringify({ forceResync: true }),
-        method: "POST",
-      });
-      toast.success("SIDH retry queued");
-      await refreshBatches();
-      await pollBatchSyncStatus(batchId);
-      if (selectedBatch?.batchId === batchId) {
-        await handleViewBatch(batchId, false);
+      if (!(await requestBatchPush(batchId))) {
+        return;
       }
+      await refreshAfterPushChange(batchId);
+      void followPushToSidh("batch", batchId);
     } catch (error) {
-      toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to queue SIDH retry", "batch");
+      toastApiProblem(error, "Unable to queue SIDH retry", "batch");
     } finally {
       setSyncingBatchId(null);
     }
@@ -2520,7 +2641,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
         await handleViewBatch(batchId, false);
       }
     } catch (error) {
-      toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to link SIDH batch ID", "batch");
+      toastApiProblem(error, "Unable to link SIDH batch ID", "batch");
     } finally {
       setSyncingBatchId(null);
     }
@@ -2537,26 +2658,14 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     setSyncingEnrollmentBatchId(batchId);
 
     try {
-      await apiFetch(`/api/v1/batches/${batchId}/enrollment-sync?immediate=true`, {
+      await apiFetch(`/api/v1/batches/${batchId}/enrollment-sync`, {
         body: JSON.stringify({ forceResync: true }),
         method: "POST",
       });
-      toast.success("Enrollment push to SIDH started");
-      await refreshBatches();
-      await pollEnrollmentSyncStatus(batchId);
-      if (selectedBatch?.batchId === batchId) {
-        await handleViewBatch(batchId, false);
-      }
-      if (assignBatchId === batchId) {
-        await loadAssignableCandidates(batchId, {
-          clearSelection: true,
-          filters: assignFilters,
-          page: 1,
-          search: assignSearch,
-        });
-      }
+      await refreshAfterPushChange(batchId);
+      void followPushToSidh("enrollment", batchId);
     } catch (error) {
-      toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to push enrollments to SIDH", "enrollment");
+      toastApiProblem(error, "Unable to push enrollments to SIDH", "enrollment");
     } finally {
       setSyncingEnrollmentBatchId(null);
     }
@@ -2586,7 +2695,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       await loadEnrollmentRows(assignBatchId, job.enrollmentJobId, 1, enrollmentPagination.pageSize, "");
       toast.success(`${job.validRows} of ${job.totalRows} selected learners are ready to enroll`);
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to stage batch enrollment");
+      toastApiProblem(error, "Unable to stage batch enrollment", "batch");
     } finally {
       setIsAssigningCandidates(false);
     }
@@ -2613,7 +2722,12 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       const updatedBatch = await apiFetch<BatchDetail>(`/api/v1/batches/${assignBatchId}`);
       setSelectedBatch(updatedBatch);
       setBatches((current) => upsertBatchListItem(current, updatedBatch));
-      toast.success(`${committedJob.committedRows} learner${committedJob.committedRows === 1 ? "" : "s"} enrolled and queued for SIDH sync`);
+      toast.success(`${committedJob.committedRows} learner${committedJob.committedRows === 1 ? "" : "s"} added to the batch`, {
+        description: describeNextEnrollmentStep(updatedBatch),
+      });
+      if (isPushInProgress(updatedBatch.syncState.enrollmentSync)) {
+        void followPushToSidh("enrollment", assignBatchId);
+      }
       if (enrollmentMode === "manual") {
         await loadAssignableCandidates(assignBatchId, {
           clearSelection: true,
@@ -2631,7 +2745,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       );
     } catch (error) {
       if (isCurrentEnrollmentGeneration(generation)) {
-        toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to commit batch enrollment", "enrollment");
+        toastApiProblem(error, "Unable to commit batch enrollment", "enrollment");
       }
     } finally {
       if (isCurrentEnrollmentGeneration(generation)) {
@@ -2647,14 +2761,21 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       return;
     }
 
-    if (!window.confirm("Delete this local batch and all of its learner assignments?")) {
+    const uncertain = Boolean(batch && mayBeOnSidh(batch));
+    const question = uncertain
+      ? "NSDC_SIDH may already have this batch: it gave no clear answer when it was pushed. If it is there and you delete it here, the app loses track of it.\n\n" +
+        "First look for it on the NSDC_SIDH portal.\n" +
+        "• If it is there: press Cancel, then use Link SIDH with its number.\n" +
+        "• If it is not there: press OK to delete it here, with all of its learner assignments."
+      : "Delete this local batch and all of its learner assignments?";
+    if (!window.confirm(question)) {
       return;
     }
 
     setDeletingBatchId(batchId);
 
     try {
-      await apiFetch(`/api/v1/batches/${batchId}`, { method: "DELETE" });
+      await apiFetch(`/api/v1/batches/${batchId}${uncertain ? "?confirmedNotOnSidh=true" : ""}`, { method: "DELETE" });
       toast.success("Batch deleted");
       if (selectedBatch?.batchId === batchId) {
         setSelectedBatch(null);
@@ -2665,7 +2786,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       }
       setBatches((current) => removeBatchFromList(current, batchId));
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to delete batch");
+      toastApiProblem(error, "Unable to delete batch", "batch");
     } finally {
       setDeletingBatchId(null);
     }
@@ -2683,13 +2804,15 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
 
     setIsDeletingAllUnpushed(true);
     let deletedCount = 0;
+    const reasons = new Set<string>();
 
     for (const batch of unpushedBatches) {
       try {
         await apiFetch(`/api/v1/batches/${batch.batchId}`, { method: "DELETE" });
         deletedCount += 1;
-      } catch {
-        // Continue deleting remaining batches and summarize below.
+      } catch (error) {
+        // Carry on with the others and say why at the end.
+        reasons.add(`${batch.batchName ?? batch.batchCode}: ${error instanceof ClientApiError ? error.message : "could not be deleted"}`);
       }
     }
 
@@ -2701,9 +2824,9 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     if (deletedCount === unpushedBatches.length) {
       toast.success(`Deleted ${deletedCount} unpushed batch(es)`);
     } else if (deletedCount > 0) {
-      toast.warning(`Deleted ${deletedCount} of ${unpushedBatches.length} unpushed batch(es)`);
+      toast.warning(`Deleted ${deletedCount} of ${unpushedBatches.length} unpushed batch(es)`, { description: [...reasons].join("; "), duration: 15000 });
     } else {
-      toast.error("Unable to delete unpushed batches");
+      toast.error("Unable to delete unpushed batches", { description: [...reasons].join("; "), duration: 15000 });
     }
   }
 
@@ -2722,7 +2845,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       setBatches((current) => upsertBatchListItem(current, detail));
       toast.success("Learner removed from batch");
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to remove learner from batch");
+      toastApiProblem(error, "Unable to remove learner from batch", "batch");
     } finally {
       setRemovingCandidateId(null);
     }
@@ -2731,7 +2854,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
   async function handleRemoveAllCandidates(batchId: string) {
     const batch = selectedBatch?.batchId === batchId ? selectedBatch : null;
     const removableCount =
-      batch?.candidates.filter((candidate) => canRemoveCandidate(batch, candidate.enrollmentStatus)).length ?? 0;
+      batch?.candidates.filter((candidate) => canRemoveCandidate(batch, candidate)).length ?? 0;
 
     if (removableCount === 0) {
       toast.error("No removable learners in this batch");
@@ -2752,7 +2875,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       setBatches((current) => upsertBatchListItem(current, detail));
       toast.success("Removable learners removed from batch");
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to remove learners from batch");
+      toastApiProblem(error, "Unable to remove learners from batch", "batch");
     } finally {
       setIsRemovingAllCandidates(false);
     }
@@ -2777,7 +2900,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     try {
       await downloadBatchList();
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to download the batch list");
+      toastApiProblem(error, "Unable to download the batch list", "batch");
     } finally {
       setIsExportingBatches(false);
     }
@@ -3337,7 +3460,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                                 tone="primary"
                               />
                             ) : null}
-                            {batch.sidhBatchId ? (
+                            {batch.sidhBatchId && !getClosedToLearnersReason(batch) ? (
                               <BatchActionButton icon={<IconUserPlus className="h-3.5 w-3.5" />} label="Enroll" onClick={() => openAssignModal(batch.batchId)} />
                             ) : null}
                             {batch.sidhBatchId ? (
@@ -3424,7 +3547,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                           tone="primary"
                         />
                       ) : null}
-                      {batch.sidhBatchId ? (
+                      {batch.sidhBatchId && !getClosedToLearnersReason(batch) ? (
                         <BatchActionButton icon={<IconUserPlus className="h-3.5 w-3.5" />} label="Enroll" onClick={() => openAssignModal(batch.batchId)} />
                       ) : null}
                       {batch.sidhBatchId ? (
@@ -3561,7 +3684,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
           icon={<IconStack2 className="h-5 w-5 text-sky-600" />}
           iconBg="bg-sky-50"
           title={selectedBatch.batchName ?? selectedBatch.batchCode}
-          subtitle={`${selectedBatch.candidateCount} enrolled · ${selectedBatch.batchCode}`}
+          subtitle={`${selectedBatch.candidateCount} of ${selectedBatch.batchSize} learners · ${selectedBatch.batchCode}`}
           onClose={() => {
             setShowDetailModal(false);
           }}
@@ -3608,7 +3731,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     tone="primary"
                   />
                 ) : null}
-                {selectedBatch.sidhBatchId ? (
+                {selectedBatch.sidhBatchId && !getClosedToLearnersReason(selectedBatch) ? (
                   <BatchActionButton
                     icon={<IconUserPlus className="h-3.5 w-3.5" />}
                     label="Enroll learners"
@@ -3756,7 +3879,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                           </div>
                         </td>
                         <td className="px-3 py-2.5">
-                          {canRemoveCandidate(selectedBatch, candidate.enrollmentStatus) ? (
+                          {canRemoveCandidate(selectedBatch, candidate) ? (
                             <div className="flex justify-end">
                               <BatchActionButton
                                 disabled={removingCandidateId === candidate.candidateId}
@@ -3767,7 +3890,9 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                               />
                             </div>
                           ) : (
-                            <p className="text-right text-xs text-slate-400">Enrolled in SIDH</p>
+                            <p className="text-right text-xs text-slate-400">
+                              {isEnrolledOnSidh(candidate) ? "Enrolled in SIDH" : "Being sent to SIDH"}
+                            </p>
                           )}
                         </td>
                       </tr>
@@ -3879,7 +4004,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                   >
                     <option value="">{enrollmentMode === "bulk" && !bulkCourseId ? "Select course first" : "Select batch"}</option>
                     {(enrollmentMode === "bulk" ? bulkCourseBatches : batches).map((batch) => (
-                      <option key={batch.batchId} value={batch.batchId}>
+                      <option key={batch.batchId} value={batch.batchId} disabled={Boolean(getClosedToLearnersReason(batch))}>
                         {formatBatchOptionLabel(batch)}
                       </option>
                     ))}
@@ -3919,6 +4044,12 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                 </button>
               ) : null}
             </div>
+
+            {enrollmentMode !== "distribute" && assignBatch && getClosedToLearnersReason(assignBatch) ? (
+              <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-900">
+                {getClosedToLearnersReason(assignBatch)?.text}
+              </p>
+            ) : null}
 
             {enrollmentMode === "bulk" && assignBatch ? (
               <div className="grid gap-2 rounded-2xl border border-sky-100 bg-sky-50/60 p-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
@@ -3966,11 +4097,20 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     distributeBatches.map((batch) => {
                       const checked = distributeBatchIds.includes(batch.batchId);
                       const remaining = Math.max(batch.batchSize - batch.candidateCount, 0);
+                      const closed = getClosedToLearnersReason(batch);
                       return (
-                        <label key={batch.batchId} className="flex items-start gap-3 rounded-xl border border-slate-100 px-3 py-2.5 text-sm hover:bg-slate-50">
+                        <label
+                          key={batch.batchId}
+                          className={cn(
+                            "flex items-start gap-3 rounded-xl border border-slate-100 px-3 py-2.5 text-sm hover:bg-slate-50",
+                            closed && !checked && "opacity-60",
+                          )}
+                        >
                           <input
                             type="checkbox"
                             checked={checked}
+                            // A batch that closed after it was picked can still be taken out again.
+                            disabled={Boolean(closed) && !checked}
                             onChange={(event) => {
                               const selected = event.target.checked;
                               setDistributeBatchIds((current) =>
@@ -3988,6 +4128,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                             <span className="block text-xs text-slate-500">
                               {remaining} of {batch.batchSize} remaining
                               {batch.sidhBatchId ? ` · SIDH ${batch.sidhBatchId}` : " · not pushed"}
+                              {closed ? ` · ${closed.label}` : ""}
                               {checked ? ` · fill order ${distributeBatchIds.indexOf(batch.batchId) + 1}` : ""}
                             </span>
                           </span>

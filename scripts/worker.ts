@@ -126,7 +126,7 @@ async function main() {
   const handles = [
     startCandidateSyncWorker(actor, { requestIdPrefix: "worker-candidate" }),
     startBatchSyncWorker(actor, { concurrency: Math.max(1, Math.floor(env.SIDH_PUSH_CONCURRENCY / 2)), requestIdPrefix: "worker-batch" }),
-    startEnrollmentSyncWorker(actor, { concurrency: Math.max(1, Math.floor(env.SIDH_PUSH_CONCURRENCY / 2)), requestIdPrefix: "worker-enrollment" }),
+    startEnrollmentSyncWorker({ concurrency: Math.max(1, Math.floor(env.SIDH_PUSH_CONCURRENCY / 2)) }),
   ];
   const reconciler = startSyncReconciler({ intervalMs: 60_000 });
 

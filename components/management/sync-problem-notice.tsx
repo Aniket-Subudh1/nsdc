@@ -3,6 +3,7 @@
 import { IconAlertTriangle, IconRefresh } from "@tabler/icons-react";
 import { toast } from "sonner";
 
+import { ClientApiError } from "@/lib/client/api";
 import { cleanProblemMessage, explainSyncProblem, type ProblemArea } from "@/lib/sync-problem-guide";
 import { cn } from "@/lib/utils";
 
@@ -69,8 +70,8 @@ export function SyncProblemNotice({ area, className, code, message, variant = "b
  * Shows an error as a toast. Errors NSDC_SIDH sent that the guide recognises get the plain
  * explanation and what to do, with the original text underneath; anything else is shown as it is.
  */
-export function toastSyncProblem(message: string, area?: ProblemArea) {
-  const explanation = explainSyncProblem({ area, message }, { fallback: false });
+export function toastSyncProblem(message: string, area?: ProblemArea, code?: string | null) {
+  const explanation = explainSyncProblem({ area, code, message }, { fallback: false });
   if (!explanation) {
     toast.error(message);
     return;
@@ -80,4 +81,9 @@ export function toastSyncProblem(message: string, area?: ProblemArea) {
     description: explanation.quotesMessage ? explanation.fix : `${explanation.fix} Details: ${cleanProblemMessage(message)}`,
     duration: 15000,
   });
+}
+
+/** The same for a failed request: the server also names the problem, which explains it better than its text. */
+export function toastApiProblem(error: unknown, fallback: string, area?: ProblemArea) {
+  toastSyncProblem(error instanceof ClientApiError ? error.message : fallback, area, error instanceof ClientApiError ? error.code : null);
 }

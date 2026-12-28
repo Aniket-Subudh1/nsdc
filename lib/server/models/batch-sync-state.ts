@@ -1,5 +1,7 @@
 import mongoose, { type InferSchemaType, type Model } from "mongoose";
 
+import { PUSH_OUTCOMES } from "@/lib/server/push-attempts";
+
 const batchSyncAttemptSchema = new mongoose.Schema(
   {
     attemptId: {
@@ -32,6 +34,12 @@ const batchSyncAttemptSchema = new mongoose.Schema(
     retryable: {
       type: Boolean,
       default: false,
+    },
+    /** What became of it at SIDH; see lib/server/push-attempts.ts. */
+    outcome: {
+      type: String,
+      enum: [...PUSH_OUTCOMES, null],
+      default: null,
     },
     remoteId: {
       type: String,

@@ -72,8 +72,12 @@ const envSchema = z.object({
   SIDH_PUSH_CONCURRENCY: z.coerce.number().int().positive().max(64).default(5),
   SIDH_RATE_LIMIT_PER_SEC: z.coerce.number().int().positive().max(200).default(10),
   SIDH_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(20_000),
+  // Enrollment and assessment send a whole batch in one call. SIDH needs 6 to 17 s for 80 learners.
+  SIDH_LONG_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(240_000),
   SIDH_MAX_ATTEMPTS: z.coerce.number().int().positive().max(20).default(6),
   SIDH_LEASE_TTL_MS: z.coerce.number().int().positive().default(120_000),
+  // Must be well above SIDH_LONG_REQUEST_TIMEOUT_MS, or a running enrollment would be started twice.
+  SIDH_ENROLLMENT_LEASE_TTL_MS: z.coerce.number().int().positive().default(600_000),
   SIDH_TXN_RETENTION_DAYS: z.coerce.number().int().positive().default(90),
   WORKER_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(2_000),
   WORKER_BATCH_LIMIT: z.coerce.number().int().positive().max(500).default(25),

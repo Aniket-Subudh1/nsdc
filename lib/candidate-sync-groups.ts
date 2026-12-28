@@ -31,11 +31,6 @@ export function isCandidateSyncGroupFilter(value: string): value is CandidateSyn
   return (CANDIDATE_SYNC_GROUP_FILTERS as readonly string[]).includes(value);
 }
 
-/** Mongo conditions for learners with no training status yet. */
-export function buildNotStartedTrainingFilter() {
-  return [{ trainingStatus: null }, { trainingStatus: { $exists: false } }, { trainingStatus: "" }];
-}
-
 /**
  * Adds the sync-status part of a learner list filter.
  * "ready_to_send" follows the rule the learner list uses for its "Ready to send" label.
@@ -65,18 +60,4 @@ export function applyCandidateSyncStatusFilter(
   }
 
   filter["syncState.status"] = value;
-}
-
-/** Adds the training-status part of a learner list filter. */
-export function applyCandidateTrainingStatusFilter(
-  filter: Record<string, unknown>,
-  andConditions: Array<Record<string, unknown>>,
-  value: CandidateTrainingStatusFilter,
-) {
-  if (value === "not_started") {
-    andConditions.push({ $or: buildNotStartedTrainingFilter() });
-    return;
-  }
-
-  andConditions.push({ trainingStatus: value });
 }

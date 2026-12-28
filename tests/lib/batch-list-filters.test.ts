@@ -1,15 +1,16 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  type BatchListFilterable,
   batchNeedsAttention,
   countActiveBatchListFilters,
   describeEnrollmentProgress,
   EMPTY_BATCH_LIST_FILTERS,
+  getClosedToLearnersReason,
   hasUpcomingAssessment,
   isTrulySynced,
   matchesBatchListFilters,
   parseBatchListFilters,
-  type BatchListFilterable,
 } from "@/lib/batch-list-filters";
 
 function makeBatch(overrides: Partial<BatchListFilterable> = {}): BatchListFilterable {
@@ -141,5 +142,34 @@ describe("describeEnrollmentProgress", () => {
   it("reports learners still waiting or not yet enrolled", () => {
     expect(describeEnrollmentProgress(makeBatch({ enrollmentCounts: { queued: 5, synced: 75 } }))).toEqual({ label: "5 waiting to enroll", tone: "sky" });
     expect(describeEnrollmentProgress(makeBatch({ enrollmentCounts: { not_enrolled: 30 } }))).toEqual({ label: "30 not enrolled yet", tone: "slate" });
+  });
+});
+
+describe("batches closed to new learners", () => {
+  const open = {
+    batchSize: 80,
+    candidateCount: 40,
+    enrollmentCounts: { not_enrolled: 40 },
+    status: "ready",
+    syncState: { batchSync: { status: "synced" }, enrollmentSync: { nextRunAt: null, status: "not_synced" } },
+  };
+
+  it("stays open while there are seats and SIDH has nobody yet", () => {
+    expect(getClosedToLearnersReason(open)).toBeNull();
+    // Waiting for the batch itself to exist on SIDH: nothing is being sent.
+    expect(
+      getClosedToLearnersReason({ ...open, syncState: { ...open.syncState, enrollmentSync: { nextRunAt: null, status: "queued" } } }),
+    ).toBeNull();
+  });
+
+  it.each([
+    ["enrolled on SIDH", { enrollmentCounts: { manual_review: 1, synced: 79 } }],
+    ["full", { candidateCount: 80 }],
+    ["cancelled", { status: "cancelled" }],
+    ["cancelled", { syncState: { ...open.syncState, batchSync: { remoteStatus: "cancelled", status: "synced" } } }],
+    ["being sent to SIDH", { syncState: { ...open.syncState, enrollmentSync: { nextRunAt: null, status: "processing" } } }],
+    ["being sent to SIDH", { syncState: { ...open.syncState, enrollmentSync: { nextRunAt: "2026-12-28T10:00:00.000Z", status: "queued" } } }],
+  ])("is closed: %s", (label, change) => {
+    expect(getClosedToLearnersReason({ ...open, ...change })?.label).toBe(label);
   });
 });

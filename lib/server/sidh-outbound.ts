@@ -39,17 +39,27 @@ export function normalizeBatchCreationPayload(payload: BatchCreationPayload): Ba
   };
 }
 
+/** SIDH takes only these. Anything else must stop the submission: it can never be corrected there. */
 function toSidhTrainingStatus(value: string) {
-  const normalized = value.trim().toLowerCase();
-  if (normalized === "dropout") {
-    return "Dropout";
+  switch (value.trim().toLowerCase()) {
+    case "completed":
+      return "Completed";
+    case "dropout":
+      return "Dropout";
+    default:
+      throw new Error(`"${value}" is not a training status SIDH accepts`);
   }
-
-  return "Completed";
 }
 
 function toSidhAssessmentStatus(value: string) {
-  return value.trim().toLowerCase() === "fail" ? "Fail" : "Pass";
+  switch (value.trim().toLowerCase()) {
+    case "pass":
+      return "Pass";
+    case "fail":
+      return "Fail";
+    default:
+      throw new Error(`"${value}" is not an assessment result SIDH accepts`);
+  }
 }
 
 export function normalizeTrainingAssessmentPayload(payload: TrainingAssessmentPayload): TrainingAssessmentPayload {

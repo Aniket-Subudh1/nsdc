@@ -11,10 +11,13 @@ export type ApiEnvelope<T> = {
 };
 
 export class ClientApiError extends Error {
+  /** The server's name for the problem, for example SIDH_BATCH_CREATE_UNCONFIRMED. */
+  code: string | null;
   status: number;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, code: string | null = null) {
     super(message);
+    this.code = code;
     this.status = status;
   }
 }
@@ -65,7 +68,7 @@ export async function apiFetch<T>(input: RequestInfo | URL, init?: RequestInit):
   }
 
   if (!response.ok || !payload.success) {
-    throw new ClientApiError(formatApiErrorMessage(payload, "Request failed"), response.status);
+    throw new ClientApiError(formatApiErrorMessage(payload, "Request failed"), response.status, payload.errorCode ?? null);
   }
 
   return payload.data;

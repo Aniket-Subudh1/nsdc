@@ -1,5 +1,6 @@
 import { handleRoute } from "@/lib/server/http";
-import { getBatchStatus, refreshBatchSidhLifecycleStatus } from "@/lib/server/services/batches";
+import { refreshBatchSidhLifecycleStatus } from "@/lib/server/services/batch-assessment";
+import { getBatchStatus } from "@/lib/server/services/batches";
 import { requireAuth } from "@/lib/server/services/session";
 
 export const runtime = "nodejs";

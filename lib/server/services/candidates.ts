@@ -35,7 +35,8 @@ import {
 import { writeAuditLog } from "@/lib/server/services/audit";
 import { applyBatchEnrollmentEligibilityFilters } from "@/lib/server/services/batch-enrollment-jobs";
 import { applyCompletedCourseEligibility } from "@/lib/server/services/completed-course-learners";
-import { applyCandidateSyncStatusFilter, applyCandidateTrainingStatusFilter } from "@/lib/candidate-sync-groups";
+import { buildTrainingProgressCondition, loadTrainingProgressIds } from "@/lib/server/services/training-progress";
+import { applyCandidateSyncStatusFilter } from "@/lib/candidate-sync-groups";
 import { notifyCandidateSyncQueue } from "@/lib/server/services/candidate-sync-worker";
 import { listLearnerProgramNames } from "@/lib/server/services/learner-programs";
 import { writeSyncEvent } from "@/lib/server/services/sync-events";
@@ -1606,7 +1607,7 @@ async function buildCandidateListFilter(actor: AuthSession, query: CandidateExpo
   }
 
   if (query.trainingStatus) {
-    applyCandidateTrainingStatusFilter(filter, andConditions, query.trainingStatus);
+    andConditions.push(buildTrainingProgressCondition(query.trainingStatus, await loadTrainingProgressIds()));
   }
 
   if (query.duplicateSidhId === "only") {

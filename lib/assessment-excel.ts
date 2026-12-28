@@ -1,3 +1,5 @@
+import { type AssessmentEntry, readWholePercentage } from "@/lib/assessment-entry";
+
 export const ASSESSMENT_EXCEL_HEADERS = [
   "Candidate ID",
   "SIDH Candidate ID",
@@ -13,64 +15,32 @@ export const ASSESSMENT_EXCEL_HEADERS = [
 
 export type AssessmentExcelHeader = (typeof ASSESSMENT_EXCEL_HEADERS)[number];
 
+/** Without these columns a file cannot be read; the others may be left out. */
+const REQUIRED_HEADERS: AssessmentExcelHeader[] = ["Training status", "Attendance %", "Result", "Score %", "Certified"];
+
 export type AssessmentExcelRow = {
-  attendance: number;
   candidateId: string;
-  certificateName: string;
-  certified: boolean;
-  grade: string;
+  entry: AssessmentEntry;
   learnerName: string;
-  result: "Pass" | "Fail";
-  score: number;
+  /** What is wrong with this row, in words. The cell concerned is left blank, never guessed. */
+  problems: string[];
+  rowNumber: number;
   sidhCandidateId: string;
-  trainingStatus: "completed" | "ongoing" | "dropout";
 };
 
-export type AssessmentExcelApplyRow = {
+export type AssessmentExcelLearner = {
   candidateId: string;
-  eligibleForAssessment: boolean;
+  candidateName: string | null;
+  entry: AssessmentEntry;
   sidhCandidateId: string | null;
-  assessmentDetails: {
-    assessmentPercentage: number;
-    assessmentStatus: string;
-    grade: string;
-  };
-  certificationDetails: {
-    certificationName: string;
-    isCertified: boolean;
-  };
-  trainingDetails: {
-    attendance: number;
-    trainingStatus: string;
-  };
 };
 
-export type AssessmentExcelApplyResult<T extends AssessmentExcelApplyRow> = {
+export type AssessmentExcelApplyResult<T extends AssessmentExcelLearner> = {
   applied: number;
-  invalid: number;
+  /** One line per problem, each naming the Excel row and the learner. */
+  problems: string[];
   rows: T[];
-  unmatched: number;
 };
-
-export function defaultAssessmentScores(isDropout: boolean) {
-  if (isDropout) {
-    return {
-      attendance: 0,
-      certified: false,
-      grade: "D",
-      result: "Fail" as const,
-      score: 0,
-    };
-  }
-
-  return {
-    attendance: 100,
-    certified: true,
-    grade: "A",
-    result: "Pass" as const,
-    score: 100,
-  };
-}
 
 export function extractSidhResponseMessage(responseBody: unknown) {
   if (typeof responseBody === "string" && responseBody.trim()) {
@@ -111,143 +81,103 @@ function normalizeHeader(value: string) {
   return value.trim().toLowerCase().replace(/[%]/g, " percent ").replace(/[^a-z0-9]+/g, "");
 }
 
-function parsePercentage(value: unknown) {
-  const parsed = Number(String(value ?? "").replace(/%/g, "").trim());
-  if (!Number.isFinite(parsed)) {
-    return null;
+function readCell<Value extends string>(text: string, label: string, options: Record<string, Value>, problems: string[], expected: string): Value | "" {
+  if (!text) {
+    return "";
   }
-  return Math.min(100, Math.max(0, Math.round(parsed)));
+  const value = options[text.toLowerCase().replace(/[\s_-]+/g, "")];
+  if (value === undefined) {
+    problems.push(`${label} "${text}" is not ${expected}`);
+    return "";
+  }
+  return value;
 }
 
-function parseTrainingStatus(value: unknown): AssessmentExcelRow["trainingStatus"] | null {
-  const normalized = String(value ?? "").trim().toLowerCase();
-  if (normalized === "completed" || normalized === "complete") {
-    return "completed";
+function readPercentageCell(text: string, label: string, problems: string[]) {
+  const value = text.replace(/%$/, "").trim();
+  if (!value) {
+    return "";
   }
-  if (normalized === "ongoing" || normalized === "inprogress" || normalized === "in progress") {
-    return "ongoing";
+  if (readWholePercentage(value) === null) {
+    problems.push(`${label} "${text}" must be a whole number from 0 to 100`);
+    return "";
   }
-  if (normalized === "dropout" || normalized === "drop out") {
-    return "dropout";
-  }
-  return null;
+  return String(Number(value));
 }
 
-function parseResult(value: unknown): AssessmentExcelRow["result"] | null {
-  const normalized = String(value ?? "").trim().toLowerCase();
-  if (normalized === "pass" || normalized === "passed") {
-    return "Pass";
-  }
-  if (normalized === "fail" || normalized === "failed") {
-    return "Fail";
-  }
-  return null;
-}
+const TRAINING_STATUSES = { complete: "completed", completed: "completed", dropout: "dropout", droppedout: "dropout" } as const;
+const RESULTS = { fail: "Fail", failed: "Fail", pass: "Pass", passed: "Pass" } as const;
+const YES_NO = { n: "no", no: "no", y: "yes", yes: "yes" } as const;
 
-function parseCertified(value: unknown) {
-  const normalized = String(value ?? "").trim().toLowerCase();
-  if (["yes", "true", "1", "y", "certified"].includes(normalized)) {
-    return true;
+/** Reads the rows of an assessment sheet. Blank cells stay blank; anything not understood is named. */
+export function parseAssessmentExcelObjects(rows: Array<Record<string, unknown>>, firstRowNumber = 2): AssessmentExcelRow[] {
+  const headers = new Set(rows.flatMap((row) => Object.keys(row)).map(normalizeHeader));
+  const missing = rows.length > 0 ? REQUIRED_HEADERS.filter((header) => !headers.has(normalizeHeader(header))) : [];
+  if (missing.length > 0) {
+    throw new Error(`The file has no column ${missing.map((header) => `"${header}"`).join(", ")}. Download the Excel from this page and fill that one in.`);
   }
-  if (["no", "false", "0", "n"].includes(normalized)) {
-    return false;
-  }
-  return null;
-}
 
-export function parseAssessmentExcelObjects(rows: Array<Record<string, unknown>>): AssessmentExcelRow[] {
-  return rows.map((row) => {
-    const lookup = new Map<string, unknown>();
-    for (const [key, value] of Object.entries(row)) {
-      lookup.set(normalizeHeader(key), value);
-    }
-
-    const get = (...keys: string[]) => {
-      for (const key of keys) {
-        if (lookup.has(key)) {
-          return lookup.get(key);
-        }
-      }
-      return "";
-    };
+  return rows.map((row, index) => {
+    const cells = new Map(Object.entries(row).map(([key, value]) => [normalizeHeader(key), String(value ?? "").trim()]));
+    const get = (header: AssessmentExcelHeader) => cells.get(normalizeHeader(header)) ?? "";
+    const problems: string[] = [];
 
     return {
-      attendance: parsePercentage(get("attendancepercent", "attendance")) ?? 100,
-      candidateId: String(get("candidateid") ?? "").trim(),
-      certificateName: String(get("certificatename") ?? "").trim(),
-      certified: parseCertified(get("certified")) ?? true,
-      grade: String(get("grade") ?? "").trim() || "A",
-      learnerName: String(get("learnername") ?? "").trim(),
-      result: parseResult(get("result", "assessmentstatus")) ?? "Pass",
-      score: parsePercentage(get("scorepercent", "assessmentpercent", "score")) ?? 100,
-      sidhCandidateId: String(get("sidhcandidateid") ?? "").trim(),
-      trainingStatus: parseTrainingStatus(get("trainingstatus")) ?? "completed",
+      candidateId: get("Candidate ID"),
+      entry: {
+        attendance: readPercentageCell(get("Attendance %"), "Attendance", problems),
+        certificateName: get("Certificate name"),
+        certified: readCell(get("Certified"), "Certified", YES_NO, problems, "Yes or No"),
+        grade: get("Grade"),
+        result: readCell(get("Result"), "Result", RESULTS, problems, "Pass or Fail"),
+        score: readPercentageCell(get("Score %"), "Score", problems),
+        trainingStatus: readCell(get("Training status"), "Training status", TRAINING_STATUSES, problems, "completed or dropout"),
+      },
+      learnerName: get("Learner name"),
+      problems,
+      rowNumber: firstRowNumber + index,
+      sidhCandidateId: get("SIDH Candidate ID"),
     };
   });
 }
 
-export function applyAssessmentExcelRows<T extends AssessmentExcelApplyRow>(
-  currentRows: T[],
-  excelRows: AssessmentExcelRow[],
-): AssessmentExcelApplyResult<T> {
-  const byCandidateId = new Map(currentRows.map((row) => [row.candidateId.trim().toLowerCase(), row.candidateId]));
-  const bySidhId = new Map(
-    currentRows
-      .filter((row) => row.sidhCandidateId)
-      .map((row) => [row.sidhCandidateId!.trim().toLowerCase(), row.candidateId]),
-  );
-
-  let applied = 0;
-  let unmatched = 0;
-  let invalid = 0;
+/** Puts the sheet's values on the learners they belong to, and says which rows could not be used. */
+export function applyAssessmentExcelRows<T extends AssessmentExcelLearner>(learners: T[], excelRows: AssessmentExcelRow[]): AssessmentExcelApplyResult<T> {
+  const byCandidateId = new Map(learners.map((learner) => [learner.candidateId.toLowerCase(), learner]));
+  const bySidhId = new Map(learners.filter((learner) => learner.sidhCandidateId).map((learner) => [learner.sidhCandidateId!.toLowerCase(), learner]));
   const updates = new Map<string, AssessmentExcelRow>();
+  const problems: string[] = [];
 
-  for (const excelRow of excelRows) {
-    const matchedId =
-      (excelRow.candidateId ? byCandidateId.get(excelRow.candidateId.toLowerCase()) : undefined) ??
-      (excelRow.sidhCandidateId ? bySidhId.get(excelRow.sidhCandidateId.toLowerCase()) : undefined);
+  for (const row of excelRows) {
+    const name = row.learnerName || row.sidhCandidateId || row.candidateId || "no learner ID";
+    const label = `Row ${row.rowNumber} (${name})`;
+    const byId = row.candidateId ? byCandidateId.get(row.candidateId.toLowerCase()) : undefined;
+    const bySidh = row.sidhCandidateId ? bySidhId.get(row.sidhCandidateId.toLowerCase()) : undefined;
+    const learner = byId ?? bySidh;
 
-    if (!matchedId) {
-      unmatched += 1;
+    if (!learner) {
+      problems.push(`${label}: this learner is not enrolled in this batch, so the row was not used`);
       continue;
     }
-
-    if (excelRow.attendance < 0 || excelRow.score < 0) {
-      invalid += 1;
+    // Both IDs are given but belong to different people, or one of them to nobody here.
+    if ((row.candidateId && row.sidhCandidateId && byId !== bySidh)) {
+      problems.push(`${label}: Candidate ID and SIDH Candidate ID do not belong to the same learner, so the row was not used`);
       continue;
     }
-
-    updates.set(matchedId, excelRow);
+    if (updates.has(learner.candidateId)) {
+      problems.push(`${label}: this learner is already in row ${updates.get(learner.candidateId)!.rowNumber}, so the row was not used`);
+      continue;
+    }
+    updates.set(learner.candidateId, row);
+    problems.push(...row.problems.map((problem) => `${label}: ${problem}`));
   }
 
-  const rows = currentRows.map((row) => {
-    const excelRow = updates.get(row.candidateId);
-    if (!excelRow) {
-      return row;
-    }
-
-    applied += 1;
-    const isDropout = excelRow.trainingStatus === "dropout";
-    return {
-      ...row,
-      eligibleForAssessment: !isDropout,
-      assessmentDetails: {
-        ...row.assessmentDetails,
-        assessmentPercentage: excelRow.score,
-        assessmentStatus: excelRow.result,
-        grade: excelRow.grade || (excelRow.score >= 80 ? "A" : excelRow.score >= 60 ? "B" : excelRow.score >= 40 ? "C" : "D"),
-      },
-      certificationDetails: {
-        ...row.certificationDetails,
-        certificationName: excelRow.certificateName || row.certificationDetails.certificationName,
-        isCertified: excelRow.result === "Pass" ? excelRow.certified : false,
-      },
-      trainingDetails: {
-        attendance: excelRow.attendance,
-        trainingStatus: excelRow.trainingStatus,
-      },
-    };
-  });
-
-  return { applied, invalid, rows, unmatched };
+  return {
+    applied: updates.size,
+    problems,
+    rows: learners.map((learner) => {
+      const row = updates.get(learner.candidateId);
+      return row ? { ...learner, entry: { ...row.entry, certificateName: row.entry.certificateName || learner.entry.certificateName } } : learner;
+    }),
+  };
 }

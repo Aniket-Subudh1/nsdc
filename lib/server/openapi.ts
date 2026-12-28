@@ -31,6 +31,10 @@ const ref = (name: string) => ({
   $ref: `#/components/schemas/${name}`,
 });
 
+/** Optional filters of a list or report. The first of a paged overview, `section`, is required. */
+const queryParameters = (names: string[]) =>
+  names.map((name) => ({ name, in: "query", required: name === "section", schema: { type: ["page", "pageSize"].includes(name) ? "integer" : "string" } }));
+
 export function getOpenApiDocument() {
   return {
     openapi: "3.0.3",
@@ -1303,8 +1307,10 @@ export function getOpenApiDocument() {
         },
         BatchSyncStateView: {
           type: "object",
-          required: ["status", "retryCount", "lastJobId", "lastFailureCode", "lastFailureMessage", "lastSuccessAt", "lastAttemptAt", "remoteStatus", "requestFingerprint", "attempts"],
+          required: ["status", "retryCount", "lastJobId", "lastFailureCode", "lastFailureMessage", "lastSuccessAt", "lastAttemptAt", "mayBeOnSidh", "nextRunAt", "remoteStatus", "requestFingerprint", "attempts"],
           properties: {
+            mayBeOnSidh: { type: "boolean", description: "SIDH gave no clear answer to an earlier try, so it may already have this. The batch or its learner list must not be changed until that is settled." },
+            nextRunAt: { type: "string", nullable: true, format: "date-time", description: "When the server sends or tries it next. Null when nothing is waiting." },
             status: { type: "string", enum: ["not_synced", "queued", "processing", "synced", "failed", "manual_review", "cancelled"] },
             retryCount: { type: "integer", minimum: 0 },
             lastJobId: { type: "string", nullable: true },
@@ -1432,6 +1438,11 @@ export function getOpenApiDocument() {
         BatchSyncRequest: {
           type: "object",
           properties: {
+            confirmedNotOnSidh: {
+              type: "boolean",
+              default: false,
+              description: "Needed when SIDH gave no clear answer to an earlier push: someone looked at the NSDC_SIDH portal and the batch is not there.",
+            },
             forceResync: { type: "boolean", default: false },
           },
         },
@@ -1566,7 +1577,7 @@ export function getOpenApiDocument() {
           type: "object",
           required: ["trainingStatus", "attendance"],
           properties: {
-            trainingStatus: { type: "string", example: "completed" },
+            trainingStatus: { type: "string", enum: ["completed", "dropout"] },
             attendance: { type: "integer", minimum: 0, maximum: 100 },
           },
         },
@@ -1574,7 +1585,7 @@ export function getOpenApiDocument() {
           type: "object",
           required: ["assessmentStatus", "assessmentPercentage", "assessmentDataUploadedOn", "assessmentAgency", "assessorID", "assessorName"],
           properties: {
-            assessmentStatus: { type: "string", example: "Pass" },
+            assessmentStatus: { type: "string", enum: ["Pass", "Fail"] },
             assessmentPercentage: { type: "integer", minimum: 0, maximum: 100 },
             grade: { type: "string" },
             assessmentDataUploadedOn: { type: "string", example: "2026-02-05" },
@@ -1607,8 +1618,36 @@ export function getOpenApiDocument() {
           type: "object",
           required: ["candidates"],
           properties: {
-            batchId: { oneOf: [{ type: "string" }, { type: "integer" }] },
-            candidates: { type: "array", minItems: 1, items: ref("TrainingAssessmentCandidate") },
+            batchId: {
+              oneOf: [{ type: "string" }, { type: "integer" }],
+              description: "Optional check only. The server uses the SIDH ID of the batch in the path and refuses a different one.",
+            },
+            candidates: {
+              type: "array",
+              minItems: 1,
+              items: ref("TrainingAssessmentCandidate"),
+              description: "Every learner enrolled on SIDH, each exactly once. SIDH takes one assessment per batch.",
+            },
+          },
+        },
+        AssessmentSubmissionResult: {
+          type: "object",
+          required: ["learnerCount", "message", "submittedAt"],
+          properties: {
+            learnerCount: { type: "integer", minimum: 1 },
+            message: { type: "string", description: "What SIDH answered" },
+            submittedAt: { type: "string", format: "date-time" },
+          },
+        },
+        AssessmentSubmission: {
+          type: "object",
+          required: ["status", "message", "requestedAt", "finishedAt", "learners"],
+          properties: {
+            status: { type: "string", enum: ["sending", "accepted", "refused", "unconfirmed"] },
+            message: { type: "string", nullable: true },
+            requestedAt: { type: "string", format: "date-time" },
+            finishedAt: { type: "string", nullable: true, format: "date-time" },
+            learners: { type: "array", items: { type: "object", additionalProperties: true } },
           },
         },
         CertificateGenerationRequest: {
@@ -1714,8 +1753,10 @@ export function getOpenApiDocument() {
         },
         AttendanceSummary: {
           type: "object",
-          required: ["batchId", "assessmentEligibilityThreshold", "totalSessions", "dailySessions", "candidates"],
+          required: ["batchId", "assessmentEligibilityThreshold", "totalSessions", "dailySessions", "candidates", "assessment", "sidhStage"],
           properties: {
+            assessment: { allOf: [ref("AssessmentSubmission")], nullable: true, description: "The assessment SIDH accepted, or else the latest one sent" },
+            sidhStage: { type: "string", nullable: true, enum: ["active", "assessed", "certified", "cancelled"] },
             batchId: { type: "string" },
             assessmentEligibilityThreshold: { type: "integer", minimum: 0, maximum: 100 },
             totalSessions: { type: "integer", minimum: 0 },
@@ -2383,6 +2424,27 @@ export function getOpenApiDocument() {
           },
         },
       },
+      "/masters/courses/exports": {
+        get: {
+          tags: ["Masters"],
+          summary: "Download the courses matching the list filters as Excel",
+          security: [{ cookieAuth: [] }],
+          parameters: queryParameters(["search", "status", "sectorId", "programId", "approvalStatus", "validOn"]),
+          responses: {
+            200: {
+              description: "Excel course list",
+              content: {
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+                  schema: { type: "string", format: "binary" },
+                },
+              },
+            },
+            400: errorResponse("Validation failed"),
+            401: errorResponse("Authentication required"),
+            403: errorResponse("Forbidden"),
+          },
+        },
+      },
       "/masters/courses/{courseId}": {
         patch: {
           tags: ["Masters"],
@@ -2443,6 +2505,18 @@ export function getOpenApiDocument() {
                 },
               },
             },
+            401: errorResponse("Authentication required"),
+            403: errorResponse("Forbidden"),
+          },
+        },
+      },
+      "/masters/courses/imports/template/options": {
+        get: {
+          tags: ["Masters"],
+          summary: "List the values the course import template offers",
+          security: [{ cookieAuth: [] }],
+          responses: {
+            200: successResponse("Course import template options loaded", { type: "object", additionalProperties: true }),
             401: errorResponse("Authentication required"),
             403: errorResponse("Forbidden"),
           },
@@ -2575,6 +2649,48 @@ export function getOpenApiDocument() {
           security: [{ cookieAuth: [] }],
           responses: {
             200: successResponse("Dashboard summary loaded", { type: "object", additionalProperties: true }),
+            401: errorResponse("Authentication required"),
+            403: errorResponse("Forbidden"),
+          },
+        },
+      },
+      "/dashboard/center-overview": {
+        get: {
+          tags: ["Dashboard"],
+          summary: "Get one page of a training center's sectors, courses or batches",
+          security: [{ cookieAuth: [] }],
+          parameters: queryParameters(["section", "page", "pageSize", "search", "status"]),
+          responses: {
+            200: successResponse("Center overview section loaded", { type: "object", additionalProperties: true }),
+            400: errorResponse("Validation failed"),
+            401: errorResponse("Authentication required"),
+            403: errorResponse("Forbidden"),
+          },
+        },
+      },
+      "/dashboard/platform-overview": {
+        get: {
+          tags: ["Dashboard"],
+          summary: "Get one page of the centers, sectors, courses, batches or activity across the platform",
+          security: [{ cookieAuth: [] }],
+          parameters: queryParameters(["section", "page", "pageSize", "search", "status", "entityType", "centerId"]),
+          responses: {
+            200: successResponse("Platform overview section loaded", { type: "object", additionalProperties: true }),
+            400: errorResponse("Validation failed"),
+            401: errorResponse("Authentication required"),
+            403: errorResponse("Forbidden"),
+          },
+        },
+      },
+      "/dashboard/enrollment-analytics": {
+        get: {
+          tags: ["Dashboard"],
+          summary: "Get enrollment figures by year, district, sector, program and center",
+          security: [{ cookieAuth: [] }],
+          parameters: queryParameters(["financialYear", "district", "sectorId", "programId", "centerId"]),
+          responses: {
+            200: successResponse("Enrollment analytics loaded", { type: "object", additionalProperties: true }),
+            400: errorResponse("Validation failed"),
             401: errorResponse("Authentication required"),
             403: errorResponse("Forbidden"),
           },
@@ -2715,6 +2831,27 @@ export function getOpenApiDocument() {
           },
         },
       },
+      "/candidates/exports": {
+        get: {
+          tags: ["Candidates"],
+          summary: "Download the learners matching the list filters as Excel",
+          security: [{ cookieAuth: [] }],
+          parameters: queryParameters(["search", "programId", "centerId", "referenceCourseId", "referenceSectorName", "state", "district", "gender", "syncStatus", "trainingStatus", "duplicateSidhId", "registrationMode", "eligibleForBatchId", "completedCourse", "registeredFrom", "registeredTo"]),
+          responses: {
+            200: {
+              description: "Excel learner list",
+              content: {
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+                  schema: { type: "string", format: "binary" },
+                },
+              },
+            },
+            400: errorResponse("Validation failed"),
+            401: errorResponse("Authentication required"),
+            403: errorResponse("Forbidden"),
+          },
+        },
+      },
       "/candidates/link-existing-sidh": {
         post: {
           tags: ["Candidates"],
@@ -2845,6 +2982,18 @@ export function getOpenApiDocument() {
                 },
               },
             },
+            401: errorResponse("Authentication required"),
+            403: errorResponse("Forbidden"),
+          },
+        },
+      },
+      "/candidates/imports/template/options": {
+        get: {
+          tags: ["Candidates"],
+          summary: "List the sectors, courses and centers the import template offers",
+          security: [{ cookieAuth: [] }],
+          responses: {
+            200: successResponse("Candidate import template options loaded", { type: "object", additionalProperties: true }),
             401: errorResponse("Authentication required"),
             403: errorResponse("Forbidden"),
           },
@@ -3026,13 +3175,22 @@ export function getOpenApiDocument() {
           tags: ["Batches"],
           summary: "Delete an unpushed batch and its learner assignments",
           security: [{ cookieAuth: [] }],
-          parameters: [{ $ref: "#/components/parameters/BatchId" }],
+          parameters: [
+            { $ref: "#/components/parameters/BatchId" },
+            {
+              name: "confirmedNotOnSidh",
+              in: "query",
+              required: false,
+              schema: { type: "boolean", default: false },
+              description: "Needed when SIDH gave no clear answer to a push: someone looked at the NSDC_SIDH portal and the batch is not there.",
+            },
+          ],
           responses: {
             200: successResponse("Batch deleted successfully", { type: "object", additionalProperties: true }),
             401: errorResponse("Authentication required"),
             403: errorResponse("Forbidden"),
             404: errorResponse("Batch not found"),
-            409: errorResponse("Batch cannot be deleted after SIDH sync"),
+            409: errorResponse("Batch is on SIDH, is being sent there, or may be there and nobody has checked"),
           },
         },
       },
@@ -3052,7 +3210,7 @@ export function getOpenApiDocument() {
             401: errorResponse("Authentication required"),
             403: errorResponse("Forbidden"),
             404: errorResponse("Batch not found"),
-            409: errorResponse("Candidate overlap or batch size limit exceeded"),
+            409: errorResponse("Candidate overlap, batch full or cancelled, already enrolled on SIDH, being sent, or SIDH's last answer was unclear"),
           },
         },
         delete: {
@@ -3065,6 +3223,7 @@ export function getOpenApiDocument() {
             401: errorResponse("Authentication required"),
             403: errorResponse("Forbidden"),
             404: errorResponse("Batch not found"),
+            409: errorResponse("The list is being sent to SIDH, or SIDH's last answer was unclear"),
           },
         },
       },
@@ -3079,6 +3238,7 @@ export function getOpenApiDocument() {
             401: errorResponse("Authentication required"),
             403: errorResponse("Forbidden"),
             404: errorResponse("Batch or batch candidate not found"),
+            409: errorResponse("Learner is enrolled on SIDH, the list is being sent, or SIDH's last answer was unclear"),
           },
         },
       },
@@ -3098,6 +3258,31 @@ export function getOpenApiDocument() {
             401: errorResponse("Authentication required"),
             403: errorResponse("Forbidden"),
             404: errorResponse("Batch not found"),
+            409: errorResponse("SIDH may already have this batch; look at the portal and send confirmedNotOnSidh"),
+          },
+        },
+      },
+      "/batches/{batchId}/link-sidh": {
+        post: {
+          tags: ["Batches"],
+          summary: "Connect a batch to one that already exists on SIDH, without creating it",
+          security: [{ cookieAuth: [] }],
+          parameters: [{ $ref: "#/components/parameters/BatchId" }],
+          requestBody: {
+            required: true,
+            content: jsonContent({
+              type: "object",
+              required: ["sidhBatchId"],
+              properties: { sidhBatchId: { oneOf: [{ type: "string" }, { type: "integer" }], example: 4049550 } },
+            }),
+          },
+          responses: {
+            200: successResponse("Batch linked to existing SIDH batch", ref("BatchStatus")),
+            400: errorResponse("Not a SIDH batch number, or the batch is not sync-eligible"),
+            401: errorResponse("Authentication required"),
+            403: errorResponse("Forbidden"),
+            404: errorResponse("Batch not found"),
+            409: errorResponse("Another batch has this ID, this batch has a different one, or it is being sent"),
           },
         },
       },
@@ -3360,7 +3545,7 @@ export function getOpenApiDocument() {
         },
         post: {
           tags: ["Batches"],
-          summary: "Refresh SIDH lifecycle status from local SIDH transaction history",
+          summary: "Bring the SIDH stage up to date with every answer SIDH has given; it only moves forward",
           security: [{ cookieAuth: [] }],
           parameters: [{ $ref: "#/components/parameters/BatchId" }],
           responses: {
@@ -3382,11 +3567,12 @@ export function getOpenApiDocument() {
             content: jsonContent(ref("TrainingAssessmentSubmissionRequest")),
           },
           responses: {
-            200: successResponse("Training and assessment data submitted to SIDH", ref("SidhOperationResult")),
-            400: errorResponse("Validation failed"),
+            200: successResponse("Training and assessment data submitted to SIDH", ref("AssessmentSubmissionResult")),
+            400: errorResponse("Values are missing or a learner is missing, unknown or repeated; nothing was sent"),
             401: errorResponse("Authentication required"),
             403: errorResponse("Forbidden"),
-            409: errorResponse("Remote SIDH state rejected the submission"),
+            409: errorResponse("Already assessed, cancelled, being sent, or linked to another SIDH batch"),
+            502: errorResponse("SIDH gave no clear answer, so it may or may not have saved the assessment"),
           },
         },
       },

@@ -1,8 +1,6 @@
 "use client";
 
-import { startTransition, useEffect, useMemo, useState } from "react";
-
-import { useRefreshableLoad } from "@/lib/client/use-refreshable-load";
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   IconAlertTriangle,
   IconCircleCheck,
@@ -15,18 +13,25 @@ import {
 } from "@tabler/icons-react";
 import { toast } from "sonner";
 
+import { SyncProblemNotice, toastSyncProblem } from "@/components/management/sync-problem-notice";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
-  applyAssessmentExcelRows,
-  defaultAssessmentScores,
-  extractSidhResponseMessage,
-} from "@/lib/assessment-excel";
+  type AssessmentEntry,
+  EMPTY_ASSESSMENT_ENTRY,
+  gradeFromPercentage,
+  listAssessmentEntryProblems,
+  readWholePercentage,
+  summarizeAssessmentEntries,
+  updateAssessmentEntry,
+} from "@/lib/assessment-entry";
+import { applyAssessmentExcelRows, formatSidhLifecycleLabel } from "@/lib/assessment-excel";
 import { downloadAssessmentExcelWorkbook, parseAssessmentExcelFile } from "@/lib/assessment-excel-workbook";
 import { apiFetch, ClientApiError } from "@/lib/client/api";
 import { fetchAllPages } from "@/lib/client/use-api-swr";
-import { toastSyncProblem } from "@/components/management/sync-problem-notice";
 import { usePortalOptions } from "@/lib/client/use-portal-options";
+import { useRefreshableLoad } from "@/lib/client/use-refreshable-load";
+import { formatUserDateTime } from "@/lib/format-datetime";
 import { cn } from "@/lib/utils";
 
 type AssessmentUpdateManagerProps = {
@@ -39,272 +44,318 @@ type BatchListItem = {
   batchName: string | null;
   candidateCount: number;
   courseId: string;
+  courseName?: string | null;
+  enrollmentCounts?: Partial<Record<string, number>> | null;
   sidhBatchId: string | null;
-  syncState: {
-    batchSync: { status: string };
-  };
+  status?: string;
+  syncState: { batchSync: { remoteStatus?: string | null; status: string } };
 };
 
-type PagedBatches = {
-  items: BatchListItem[];
+type SentLearner = {
+  attendance: number;
+  candidateId: string;
+  certificateName: string;
+  certified: boolean;
+  grade: string;
+  result: "Fail" | "Pass";
+  score: number;
+  sidhCandidateId: string;
+  trainingStatus: "completed" | "dropout";
 };
 
-type CourseOption = {
-  courseId: string;
-  courseName: string;
-};
-
-type PagedCourses = {
-  items: CourseOption[];
-};
-
-type AttendanceSummary = {
+type AssessmentPage = {
+  assessment: {
+    finishedAt: string | null;
+    learners: SentLearner[];
+    message: string | null;
+    requestedAt: string;
+    status: "accepted" | "refused" | "sending" | "unconfirmed";
+  } | null;
   assessmentEligibilityThreshold: number;
   batchId: string;
   candidates: Array<{
-    attendancePercentage: number;
     candidateId: string;
     candidateName: string | null;
-    eligibleForAssessment: boolean;
-    enrollmentStatus: string;
+    enrolledOnSidh: boolean;
+    recordedAttendance: number | null;
+    recordedTrainingStatus: string | null;
     sidhCandidateId: string | null;
-    trainingStatus: string | null;
   }>;
+  sidhStage: string | null;
   totalSessions: number;
 };
 
-type SharedDefaults = {
+type SharedValues = {
   assessmentAgency: string;
-  assessmentDataUploadedOn: string;
+  assessmentDate: string;
   assessorID: string;
   assessorName: string;
-  certifyingAgency: string;
   certificationDate: string;
-  certificationName: string;
+  certifyingAgency: string;
 };
 
-type AssessmentSubmissionResult = {
-  learners: Array<{
-    candidateId: string;
-    candidateName: string | null;
-    sidhCandidateId: string | null;
-  }>;
-  message: string;
-  submittedAt: string;
-};
-
-type CandidateAssessmentRow = {
+type LearnerRow = {
   candidateId: string;
   candidateName: string | null;
-  eligibleForAssessment: boolean;
+  entry: AssessmentEntry;
   selected: boolean;
   sidhCandidateId: string | null;
-  submittedAt?: string | null;
-  assessmentDetails: {
-    assessmentAgency: string;
-    assessmentDataUploadedOn: string;
-    assessmentPercentage: number;
-    assessmentStatus: string;
-    assessorID: string;
-    assessorName: string;
-    grade: string;
-  };
-  certificationDetails: {
-    certificationDate: string;
-    certificationName: string;
-    certifyingAgency: string;
-    isCertified: boolean;
-  };
-  trainingDetails: {
-    attendance: number;
-    trainingStatus: string;
-  };
 };
 
 const portalContent = {
   admin: {
-    description:
-      "Submit training, assessment, and certification details to SIDH for enrolled learners in a synced batch.",
+    description: "Send training, assessment and certification details to SIDH for the enrolled learners of a batch.",
     heading: "Assessment Update",
   },
   training_partner: {
-    description:
-      "Record assessment results and certification details for your batch learners and push them to SIDH.",
+    description: "Record assessment results and certification details for your batch learners and send them to SIDH.",
     heading: "Assessment Update",
   },
 } as const;
 
-const ASSESSMENT_STATUS_OPTIONS = ["Pass", "Fail"] as const;
-const TRAINING_STATUS_OPTIONS = ["completed", "ongoing", "dropout"] as const;
+const ROWS_PER_PAGE = 100;
+const MAX_LISTED_PROBLEMS = 200;
 
 function todayIsoDate() {
   return new Date().toISOString().slice(0, 10);
 }
 
-function gradeFromPercentage(percentage: number) {
-  if (percentage >= 80) return "A";
-  if (percentage >= 60) return "B";
-  if (percentage >= 40) return "C";
-  return "D";
-}
+const isClosedStage = (stage?: string | null) => ["assessed", "certified", "cancelled"].includes(stage ?? "");
+const enrolledCount = (batch: BatchListItem) => batch.enrollmentCounts?.synced ?? 0;
+const batchTitle = (batch: BatchListItem) => batch.batchName ?? batch.batchCode;
 
-function applySharedDefaults(row: CandidateAssessmentRow, defaults: SharedDefaults): CandidateAssessmentRow {
-  const assessmentPercentage = Number.isFinite(row.assessmentDetails.assessmentPercentage)
-    ? row.assessmentDetails.assessmentPercentage
-    : 0;
-  const assessmentStatus = row.assessmentDetails.assessmentStatus;
-
+function toEntry(learner: SentLearner): AssessmentEntry {
   return {
-    ...row,
-    assessmentDetails: {
-      ...row.assessmentDetails,
-      assessmentAgency: defaults.assessmentAgency.trim() || row.assessmentDetails.assessmentAgency,
-      assessmentDataUploadedOn: defaults.assessmentDataUploadedOn || row.assessmentDetails.assessmentDataUploadedOn,
-      assessorID: defaults.assessorID.trim() || row.assessmentDetails.assessorID,
-      assessorName: defaults.assessorName.trim() || row.assessmentDetails.assessorName,
-      grade: row.assessmentDetails.grade.trim() || gradeFromPercentage(assessmentPercentage),
-    },
-    certificationDetails: {
-      ...row.certificationDetails,
-      certificationDate: defaults.certificationDate || row.certificationDetails.certificationDate,
-      certificationName: defaults.certificationName.trim() || row.certificationDetails.certificationName,
-      certifyingAgency: defaults.certifyingAgency.trim() || row.certificationDetails.certifyingAgency,
-      isCertified: assessmentStatus === "Pass" ? true : row.certificationDetails.isCertified,
-    },
+    attendance: String(learner.attendance),
+    certificateName: learner.certificateName,
+    certified: learner.certified ? "yes" : "no",
+    grade: learner.grade,
+    result: learner.result,
+    score: String(learner.score),
+    trainingStatus: learner.trainingStatus,
   };
 }
 
-function FieldSelect({
-  children,
-  id,
+/** Blank, except what is really known: attendance uploaded for this batch, and an earlier try that was not accepted. */
+function buildRows(page: AssessmentPage, courseName: string): LearnerRow[] {
+  const sent = new Map((page.assessment?.learners ?? []).map((learner) => [learner.candidateId, learner]));
+  return page.candidates
+    .filter((candidate) => candidate.enrolledOnSidh)
+    .map((candidate) => {
+      const earlier = sent.get(candidate.candidateId);
+      const recordedStatus = candidate.recordedTrainingStatus;
+      return {
+        candidateId: candidate.candidateId,
+        candidateName: candidate.candidateName,
+        entry: earlier
+          ? toEntry(earlier)
+          : updateAssessmentEntry(
+              { ...EMPTY_ASSESSMENT_ENTRY, certificateName: courseName },
+              {
+                attendance: candidate.recordedAttendance === null ? "" : String(candidate.recordedAttendance),
+                ...(recordedStatus === "completed" || recordedStatus === "dropout" ? { trainingStatus: recordedStatus } : {}),
+              },
+            ),
+        selected: false,
+        sidhCandidateId: candidate.sidhCandidateId,
+      };
+    });
+}
+
+const selectClassName =
+  "h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-sm text-slate-900 outline-none transition focus:border-sky-300 focus:bg-white focus:ring-2 focus:ring-sky-100 disabled:opacity-60";
+
+function EntryFields({
+  entry,
+  idPrefix,
   onChange,
-  value,
 }: {
-  children: React.ReactNode;
-  id: string;
-  onChange: (value: string) => void;
-  value: string;
+  entry: AssessmentEntry;
+  idPrefix: string;
+  onChange: (change: Partial<AssessmentEntry>) => void;
 }) {
+  const score = readWholePercentage(entry.score);
+  const field = (label: string, name: string, control: React.ReactNode) => (
+    <div className="space-y-1">
+      <label htmlFor={`${idPrefix}-${name}`} className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+        {label}
+      </label>
+      {control}
+    </div>
+  );
+
   return (
-    <select
-      id={id}
-      className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 outline-none transition focus:border-sky-300 focus:bg-white focus:ring-2 focus:ring-sky-100"
-      value={value}
-      onChange={(event) => onChange(event.target.value)}
-    >
-      {children}
-    </select>
+    <>
+      {field(
+        "Training status",
+        "trainingStatus",
+        <select
+          id={`${idPrefix}-trainingStatus`}
+          className={selectClassName}
+          value={entry.trainingStatus}
+          onChange={(event) => onChange({ trainingStatus: event.target.value as AssessmentEntry["trainingStatus"] })}
+        >
+          <option value="">Choose</option>
+          <option value="completed">Completed</option>
+          <option value="dropout">Dropout</option>
+        </select>,
+      )}
+      {field(
+        "Attendance %",
+        "attendance",
+        <Input
+          id={`${idPrefix}-attendance`}
+          className="h-10"
+          inputMode="numeric"
+          value={entry.attendance}
+          onChange={(event) => onChange({ attendance: event.target.value })}
+          placeholder="0–100"
+        />,
+      )}
+      {field(
+        "Result",
+        "result",
+        <select
+          id={`${idPrefix}-result`}
+          className={selectClassName}
+          value={entry.result}
+          onChange={(event) => onChange({ result: event.target.value as AssessmentEntry["result"] })}
+        >
+          <option value="">Choose</option>
+          <option value="Pass">Pass</option>
+          <option value="Fail">Fail</option>
+        </select>,
+      )}
+      {field(
+        "Score %",
+        "score",
+        <Input
+          id={`${idPrefix}-score`}
+          className="h-10"
+          inputMode="numeric"
+          value={entry.score}
+          onChange={(event) => onChange({ score: event.target.value })}
+          placeholder="0–100"
+        />,
+      )}
+      {field(
+        "Grade",
+        "grade",
+        <Input
+          id={`${idPrefix}-grade`}
+          className="h-10"
+          value={entry.grade}
+          onChange={(event) => onChange({ grade: event.target.value })}
+          placeholder={score === null ? "From score" : `${gradeFromPercentage(score)} (from score)`}
+        />,
+      )}
+      {field(
+        "Certified",
+        "certified",
+        <select
+          id={`${idPrefix}-certified`}
+          className={selectClassName}
+          value={entry.certified}
+          onChange={(event) => onChange({ certified: event.target.value as AssessmentEntry["certified"] })}
+        >
+          <option value="">Choose</option>
+          <option value="yes">Yes</option>
+          <option value="no">No</option>
+        </select>,
+      )}
+      {field(
+        "Certificate name",
+        "certificateName",
+        <Input
+          id={`${idPrefix}-certificateName`}
+          className="h-10"
+          value={entry.certificateName}
+          onChange={(event) => onChange({ certificateName: event.target.value })}
+          placeholder="Certificate name"
+        />,
+      )}
+    </>
   );
 }
 
-function RowField({
-  children,
-  htmlFor,
-  label,
-}: {
-  children: React.ReactNode;
-  htmlFor?: string;
-  label: string;
-}) {
+function Pager({ onChange, page, pageCount, total }: { onChange: (page: number) => void; page: number; pageCount: number; total: number }) {
+  if (pageCount <= 1) {
+    return null;
+  }
+  const buttonClassName = "rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 disabled:opacity-50";
   return (
-    <div className="space-y-1">
-      <label htmlFor={htmlFor} className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-        {label}
-      </label>
-      {children}
+    <div className="flex items-center justify-between gap-3 border-t border-slate-100 px-4 py-3 text-xs text-slate-600 sm:px-5">
+      <span>
+        {(page - 1) * ROWS_PER_PAGE + 1}–{Math.min(page * ROWS_PER_PAGE, total)} of {total} learners
+      </span>
+      <span className="flex gap-2">
+        <button type="button" className={buttonClassName} disabled={page <= 1} onClick={() => onChange(page - 1)}>
+          Previous
+        </button>
+        <button type="button" className={buttonClassName} disabled={page >= pageCount} onClick={() => onChange(page + 1)}>
+          Next
+        </button>
+      </span>
     </div>
   );
 }
 
-function buildRowFromSummary(
-  candidate: AttendanceSummary["candidates"][number],
-  defaults: SharedDefaults,
-): CandidateAssessmentRow {
-  const trainingStatus = candidate.trainingStatus ?? "completed";
-  const isDropout = trainingStatus === "dropout";
-  const scores = defaultAssessmentScores(isDropout);
-
-  return {
-    candidateId: candidate.candidateId,
-    candidateName: candidate.candidateName,
-    eligibleForAssessment: !isDropout,
-    selected: !isDropout && Boolean(candidate.sidhCandidateId),
-    sidhCandidateId: candidate.sidhCandidateId,
-    submittedAt: null,
-    trainingDetails: {
-      attendance: scores.attendance,
-      trainingStatus,
-    },
-    assessmentDetails: {
-      assessmentAgency: defaults.assessmentAgency,
-      assessmentDataUploadedOn: defaults.assessmentDataUploadedOn,
-      assessmentPercentage: scores.score,
-      assessmentStatus: scores.result,
-      assessorID: defaults.assessorID,
-      assessorName: defaults.assessorName,
-      grade: scores.grade,
-    },
-    certificationDetails: {
-      certificationDate: defaults.certificationDate,
-      certificationName: defaults.certificationName,
-      certifyingAgency: defaults.certifyingAgency,
-      isCertified: scores.certified,
-    },
-  };
-}
-
 export default function AssessmentUpdateManager({ portal }: AssessmentUpdateManagerProps) {
   const content = portalContent[portal];
+  const { courses } = usePortalOptions();
   const [batches, setBatches] = useState<BatchListItem[]>([]);
-  const { courses: portalCourses } = usePortalOptions();
-  const courses = useMemo(
-    () =>
-      portalCourses.map((course) => ({
-        courseId: course.courseId,
-        courseName: course.courseName,
-      })) as CourseOption[],
-    [portalCourses],
-  );
   const [selectedBatchId, setSelectedBatchId] = useState("");
-  const [summary, setSummary] = useState<AttendanceSummary | null>(null);
-  const [rows, setRows] = useState<CandidateAssessmentRow[]>([]);
-  const [defaults, setDefaults] = useState<SharedDefaults>({
+  const [batchPage, setBatchPage] = useState<AssessmentPage | null>(null);
+  const [rows, setRows] = useState<LearnerRow[]>([]);
+  const [shared, setShared] = useState<SharedValues>({
     assessmentAgency: "Self",
-    assessmentDataUploadedOn: todayIsoDate(),
+    assessmentDate: todayIsoDate(),
     assessorID: "",
     assessorName: "",
-    certifyingAgency: "Self",
     certificationDate: todayIsoDate(),
-    certificationName: "",
+    certifyingAgency: "Self",
   });
-  const loadState = useRefreshableLoad();
-  const [isLoadingSummary, setIsLoadingSummary] = useState(false);
+  const [fill, setFill] = useState<AssessmentEntry>(EMPTY_ASSESSMENT_ENTRY);
+  const [excelProblems, setExcelProblems] = useState<string[]>([]);
+  /**
+   * The learners shown while "Only learners with something missing" is on. Fixed when it is switched on:
+   * otherwise a learner would vanish halfway through typing, with "8" saved for a score of 85.
+   */
+  const [incompleteIds, setIncompleteIds] = useState<Set<string> | null>(null);
+  const [tablePage, setTablePage] = useState(1);
+  const [isLoadingBatch, setIsLoadingBatch] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isImportingExcel, setIsImportingExcel] = useState(false);
-  const [showOnlyEligible, setShowOnlyEligible] = useState(false);
-  const [submissionResult, setSubmissionResult] = useState<AssessmentSubmissionResult | null>(null);
+  const loadState = useRefreshableLoad();
+  const latestRequest = useRef(0);
 
-  const selectedBatch = useMemo(
-    () => batches.find((batch) => batch.batchId === selectedBatchId) ?? null,
-    [batches, selectedBatchId],
+  const courseNames = useMemo(() => new Map(courses.map((course) => [course.courseId, course.courseName])), [courses]);
+  const selectedBatch = batches.find((batch) => batch.batchId === selectedBatchId) ?? null;
+  const groups = useMemo(
+    () => ({
+      done: batches.filter((batch) => isClosedStage(batch.syncState.batchSync.remoteStatus)),
+      notReady: batches.filter((batch) => !isClosedStage(batch.syncState.batchSync.remoteStatus) && enrolledCount(batch) === 0),
+      waiting: batches.filter((batch) => !isClosedStage(batch.syncState.batchSync.remoteStatus) && enrolledCount(batch) > 0),
+    }),
+    [batches],
   );
 
-  const courseMap = useMemo(() => new Map(courses.map((course) => [course.courseId, course])), [courses]);
-
-  const visibleRows = useMemo(
-    () => (showOnlyEligible ? rows.filter((row) => row.eligibleForAssessment) : rows),
-    [rows, showOnlyEligible],
-  );
-
-  const selectedRows = useMemo(() => rows.filter((row) => row.selected), [rows]);
+  const problemsByLearner = useMemo(() => new Map(rows.map((row) => [row.candidateId, listAssessmentEntryProblems(row.entry)])), [rows]);
+  const incompleteCount = rows.filter((row) => problemsByLearner.get(row.candidateId)!.length > 0).length;
+  const matchingRows = incompleteIds ? rows.filter((row) => incompleteIds.has(row.candidateId)) : rows;
+  const selectedCount = rows.filter((row) => row.selected).length;
+  const closed = isClosedStage(batchPage?.sidhStage) || batchPage?.assessment?.status === "accepted";
+  const leftOutCount = batchPage ? batchPage.candidates.filter((candidate) => !candidate.enrolledOnSidh).length : 0;
+  const listLength = closed ? (batchPage?.assessment?.learners.length ?? 0) : matchingRows.length;
+  const pageCount = Math.max(1, Math.ceil(listLength / ROWS_PER_PAGE));
+  const currentPage = Math.min(tablePage, pageCount);
+  const pageStart = (currentPage - 1) * ROWS_PER_PAGE;
 
   async function loadBatches() {
     loadState.begin();
-
     try {
       // Every batch, not just the newest 100, so older batches can still be picked.
-      const batchPage = await fetchAllPages<PagedBatches["items"][number]>("/api/v1/batches");
-      setBatches(batchPage.items);
+      setBatches((await fetchAllPages<BatchListItem>("/api/v1/batches")).items);
     } catch (error) {
       toast.error(error instanceof ClientApiError ? error.message : "Unable to load batches");
     } finally {
@@ -312,256 +363,183 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
     }
   }
 
-  async function loadBatchSummary(batchId: string) {
-    if (!batchId) {
-      setSummary(null);
+  const loadBatch = useCallback(async (batchId: string, courseName: string, keepEntries = false) => {
+    const request = latestRequest.current + 1;
+    latestRequest.current = request;
+    if (!keepEntries) {
+      setBatchPage(null);
       setRows([]);
-      setSubmissionResult(null);
+      setExcelProblems([]);
+      setFill({ ...EMPTY_ASSESSMENT_ENTRY, certificateName: courseName });
+      setIncompleteIds(null);
+      setTablePage(1);
+    }
+    if (!batchId) {
       return;
     }
 
-    setSubmissionResult(null);
-
-    setIsLoadingSummary(true);
-
+    setIsLoadingBatch(!keepEntries);
     try {
-      const attendanceSummary = await apiFetch<AttendanceSummary>(`/api/v1/batches/${batchId}/attendance-summary`);
-      const batch = batches.find((item) => item.batchId === batchId);
-      const courseName = batch ? courseMap.get(batch.courseId)?.courseName ?? "" : "";
-      const nextDefaults: SharedDefaults = {
-        assessmentAgency: "Self",
-        assessmentDataUploadedOn: todayIsoDate(),
-        assessorID: defaults.assessorID,
-        assessorName: defaults.assessorName,
-        certifyingAgency: "Self",
-        certificationDate: todayIsoDate(),
-        certificationName: courseName,
-      };
-
-      setDefaults(nextDefaults);
-      setSummary(attendanceSummary);
-      setRows(
-        attendanceSummary.candidates.map((candidate) =>
-          buildRowFromSummary(candidate, nextDefaults),
-        ),
-      );
+      const page = await apiFetch<AssessmentPage>(`/api/v1/batches/${batchId}/attendance-summary`);
+      // Another batch was chosen while this one was loading.
+      if (latestRequest.current !== request) {
+        return;
+      }
+      setBatchPage(page);
+      if (!keepEntries) {
+        setRows(buildRows(page, courseName));
+      }
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to load batch learners");
-      setSummary(null);
-      setRows([]);
+      if (latestRequest.current === request) {
+        toast.error(error instanceof ClientApiError ? error.message : "Unable to load the learners of this batch");
+      }
     } finally {
-      setIsLoadingSummary(false);
+      if (latestRequest.current === request) {
+        setIsLoadingBatch(false);
+      }
     }
-  }
-
-  useEffect(() => {
-    void loadBatches();
   }, []);
 
   useEffect(() => {
-    if (selectedBatchId) {
-      void loadBatchSummary(selectedBatchId);
+    void loadBatches();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the page opens
+  }, []);
+
+  function courseNameOf(batch: BatchListItem | null | undefined) {
+    return batch ? (batch.courseName ?? courseNames.get(batch.courseId) ?? "") : "";
+  }
+
+  function selectBatch(batchId: string) {
+    const hasEntries = !closed && rows.some((row) => row.entry.result || row.entry.score);
+    if (hasEntries && !window.confirm("The values you entered for this batch are not sent yet and will be lost. Open another batch?")) {
+      return;
     }
-  }, [selectedBatchId]);
-
-  function updateRow(candidateId: string, patch: Partial<CandidateAssessmentRow>) {
-    setRows((current) =>
-      current.map((row) => {
-        if (row.candidateId !== candidateId) {
-          return row;
-        }
-
-        if (patch.assessmentDetails) {
-          return {
-            ...row,
-            ...patch,
-            assessmentDetails: {
-              ...row.assessmentDetails,
-              ...patch.assessmentDetails,
-            },
-          };
-        }
-
-        if (patch.certificationDetails) {
-          return {
-            ...row,
-            ...patch,
-            certificationDetails: {
-              ...row.certificationDetails,
-              ...patch.certificationDetails,
-            },
-          };
-        }
-
-        if (patch.trainingDetails) {
-          return {
-            ...row,
-            ...patch,
-            trainingDetails: {
-              ...row.trainingDetails,
-              ...patch.trainingDetails,
-            },
-          };
-        }
-
-        return { ...row, ...patch };
-      }),
-    );
+    setSelectedBatchId(batchId);
+    void loadBatch(batchId, courseNameOf(batches.find((batch) => batch.batchId === batchId)));
   }
 
-  function applyDefaultsToSelected() {
-    setRows((current) =>
-      current.map((row) =>
-        row.selected
-          ? {
-              ...row,
-              assessmentDetails: {
-                ...row.assessmentDetails,
-                assessmentAgency: defaults.assessmentAgency,
-                assessmentDataUploadedOn: defaults.assessmentDataUploadedOn,
-                assessorID: defaults.assessorID,
-                assessorName: defaults.assessorName,
-              },
-              certificationDetails: {
-                ...row.certificationDetails,
-                certificationDate: defaults.certificationDate,
-                certificationName: defaults.certificationName,
-                certifyingAgency: defaults.certifyingAgency,
-              },
-            }
-          : row,
-      ),
-    );
-    toast.success("Shared values applied to selected learners");
+  function updateRow(candidateId: string, change: Partial<AssessmentEntry>) {
+    setRows((current) => current.map((row) => (row.candidateId === candidateId ? { ...row, entry: updateAssessmentEntry(row.entry, change) } : row)));
   }
 
-  function toggleAllVisible(checked: boolean) {
-    const visibleIds = new Set(visibleRows.map((row) => row.candidateId));
-    setRows((current) => current.map((row) => (visibleIds.has(row.candidateId) ? { ...row, selected: checked } : row)));
+  function fillSelected() {
+    const change = Object.fromEntries(Object.entries(fill).filter(([, value]) => value.trim() !== "")) as Partial<AssessmentEntry>;
+    if (Object.keys(change).length === 0) {
+      toast.error("Enter at least one value to fill in");
+      return;
+    }
+    setRows((current) => current.map((row) => (row.selected ? { ...row, entry: updateAssessmentEntry(row.entry, change) } : row)));
+    toast.success(`Filled in ${selectedCount} learner${selectedCount === 1 ? "" : "s"}`);
+  }
+
+  function showOnlyIncomplete(on: boolean) {
+    setIncompleteIds(on ? new Set(rows.filter((row) => problemsByLearner.get(row.candidateId)!.length > 0).map((row) => row.candidateId)) : null);
+    setTablePage(1);
+  }
+
+  function toggleAll(checked: boolean) {
+    const ids = new Set(matchingRows.map((row) => row.candidateId));
+    setRows((current) => current.map((row) => (ids.has(row.candidateId) ? { ...row, selected: checked } : row)));
   }
 
   async function handleSubmit() {
-    if (!selectedBatchId) {
-      toast.error("Select a batch before submitting assessment data");
-      return;
-    }
-
     if (!selectedBatch?.sidhBatchId) {
-      toast.error("This batch is not synced to SIDH yet. Sync the batch before submitting assessments.");
+      return;
+    }
+    if (incompleteCount > 0) {
+      showOnlyIncomplete(true);
+      toast.error(`${incompleteCount} learner${incompleteCount === 1 ? " still needs" : "s still need"} values. They are listed now, each with what is missing.`);
+      return;
+    }
+    const missingShared = [
+      ["assessor ID", shared.assessorID],
+      ["assessor name", shared.assessorName],
+      ["assessment agency", shared.assessmentAgency],
+      ["assessment date", shared.assessmentDate],
+      ["certifying agency", shared.certifyingAgency],
+      ["certification date", shared.certificationDate],
+    ].filter(([, value]) => !value!.trim());
+    if (missingShared.length > 0) {
+      toast.error(`Fill in the ${missingShared.map(([label]) => label).join(", ")} first`);
       return;
     }
 
-    const payloadCandidates = selectedRows
-      .filter((row) => row.sidhCandidateId)
-      .map((row) => {
-        const merged = applySharedDefaults(row, defaults);
-        return {
-          candidateID: merged.sidhCandidateId as string,
-          trainingDetails: merged.trainingDetails,
-          assessmentDetails: merged.assessmentDetails,
-          certificationDetails: merged.certificationDetails,
-        };
-      });
-
-    if (payloadCandidates.length === 0) {
-      toast.error("Select at least one learner with a verified SIDH candidate ID");
-      return;
-    }
-
-    if (!defaults.assessorID.trim() || !defaults.assessorName.trim()) {
-      toast.error("Assessor ID and assessor name are required");
-      return;
-    }
-
-    const missingAssessor = payloadCandidates.some(
-      (candidate) => !candidate.assessmentDetails.assessorID.trim() || !candidate.assessmentDetails.assessorName.trim(),
-    );
-    if (missingAssessor) {
-      toast.error("Every selected learner needs assessor ID and assessor name");
+    const totals = summarizeAssessmentEntries(rows.map((row) => row.entry));
+    const attendance = totals.lowestAttendance === totals.highestAttendance ? `${totals.lowestAttendance}%` : `${totals.lowestAttendance}% to ${totals.highestAttendance}%`;
+    if (
+      !window.confirm(
+        `Send the assessment of ${batchTitle(selectedBatch)} to NSDC_SIDH?\n\n` +
+          `Learners: ${rows.length}\nPass: ${totals.pass}\nFail: ${totals.fail}\nDropout: ${totals.dropout}\nCertified: ${totals.certified}\nAttendance: ${attendance}\n\n` +
+          "NSDC_SIDH takes one assessment per batch. After it is accepted, these values cannot be changed.",
+      )
+    ) {
       return;
     }
 
     setIsSubmitting(true);
-
     try {
-      const result = await apiFetch<{ responseBody?: unknown }>(`/api/v1/batches/${selectedBatchId}/assessment`, {
+      const result = await apiFetch<{ learnerCount: number; message: string }>(`/api/v1/batches/${selectedBatch.batchId}/assessment`, {
         body: JSON.stringify({
           batchId: selectedBatch.sidhBatchId,
-          candidates: payloadCandidates,
+          candidates: rows.map(({ entry, sidhCandidateId }) => {
+            const score = readWholePercentage(entry.score)!;
+            return {
+              assessmentDetails: {
+                assessmentAgency: shared.assessmentAgency.trim(),
+                assessmentDataUploadedOn: shared.assessmentDate,
+                assessmentPercentage: score,
+                assessmentStatus: entry.result,
+                assessorID: shared.assessorID.trim(),
+                assessorName: shared.assessorName.trim(),
+                grade: entry.grade.trim() || gradeFromPercentage(score),
+              },
+              candidateID: sidhCandidateId,
+              certificationDetails: {
+                certificationDate: shared.certificationDate,
+                certificationName: entry.certificateName.trim(),
+                certifyingAgency: shared.certifyingAgency.trim(),
+                isCertified: entry.certified === "yes",
+              },
+              trainingDetails: { attendance: readWholePercentage(entry.attendance)!, trainingStatus: entry.trainingStatus },
+            };
+          }),
         }),
         method: "POST",
       });
-      const submittedAt = new Date().toISOString();
-      const submittedIds = new Set(selectedRows.filter((row) => row.sidhCandidateId).map((row) => row.candidateId));
-      const learners = selectedRows
-        .filter((row) => submittedIds.has(row.candidateId))
-        .map((row) => ({
-          candidateId: row.candidateId,
-          candidateName: row.candidateName,
-          sidhCandidateId: row.sidhCandidateId,
-        }));
-
-      setSubmissionResult({
-        learners,
-        message: extractSidhResponseMessage(result?.responseBody),
-        submittedAt,
-      });
-      setRows((current) =>
-        current.map((row) => (submittedIds.has(row.candidateId) ? { ...row, submittedAt, selected: false } : row)),
-      );
-      void loadBatches();
-      toast.success(`Assessment data submitted for ${payloadCandidates.length} learner(s)`);
+      toast.success(`NSDC_SIDH accepted the assessment of ${result.learnerCount} learners`, { description: result.message });
     } catch (error) {
-      toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to submit assessment data to SIDH", "assessment");
+      toastSyncProblem(error instanceof ClientApiError ? error.message : "The connection was lost while sending. Check the status of the batch below before sending again.", "assessment");
     } finally {
       setIsSubmitting(false);
+      // Whatever happened, show what the server knows now, and keep what was typed.
+      await Promise.all([loadBatch(selectedBatch.batchId, courseNameOf(selectedBatch), true), loadBatches()]);
     }
   }
 
-  async function handleDownloadAssessmentExcel() {
-    if (rows.length === 0) {
-      toast.error("Load a batch before downloading the assessment template");
-      return;
-    }
-
-    await downloadAssessmentExcelWorkbook(
-      `${selectedBatch?.batchCode ?? "batch"}_assessment.xlsx`,
-      rows.map((row) => ({
-        attendance: row.trainingDetails.attendance,
-        candidateId: row.candidateId,
-        certificateName: row.certificationDetails.certificationName,
-        certified: row.certificationDetails.isCertified,
-        grade: row.assessmentDetails.grade,
-        learnerName: row.candidateName ?? "",
-        result: row.assessmentDetails.assessmentStatus,
-        score: row.assessmentDetails.assessmentPercentage,
-        sidhCandidateId: row.sidhCandidateId ?? "",
-        trainingStatus: row.trainingDetails.trainingStatus,
-      })),
-    );
+  async function handleDownloadExcel() {
+    await downloadAssessmentExcelWorkbook(`${selectedBatch?.batchCode ?? "batch"}_assessment.xlsx`, rows);
   }
 
-  async function handleUploadAssessmentExcel(file: File | undefined) {
+  async function handleUploadExcel(file: File | undefined) {
     if (!file) {
       return;
     }
-
     setIsImportingExcel(true);
-
     try {
       const excelRows = await parseAssessmentExcelFile(file);
       if (excelRows.length === 0) {
-        toast.error("The Excel file does not contain any assessment rows");
+        toast.error("The Excel file has no rows with values");
         return;
       }
-
       const result = applyAssessmentExcelRows(rows, excelRows);
       setRows(result.rows);
-      toast.success(
-        `Applied ${result.applied} row(s)` +
-          (result.unmatched ? ` · ${result.unmatched} unmatched` : "") +
-          (result.invalid ? ` · ${result.invalid} invalid` : ""),
-      );
+      setExcelProblems(result.problems);
+      const applied = `${result.applied} of ${rows.length} learners filled in from the file`;
+      if (result.problems.length > 0) {
+        toast.warning(applied, { description: `${result.problems.length} problem${result.problems.length === 1 ? "" : "s"} found, listed above the learners.` });
+      } else {
+        toast.success(applied);
+      }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to read the assessment Excel file");
     } finally {
@@ -577,6 +555,16 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
     );
   }
 
+  const batchOption = (batch: BatchListItem) => (
+    <option key={batch.batchId} value={batch.batchId}>
+      {batchTitle(batch)}
+      {courseNameOf(batch) ? ` · ${courseNameOf(batch)}` : ""} · {batch.candidateCount} learners
+      {batch.sidhBatchId ? ` · SIDH ${batch.sidhBatchId}` : " · not on SIDH"}
+    </option>
+  );
+  const assessment = batchPage?.assessment ?? null;
+  const canSend = !closed && assessment?.status !== "sending" && rows.length > 0;
+
   return (
     <div className="flex flex-1 flex-col gap-5 bg-slate-100 px-4 py-4 md:gap-6 md:px-8 md:py-8">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
@@ -588,7 +576,14 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
         <button
           type="button"
           disabled={loadState.isRefreshing}
-          onClick={() => startTransition(() => void loadBatches())}
+          onClick={() =>
+            startTransition(() => {
+              void loadBatches();
+              if (selectedBatch) {
+                void loadBatch(selectedBatch.batchId, courseNameOf(selectedBatch), true);
+              }
+            })
+          }
           className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:border-sky-300 disabled:opacity-60 sm:w-auto sm:shrink-0"
         >
           <IconRefresh className={cn("h-4 w-4", loadState.isRefreshing && "animate-spin")} />
@@ -597,421 +592,279 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
       </div>
 
       <section className="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
-          <div className="space-y-2">
-            <Label htmlFor="batchId">Training batch</Label>
-            <FieldSelect
-              id="batchId"
-              value={selectedBatchId}
-              onChange={(value) => {
-                setSelectedBatchId(value);
-              }}
-            >
-              <option value="">Select a batch with enrolled learners</option>
-              {batches.map((batch) => {
-                const course = courseMap.get(batch.courseId);
-                return (
-                  <option key={batch.batchId} value={batch.batchId}>
-                    {batch.batchName ?? batch.batchCode}
-                    {course ? ` · ${course.courseName}` : ""} · {batch.candidateCount} learners
-                    {batch.sidhBatchId ? ` · SIDH ${batch.sidhBatchId}` : " · not synced"}
-                  </option>
-                );
-              })}
-            </FieldSelect>
-          </div>
-
-          {selectedBatch ? (
-            <div className="rounded-2xl border border-slate-100 bg-slate-50 px-4 py-3 text-sm text-slate-600">
-              <p className="font-medium text-slate-900">{selectedBatch.batchName ?? selectedBatch.batchCode}</p>
-              <p className="mt-1 text-xs">
-                SIDH batch ID:{" "}
-                <span className="font-semibold text-slate-800">{selectedBatch.sidhBatchId ?? "Not synced yet"}</span>
-              </p>
-              {summary ? (
-                <p className="mt-1 text-xs">
-                  Attendance threshold: {summary.assessmentEligibilityThreshold}% · {summary.totalSessions} session(s)
-                  recorded
-                </p>
-              ) : null}
-            </div>
-          ) : null}
+        <div className="space-y-2">
+          <Label htmlFor="batchId">Training batch</Label>
+          <select id="batchId" className={selectClassName} value={selectedBatchId} onChange={(event) => selectBatch(event.target.value)}>
+            <option value="">Select a batch</option>
+            {groups.waiting.length > 0 ? <optgroup label="Waiting for assessment">{groups.waiting.map(batchOption)}</optgroup> : null}
+            {groups.done.length > 0 ? <optgroup label="Assessment already sent, or cancelled">{groups.done.map(batchOption)}</optgroup> : null}
+            {groups.notReady.length > 0 ? <optgroup label="No learners enrolled on SIDH yet">{groups.notReady.map(batchOption)}</optgroup> : null}
+          </select>
         </div>
-
-        {selectedBatch && !selectedBatch.sidhBatchId ? (
-          <div className="mt-4 flex items-start gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-            <IconAlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            <p>Sync this batch to SIDH before submitting assessment data. Assessment updates require an NSDC_SIDH batch ID.</p>
-          </div>
+        {selectedBatch && batchPage ? (
+          <p className="mt-3 text-xs text-slate-600">
+            {formatSidhLifecycleLabel(batchPage.sidhStage) ?? "Not on SIDH yet"} · {rows.length} learners enrolled on SIDH
+            {leftOutCount > 0 ? ` · ${leftOutCount} in this batch are not enrolled there, so they are not part of the assessment` : ""}
+            {batchPage.totalSessions > 0
+              ? ` · attendance filled in from ${batchPage.totalSessions} uploaded session${batchPage.totalSessions === 1 ? "" : "s"}`
+              : " · no attendance uploaded for this batch"}
+          </p>
         ) : null}
       </section>
 
-      {selectedBatchId ? (
-        <>
-          <section className="rounded-3xl border border-slate-200 bg-white shadow-sm">
-            <div className="border-b border-slate-100 px-4 py-4 sm:px-5">
-              <h2 className="text-sm font-semibold text-slate-900">Shared assessment settings</h2>
-              <p className="text-xs text-slate-500">
-                Set common assessor and certification values, then apply them to selected learners.
+      {isLoadingBatch ? (
+        <div className="flex items-center justify-center py-16 text-slate-400">
+          <IconLoader2 className="h-6 w-6 animate-spin" />
+        </div>
+      ) : null}
+
+      {batchPage && !closed && assessment ? (
+        assessment.status === "sending" ? (
+          <div className="flex items-start gap-2 rounded-2xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-900">
+            <IconLoader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin" />
+            <p>The assessment of this batch is being sent to NSDC_SIDH since {formatUserDateTime(assessment.requestedAt)}. Press Refresh to see how it ended.</p>
+          </div>
+        ) : (
+          <div className="space-y-1">
+            <p className="text-xs text-slate-500">
+              Last try: {formatUserDateTime(assessment.requestedAt)}. The values sent then are filled in below.
+            </p>
+            <SyncProblemNotice area="assessment" code={assessment.status === "unconfirmed" ? "ASSESSMENT_UNCONFIRMED" : null} message={assessment.message} />
+          </div>
+        )
+      ) : null}
+
+      {batchPage && closed ? (
+        <section className="overflow-hidden rounded-3xl border border-emerald-200 bg-white shadow-sm">
+          <div className="flex items-start gap-2 bg-emerald-50 px-4 py-4 sm:px-5">
+            <IconCircleCheck className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
+            <div className="text-sm text-emerald-900">
+              <p className="font-semibold">
+                {batchPage.sidhStage === "cancelled" ? "This batch is cancelled, so it takes no assessment" : "NSDC_SIDH has the assessment of this batch"}
               </p>
-            </div>
-            <div className="grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-3 sm:p-5">
-              <div className="space-y-2">
-                <Label htmlFor="assessorID">Assessor ID</Label>
-                <Input
-                  id="assessorID"
-                  value={defaults.assessorID}
-                  onChange={(event) => setDefaults((current) => ({ ...current, assessorID: event.target.value }))}
-                  placeholder="ASSR_001"
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="assessorName">Assessor name</Label>
-                <Input
-                  id="assessorName"
-                  value={defaults.assessorName}
-                  onChange={(event) => setDefaults((current) => ({ ...current, assessorName: event.target.value }))}
-                  placeholder="Assessor One"
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="assessmentAgency">Assessment agency</Label>
-                <Input
-                  id="assessmentAgency"
-                  value={defaults.assessmentAgency}
-                  onChange={(event) => setDefaults((current) => ({ ...current, assessmentAgency: event.target.value }))}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="assessmentDataUploadedOn">Assessment uploaded on</Label>
-                <Input
-                  id="assessmentDataUploadedOn"
-                  type="date"
-                  value={defaults.assessmentDataUploadedOn}
-                  onChange={(event) =>
-                    setDefaults((current) => ({ ...current, assessmentDataUploadedOn: event.target.value }))
-                  }
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="certificationName">Certification name</Label>
-                <Input
-                  id="certificationName"
-                  value={defaults.certificationName}
-                  onChange={(event) => setDefaults((current) => ({ ...current, certificationName: event.target.value }))}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="certifyingAgency">Certifying agency</Label>
-                <Input
-                  id="certifyingAgency"
-                  value={defaults.certifyingAgency}
-                  onChange={(event) => setDefaults((current) => ({ ...current, certifyingAgency: event.target.value }))}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="certificationDate">Certification date</Label>
-                <Input
-                  id="certificationDate"
-                  type="date"
-                  value={defaults.certificationDate}
-                  onChange={(event) => setDefaults((current) => ({ ...current, certificationDate: event.target.value }))}
-                />
-              </div>
-            </div>
-            <div className="flex flex-wrap gap-2 border-t border-slate-100 px-4 py-4 sm:px-5">
-              <button
-                type="button"
-                onClick={applyDefaultsToSelected}
-                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:border-sky-300"
-              >
-                Apply to selected learners
-              </button>
-            </div>
-          </section>
-
-          <section className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
-            <div className="flex flex-col gap-3 border-b border-slate-100 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-              <div>
-                <h2 className="text-sm font-semibold text-slate-900">Learner assessment records</h2>
-                <p className="text-xs text-slate-500">
-                  Review attendance, enter assessment scores, and submit selected learners to SIDH.
+              {assessment?.status === "accepted" ? (
+                <p className="mt-1 text-emerald-800">
+                  Sent on {formatUserDateTime(assessment.requestedAt)} for {assessment.learners.length} learners. NSDC_SIDH takes only one, so it cannot be changed here.
                 </p>
-              </div>
-              <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
-                <button
-                  type="button"
-                  disabled={rows.length === 0}
-                  onClick={() => void handleDownloadAssessmentExcel()}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:border-sky-300 disabled:opacity-60 sm:w-auto"
-                >
-                  <IconDownload className="h-4 w-4" />
-                  Download Excel
-                </button>
-                <label className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:border-sky-300 sm:w-auto">
-                  {isImportingExcel ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconUpload className="h-4 w-4" />}
-                  Upload Excel
-                  <input
-                    type="file"
-                    accept=".xlsx,.xls"
-                    className="hidden"
-                    onChange={(event) => {
-                      void handleUploadAssessmentExcel(event.target.files?.[0]);
-                      event.target.value = "";
-                    }}
-                  />
-                </label>
-                <label className="inline-flex w-full items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 sm:w-auto">
-                  <input
-                    type="checkbox"
-                    checked={showOnlyEligible}
-                    onChange={(event) => setShowOnlyEligible(event.target.checked)}
-                    className="rounded border-slate-300"
-                  />
-                  Show eligible only
-                </label>
-                <button
-                  type="button"
-                  disabled={isSubmitting || selectedRows.length === 0}
-                  onClick={() => void handleSubmit()}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60 sm:w-auto"
-                >
-                  {isSubmitting ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconSend className="h-4 w-4" />}
-                  Submit {selectedRows.length > 0 ? selectedRows.length : ""} to SIDH
-                </button>
-              </div>
+              ) : batchPage.sidhStage === "cancelled" ? null : (
+                <p className="mt-1 text-emerald-800">It was sent before this app kept the values, so they can only be seen on the NSDC_SIDH portal.</p>
+              )}
             </div>
-
-            {submissionResult ? (
-              <div className="border-b border-emerald-100 bg-emerald-50 px-4 py-4 sm:px-5">
-                <div className="flex items-start gap-2">
-                  <IconCircleCheck className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-emerald-900">SIDH accepted the assessment</p>
-                    <p className="mt-1 text-sm text-emerald-800">{submissionResult.message}</p>
-                    <p className="mt-1 text-xs text-emerald-700">
-                      {submissionResult.learners.length} learner(s) ·{" "}
-                      {new Date(submissionResult.submittedAt).toLocaleString()}
-                    </p>
-                    <ul className="mt-2 space-y-1 text-xs text-emerald-800">
-                      {submissionResult.learners.map((learner) => (
-                        <li key={learner.candidateId}>
-                          {learner.candidateName ?? "Unnamed learner"} · {learner.sidhCandidateId ?? learner.candidateId}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                </div>
-              </div>
-            ) : null}
-
-            {isLoadingSummary ? (
-              <div className="flex items-center justify-center py-16 text-slate-400">
-                <IconLoader2 className="h-6 w-6 animate-spin" />
-              </div>
-            ) : visibleRows.length === 0 ? (
-              <div className="px-4 py-16 text-center text-sm text-slate-500 sm:px-5">
-                {rows.length === 0
-                  ? "No learners enrolled in this batch yet."
-                  : "No eligible learners match the current filter."}
-              </div>
-            ) : (
+          </div>
+          {assessment?.status === "accepted" ? (
+            <>
               <div className="overflow-x-auto">
-                <table className="min-w-[1100px] w-full text-sm">
+                <table className="w-full min-w-[760px] text-sm">
                   <thead>
-                    <tr className="border-b border-slate-100 bg-slate-50/90 text-left text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                      <th className="w-10 px-3 py-3">
-                        <input
-                          type="checkbox"
-                          checked={visibleRows.length > 0 && visibleRows.every((row) => row.selected)}
-                          onChange={(event) => toggleAllVisible(event.target.checked)}
-                          aria-label="Select all visible learners"
-                        />
-                      </th>
-                      <th className="px-3 py-3">Learner</th>
-                      <th className="px-3 py-3">Training</th>
-                      <th className="px-3 py-3">Assessment</th>
-                      <th className="px-3 py-3">Certification</th>
+                    <tr className="border-b border-slate-100 bg-slate-50 text-left text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                      {["Learner", "NSDC_SIDH ID", "Training", "Attendance", "Result", "Score", "Grade", "Certified"].map((heading) => (
+                        <th key={heading} className="px-3 py-2">
+                          {heading}
+                        </th>
+                      ))}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {visibleRows.map((row) => (
-                      <tr key={row.candidateId} className={cn(row.submittedAt ? "bg-emerald-50/50" : !row.eligibleForAssessment && "bg-amber-50/40")}>
-                        <td className="px-3 py-3 align-top">
-                          <input
-                            type="checkbox"
-                            checked={row.selected}
-                            disabled={!row.sidhCandidateId}
-                            onChange={(event) => updateRow(row.candidateId, { selected: event.target.checked })}
-                            aria-label={`Select ${row.candidateName ?? row.candidateId}`}
-                          />
+                    {assessment.learners.slice(pageStart, pageStart + ROWS_PER_PAGE).map((learner) => (
+                      <tr key={learner.candidateId}>
+                        <td className="px-3 py-2 font-medium text-slate-900">
+                          {batchPage.candidates.find((candidate) => candidate.candidateId === learner.candidateId)?.candidateName ?? learner.candidateId}
                         </td>
-                        <td className="px-3 py-3 align-top">
-                          <p className="font-medium text-slate-900">{row.candidateName ?? "Unnamed learner"}</p>
-                          <p className="text-xs text-slate-500">{row.sidhCandidateId ?? "No SIDH ID"}</p>
-                          {row.submittedAt ? (
-                            <p className="mt-1 text-[11px] font-medium text-emerald-700">Submitted to SIDH</p>
-                          ) : !row.eligibleForAssessment ? (
-                            <p className="mt-1 text-[11px] font-medium text-amber-700">Below attendance threshold</p>
-                          ) : null}
-                        </td>
-                        <td className="px-3 py-3 align-top">
-                          <div className="grid min-w-45 gap-2">
-                            <RowField htmlFor={`trainingStatus-${row.candidateId}`} label="Training status">
-                              <FieldSelect
-                                id={`trainingStatus-${row.candidateId}`}
-                                value={row.trainingDetails.trainingStatus}
-                                onChange={(value) =>
-                                  updateRow(row.candidateId, {
-                                    trainingDetails: { ...row.trainingDetails, trainingStatus: value },
-                                  })
-                                }
-                              >
-                                {TRAINING_STATUS_OPTIONS.map((option) => (
-                                  <option key={option} value={option}>
-                                    {option === "dropout" ? "Dropout" : option === "ongoing" ? "Ongoing" : "Completed"}
-                                  </option>
-                                ))}
-                              </FieldSelect>
-                            </RowField>
-                            <RowField htmlFor={`attendance-${row.candidateId}`} label="Attendance %">
-                              <Input
-                                id={`attendance-${row.candidateId}`}
-                                min={0}
-                                max={100}
-                                type="number"
-                                value={row.trainingDetails.attendance}
-                                onChange={(event) => {
-                                  const attendance = Number(event.target.value);
-                                  const threshold = summary?.assessmentEligibilityThreshold ?? 70;
-                                  updateRow(row.candidateId, {
-                                    eligibleForAssessment:
-                                      attendance >= threshold && row.trainingDetails.trainingStatus !== "dropout",
-                                    trainingDetails: {
-                                      ...row.trainingDetails,
-                                      attendance,
-                                    },
-                                  });
-                                }}
-                                placeholder="0–100"
-                              />
-                            </RowField>
-                          </div>
-                        </td>
-                        <td className="px-3 py-3 align-top">
-                          <div className="grid min-w-55 gap-2">
-                            <RowField htmlFor={`assessmentStatus-${row.candidateId}`} label="Result">
-                              <FieldSelect
-                                id={`assessmentStatus-${row.candidateId}`}
-                                value={row.assessmentDetails.assessmentStatus}
-                                onChange={(value) =>
-                                  updateRow(row.candidateId, {
-                                    assessmentDetails: { ...row.assessmentDetails, assessmentStatus: value },
-                                    certificationDetails: {
-                                      ...row.certificationDetails,
-                                      isCertified: value === "Pass",
-                                    },
-                                  })
-                                }
-                              >
-                                {ASSESSMENT_STATUS_OPTIONS.map((option) => (
-                                  <option key={option} value={option}>
-                                    {option}
-                                  </option>
-                                ))}
-                              </FieldSelect>
-                            </RowField>
-                            <div className="grid grid-cols-2 gap-2">
-                              <RowField htmlFor={`assessmentScore-${row.candidateId}`} label="Score %">
-                                <Input
-                                  id={`assessmentScore-${row.candidateId}`}
-                                  min={0}
-                                  max={100}
-                                  type="number"
-                                  value={row.assessmentDetails.assessmentPercentage}
-                                  onChange={(event) => {
-                                    const assessmentPercentage = Number(event.target.value);
-                                    updateRow(row.candidateId, {
-                                      assessmentDetails: {
-                                        ...row.assessmentDetails,
-                                        assessmentPercentage,
-                                        grade: gradeFromPercentage(assessmentPercentage),
-                                      },
-                                    });
-                                  }}
-                                  placeholder="0–100"
-                                />
-                              </RowField>
-                              <RowField htmlFor={`grade-${row.candidateId}`} label="Grade">
-                                <Input
-                                  id={`grade-${row.candidateId}`}
-                                  value={row.assessmentDetails.grade}
-                                  onChange={(event) =>
-                                    updateRow(row.candidateId, {
-                                      assessmentDetails: { ...row.assessmentDetails, grade: event.target.value },
-                                    })
-                                  }
-                                  placeholder="A"
-                                />
-                              </RowField>
-                            </div>
-                          </div>
-                        </td>
-                        <td className="px-3 py-3 align-top">
-                          <div className="grid min-w-45 gap-2">
-                            <RowField label="Certified">
-                              <label className="inline-flex h-11 items-center gap-2 text-sm text-slate-700">
-                                <input
-                                  type="checkbox"
-                                  checked={row.certificationDetails.isCertified}
-                                  onChange={(event) =>
-                                    updateRow(row.candidateId, {
-                                      certificationDetails: {
-                                        ...row.certificationDetails,
-                                        isCertified: event.target.checked,
-                                      },
-                                    })
-                                  }
-                                />
-                                Yes
-                              </label>
-                            </RowField>
-                            <RowField htmlFor={`certificationName-${row.candidateId}`} label="Certificate name">
-                              <Input
-                                id={`certificationName-${row.candidateId}`}
-                                value={row.certificationDetails.certificationName}
-                                onChange={(event) =>
-                                  updateRow(row.candidateId, {
-                                    certificationDetails: {
-                                      ...row.certificationDetails,
-                                      certificationName: event.target.value,
-                                    },
-                                  })
-                                }
-                                placeholder="Certificate name"
-                              />
-                            </RowField>
-                          </div>
-                        </td>
+                        <td className="px-3 py-2 text-slate-600">{learner.sidhCandidateId}</td>
+                        <td className="px-3 py-2 text-slate-600">{learner.trainingStatus === "dropout" ? "Dropout" : "Completed"}</td>
+                        <td className="px-3 py-2 text-slate-600">{learner.attendance}%</td>
+                        <td className="px-3 py-2 text-slate-600">{learner.result}</td>
+                        <td className="px-3 py-2 text-slate-600">{learner.score}%</td>
+                        <td className="px-3 py-2 text-slate-600">{learner.grade}</td>
+                        <td className="px-3 py-2 text-slate-600">{learner.certified ? "Yes" : "No"}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
+              <Pager onChange={setTablePage} page={currentPage} pageCount={pageCount} total={listLength} />
+            </>
+          ) : null}
+        </section>
+      ) : null}
+
+      {batchPage && !closed && rows.length === 0 ? (
+        <div className="flex items-start gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <IconAlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <p>No learner of this batch is enrolled on NSDC_SIDH yet, so there is nobody to assess. Push the batch and its learners from the Batches page first.</p>
+        </div>
+      ) : null}
+
+      {batchPage && !closed && rows.length > 0 ? (
+        <>
+          <section className="rounded-3xl border border-slate-200 bg-white shadow-sm">
+            <div className="border-b border-slate-100 px-4 py-4 sm:px-5">
+              <h2 className="text-sm font-semibold text-slate-900">Same for every learner</h2>
+              <p className="text-xs text-slate-500">These are sent with each learner of the batch.</p>
+            </div>
+            <div className="grid gap-4 p-4 sm:grid-cols-2 sm:p-5 lg:grid-cols-3">
+              {(
+                [
+                  ["assessorID", "Assessor ID", "text", "ASSR_001"],
+                  ["assessorName", "Assessor name", "text", "Assessor One"],
+                  ["assessmentAgency", "Assessment agency", "text", ""],
+                  ["assessmentDate", "Assessment uploaded on", "date", ""],
+                  ["certifyingAgency", "Certifying agency", "text", ""],
+                  ["certificationDate", "Certification date", "date", ""],
+                ] as const
+              ).map(([name, label, type, placeholder]) => (
+                <div key={name} className="space-y-2">
+                  <Label htmlFor={name}>{label}</Label>
+                  <Input id={name} type={type} placeholder={placeholder} value={shared[name]} onChange={(event) => setShared((current) => ({ ...current, [name]: event.target.value }))} />
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="rounded-3xl border border-slate-200 bg-white shadow-sm">
+            <div className="border-b border-slate-100 px-4 py-4 sm:px-5">
+              <h2 className="text-sm font-semibold text-slate-900">Fill in several learners at once</h2>
+              <p className="text-xs text-slate-500">Tick learners in the list below, enter the values they share, then fill them in. Boxes left blank here change nothing.</p>
+            </div>
+            <div className="grid gap-3 p-4 sm:grid-cols-3 sm:p-5 lg:grid-cols-7">
+              <EntryFields entry={fill} idPrefix="fill" onChange={(change) => setFill((current) => ({ ...current, ...change }))} />
+            </div>
+            <div className="border-t border-slate-100 px-4 py-4 sm:px-5">
+              <button
+                type="button"
+                disabled={selectedCount === 0}
+                onClick={fillSelected}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:border-sky-300 disabled:opacity-60"
+              >
+                {selectedCount === 0 ? "Tick learners below first" : `Fill in ${selectedCount} ticked learner${selectedCount === 1 ? "" : "s"}`}
+              </button>
+            </div>
+          </section>
+
+          {excelProblems.length > 0 ? (
+            <section role="alert" className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+              <p className="font-semibold">
+                {excelProblems.length} problem{excelProblems.length === 1 ? "" : "s"} in the Excel file. Correct them in the file and upload it again, or fill the values in below.
+              </p>
+              <ul className="mt-2 max-h-48 list-disc space-y-0.5 overflow-y-auto pl-5 text-xs">
+                {excelProblems.slice(0, MAX_LISTED_PROBLEMS).map((problem) => (
+                  <li key={problem}>{problem}</li>
+                ))}
+                {excelProblems.length > MAX_LISTED_PROBLEMS ? <li>and {excelProblems.length - MAX_LISTED_PROBLEMS} more</li> : null}
+              </ul>
+            </section>
+          ) : null}
+
+          <section className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
+            <div className="flex flex-col gap-3 border-b border-slate-100 px-4 py-4 sm:px-5 lg:flex-row lg:items-center lg:justify-between">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">Learners</h2>
+                <p className={cn("text-xs", incompleteCount > 0 ? "text-amber-700" : "text-emerald-700")}>
+                  {incompleteCount > 0
+                    ? `${incompleteCount} of ${rows.length} learners still need values. NSDC_SIDH takes one assessment per batch, so all are sent together.`
+                    : `All ${rows.length} learners are complete.`}
+                </p>
+              </div>
+              <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadExcel()}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:border-sky-300"
+                >
+                  <IconDownload className="h-4 w-4" />
+                  Download Excel
+                </button>
+                <label className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:border-sky-300">
+                  {isImportingExcel ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconUpload className="h-4 w-4" />}
+                  Upload Excel
+                  <input
+                    type="file"
+                    accept=".xlsx"
+                    className="hidden"
+                    onChange={(event) => {
+                      void handleUploadExcel(event.target.files?.[0]);
+                      event.target.value = "";
+                    }}
+                  />
+                </label>
+                <label className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                  <input
+                    type="checkbox"
+                    checked={incompleteIds !== null}
+                    onChange={(event) => showOnlyIncomplete(event.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  Only learners with something missing
+                </label>
+                <button
+                  type="button"
+                  disabled={isSubmitting || !canSend}
+                  onClick={() => void handleSubmit()}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
+                >
+                  {isSubmitting ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconSend className="h-4 w-4" />}
+                  {isSubmitting ? "Sending to SIDH, this can take some minutes" : `Send all ${rows.length} to SIDH`}
+                </button>
+              </div>
+            </div>
+
+            {matchingRows.length === 0 ? (
+              <p className="px-4 py-12 text-center text-sm text-slate-500">Nothing is missing: every learner is complete.</p>
+            ) : (
+              <>
+                <label className="flex items-center gap-2 border-b border-slate-100 bg-slate-50 px-4 py-2.5 text-xs font-medium text-slate-600 sm:px-5">
+                  <input type="checkbox" checked={matchingRows.every((row) => row.selected)} onChange={(event) => toggleAll(event.target.checked)} />
+                  Tick all {matchingRows.length} learners{pageCount > 1 ? ", on every page" : ""}
+                </label>
+                <ul className="divide-y divide-slate-100">
+                  {matchingRows.slice(pageStart, pageStart + ROWS_PER_PAGE).map((row) => {
+                    const problems = problemsByLearner.get(row.candidateId)!;
+                    const attendance = readWholePercentage(row.entry.attendance);
+                    return (
+                      <li key={row.candidateId} className="px-4 py-3 sm:px-5">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <input
+                            type="checkbox"
+                            checked={row.selected}
+                            onChange={(event) =>
+                              setRows((current) => current.map((item) => (item.candidateId === row.candidateId ? { ...item, selected: event.target.checked } : item)))
+                            }
+                            aria-label={`Tick ${row.candidateName ?? row.candidateId}`}
+                          />
+                          <p className="text-sm font-medium text-slate-900">{row.candidateName ?? "Unnamed learner"}</p>
+                          <p className="text-xs text-slate-500">{row.sidhCandidateId ?? "No SIDH ID"}</p>
+                          {problems.length > 0 ? (
+                            <p className="text-xs text-rose-700">{problems.join(", ")}</p>
+                          ) : (
+                            <p className="text-xs text-emerald-700">Complete</p>
+                          )}
+                          {attendance !== null && attendance < batchPage.assessmentEligibilityThreshold ? (
+                            <p className="text-xs text-amber-700">Attendance is below {batchPage.assessmentEligibilityThreshold}%</p>
+                          ) : null}
+                        </div>
+                        <div className="mt-2 grid gap-2 sm:grid-cols-3 lg:grid-cols-7">
+                          <EntryFields entry={row.entry} idPrefix={row.candidateId} onChange={(change) => updateRow(row.candidateId, change)} />
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <Pager onChange={setTablePage} page={currentPage} pageCount={pageCount} total={listLength} />
+              </>
             )}
           </section>
         </>
-      ) : (
+      ) : null}
+
+      {!selectedBatchId ? (
         <section className="rounded-3xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center shadow-sm">
           <span className="mx-auto inline-flex rounded-2xl bg-sky-50 p-3 text-sky-600">
             <IconClipboardCheck className="h-6 w-6" />
           </span>
           <h2 className="mt-4 text-lg font-semibold text-slate-900">Choose a batch to begin</h2>
-          <p className="mx-auto mt-2 max-w-md text-sm text-slate-500">
-            Select a synced batch with enrolled learners to load attendance data and submit assessment results to SIDH.
-          </p>
+          <p className="mx-auto mt-2 max-w-md text-sm text-slate-500">Select a batch whose learners are enrolled on SIDH, fill in their results and send them together.</p>
         </section>
-      )}
+      ) : null}
     </div>
   );
 }

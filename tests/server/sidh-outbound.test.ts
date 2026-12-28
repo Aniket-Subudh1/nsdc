@@ -136,4 +136,28 @@ describe("SIDH outbound payload normalization", () => {
       ],
     });
   });
+
+  it("sends only values SIDH takes, and stops instead of guessing", () => {
+    const send = (trainingStatus: string, assessmentStatus: string) =>
+      normalizeTrainingAssessmentPayload({
+        batchId: "4049550",
+        candidates: [
+          {
+            assessmentDetails: { assessmentAgency: "Self", assessmentDataUploadedOn: "2026-02-05", assessmentPercentage: 82, assessmentStatus, assessorID: "A1", assessorName: "One", grade: "A" },
+            candidateID: "CAN_1",
+            certificationDetails: { certificationDate: "2026-02-05", certificationName: "Course", certifyingAgency: "Self", isCertified: true },
+            trainingDetails: { attendance: 92, trainingStatus },
+          },
+        ],
+      }).candidates[0]!;
+
+    expect(send(" DROPOUT ", "fail").trainingDetails.trainingStatus).toBe("Dropout");
+    expect(send("completed", " FAIL").assessmentDetails.assessmentStatus).toBe("Fail");
+    for (const status of ["Ongoing", "", "Complete", "Drop out"]) {
+      expect(() => send(status, "Pass"), status).toThrow("not a training status");
+    }
+    for (const result of ["", "Passed", "Absent"]) {
+      expect(() => send("Completed", result), result).toThrow("not an assessment result");
+    }
+  });
 });

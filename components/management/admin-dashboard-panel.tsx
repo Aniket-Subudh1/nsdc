@@ -14,6 +14,7 @@ import {
 
 import { ClientApiError } from "@/lib/client/api";
 import { swrKey, useApiSWR } from "@/lib/client/use-api-swr";
+import { describeActivity, describeActivitySubject } from "@/lib/activity-labels";
 import { cn } from "@/lib/utils";
 import EnrollmentAnalyticsPanel from "@/components/management/enrollment-analytics-panel";
 import ProgramDashboardPanel, {
@@ -115,46 +116,18 @@ const BATCH_STATUS_BADGE: Record<string, string> = {
   cancelled: "bg-red-100 text-red-700",
 };
 
-const ACTIVITY_LABELS: Record<string, string> = {
-  "auth.login.success": "Someone signed in",
-  "auth.logout": "Someone signed out",
-  "batch.created": "A new training batch was created",
-  "batch.updated": "Training batch details were updated",
-  "batch.candidates.added": "Learners were added to a batch",
-  "batch.candidate.removed": "A learner was removed from a batch",
-  "candidate.created": "A new learner was registered",
-  "candidate.updated": "Learner details were updated",
-  "candidate.import.committed": "Bulk learner import was completed",
-  "masters.program.created": "A new program was added",
-  "masters.sector.created": "A new sector was added",
-  "masters.scheme.created": "A new scheme was added",
-  "masters.course.created": "A new course was added",
-  "masters.training_center.created": "A training center was created",
-};
-
-const ENTITY_TYPE_LABELS: Record<string, string> = {
-  batch: "Training batch",
-  candidate: "Learner",
-  program: "Program",
-  scheme: "Scheme",
-  course: "Course",
-  sector: "Sector",
-  training_center: "Training center",
-  user: "User account",
-};
-
 const BATCH_STATUS_FILTERS = [
   { value: "all", label: "All" },
-  { value: "active", label: "Active" },
-  { value: "ready", label: "Ready" },
-  { value: "draft", label: "Draft" },
-  { value: "completed", label: "Completed" },
+  { value: "active", label: "Running" },
+  { value: "ready", label: "Ready to start" },
+  { value: "draft", label: "Being prepared" },
+  { value: "completed", label: "Finished" },
 ] as const;
 
 const CENTER_STATUS_FILTERS = [
   { value: "all", label: "All" },
-  { value: "active", label: "Active" },
-  { value: "inactive", label: "Inactive" },
+  { value: "active", label: "Open" },
+  { value: "inactive", label: "Closed" },
 ] as const;
 
 const ACTIVITY_TYPE_FILTERS = [
@@ -166,18 +139,10 @@ const ACTIVITY_TYPE_FILTERS = [
   { value: "user", label: "Users" },
 ] as const;
 
-function formatActivityLabel(action: string) {
-  return ACTIVITY_LABELS[action] ?? action.replace(/\./g, " ").replace(/\b\w/g, (char) => char.toUpperCase());
-}
-
-function formatEntityType(entityType: string) {
-  return ENTITY_TYPE_LABELS[entityType] ?? entityType.replace(/_/g, " ");
-}
-
 function formatCenterDisplayName(name: string) {
   const trimmed = name.trim();
   if (!trimmed || trimmed.startsWith("candidate_center_") || trimmed === "candidate_registration") {
-    return "Direct registration";
+    return "Added without a center";
   }
 
   return trimmed;
@@ -185,7 +150,7 @@ function formatCenterDisplayName(name: string) {
 
 function formatCenterSubtitle(center: DashboardPlatformOverview["preview"]["centers"][number]) {
   if (center.status === "direct" || center.centerCode === "—") {
-    return "Learners registered without a linked training center profile";
+    return "Learners who were added without a training center";
   }
 
   return `${center.district}, ${center.state} · ${center.centerCode}`;
@@ -193,10 +158,10 @@ function formatCenterSubtitle(center: DashboardPlatformOverview["preview"]["cent
 
 function formatCenterStatus(status: string) {
   if (status === "direct") {
-    return "Direct registration";
+    return "Added without a center";
   }
 
-  return status.replace(/_/g, " ");
+  return status === "active" ? "open" : status === "inactive" ? "closed" : status.replace(/_/g, " ");
 }
 
 export default function AdminDashboardPanel({
@@ -348,7 +313,7 @@ export default function AdminDashboardPanel({
     sectionSwrError instanceof ClientApiError
       ? sectionSwrError.message
       : sectionSwrError
-        ? "Unable to load dashboard data"
+        ? "Could not show the dashboard"
         : null;
 
   const totals = platformOverview?.totals;
@@ -361,8 +326,8 @@ export default function AdminDashboardPanel({
         { id: "catalog" as const, label: "Sectors & courses", count: (totals?.sectors ?? 0) + (totals?.courses ?? 0) },
         { id: "batches" as const, label: "Batches", count: totals?.batches ?? 0 },
         { id: "program" as const, label: "Program", count: programs.filter((program) => program.learnerCount > 0).length },
-        { id: "activity" as const, label: "Activity", count: null },
-        { id: "analytics" as const, label: "Enrollment Analytics", count: null },
+        { id: "activity" as const, label: "What happened", count: null },
+        { id: "analytics" as const, label: "Learner report", count: null },
       ] satisfies Array<{ id: DashboardTab; label: string; count: number | null }>,
     [programs, totals?.batches, totals?.courses, totals?.sectors, totals?.trainingCenters],
   );
@@ -373,10 +338,10 @@ export default function AdminDashboardPanel({
       <section className="rounded-3xl border border-violet-200 bg-linear-to-br from-violet-50 to-white p-5 shadow-sm sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-wider text-violet-600">Platform monitor</p>
-            <h2 className="mt-1 text-xl font-bold text-neutral-900">All training centers at a glance</h2>
+            <p className="text-xs font-semibold uppercase tracking-wider text-violet-600">All centers</p>
+            <h2 className="mt-1 text-xl font-bold text-neutral-900">All training centers together</h2>
             <p className="mt-1 text-sm text-neutral-600">
-              Drill into centers, catalog, batches, and live activity across the full network.
+              Press a name to see more about it.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -427,11 +392,11 @@ export default function AdminDashboardPanel({
       {activeTab === "overview" ? (
         <div className="grid gap-4 xl:grid-cols-2 2xl:grid-cols-3">
           <PreviewPanel
-            title="Top centers"
+            title="Centers with most learners"
             total={totals?.trainingCenters ?? 0}
             loading={loading}
             hasItems={(platformOverview?.preview.centers.length ?? 0) > 0}
-            emptyMessage="Centers will appear once training centers are registered."
+            emptyMessage="Centers are shown here when you add them."
             onViewAll={() => {
               setCenterPage(1);
               changeTab("centers");
@@ -441,7 +406,7 @@ export default function AdminDashboardPanel({
               <PreviewRow
                 key={center.centerId}
                 title={formatCenterDisplayName(center.centerName)}
-                subtitle={`${center.district}, ${center.state} · ${center.activeBatchCount} active batches`}
+                subtitle={`${center.district}, ${center.state} · ${center.activeBatchCount} running batches`}
                 value={center.learnerCount}
                 valueLabel="learners"
               />
@@ -449,11 +414,11 @@ export default function AdminDashboardPanel({
           </PreviewPanel>
 
           <PreviewPanel
-            title="Top sectors"
+            title="Sectors with most learners"
             total={totals?.sectors ?? 0}
             loading={loading}
             hasItems={(platformOverview?.preview.sectors.length ?? 0) > 0}
-            emptyMessage="Sector stats appear once catalog and batches exist."
+            emptyMessage="Sectors are shown here when there are batches."
             onViewAll={() => {
               setCatalogKind("sectors");
               setCatalogPage(1);
@@ -466,17 +431,17 @@ export default function AdminDashboardPanel({
                 title={sector.sectorName}
                 subtitle={`${sector.courseCount} courses · ${sector.batchCount} batches`}
                 value={sector.enrolledLearners}
-                valueLabel="enrolled"
+                valueLabel="learners"
               />
             ))}
           </PreviewPanel>
 
           <PreviewPanel
-            title="Top courses"
+            title="Courses with most learners"
             total={totals?.courses ?? 0}
             loading={loading}
             hasItems={(platformOverview?.preview.courses.length ?? 0) > 0}
-            emptyMessage="Course stats appear once courses and batches are linked."
+            emptyMessage="Courses are shown here when there are batches."
             onViewAll={() => {
               setCatalogKind("courses");
               setCatalogPage(1);
@@ -487,24 +452,24 @@ export default function AdminDashboardPanel({
               <PreviewRow
                 key={course.courseId}
                 title={course.courseName}
-                subtitle={`${course.sectorName} · ${course.activeBatchCount} active`}
+                subtitle={`${course.sectorName} · ${course.activeBatchCount} running`}
                 value={course.enrolledLearners}
-                valueLabel="enrolled"
+                valueLabel="learners"
               />
             ))}
           </PreviewPanel>
 
           <PreviewPanel
-            title="Recent batches"
+            title="Newest batches"
             total={totals?.batches ?? 0}
             loading={loading}
             hasItems={(platformOverview?.preview.batches.length ?? 0) > 0}
-            emptyMessage="Batch activity will show up once batches are created."
+            emptyMessage="Batches are shown here when you make them."
             onViewAll={() => {
               setBatchPage(1);
               changeTab("batches");
             }}
-            footerAction={{ label: "Open batch manager", onClick: () => router.push(`${basePath}/batches`) }}
+            footerAction={{ label: "See all batches", onClick: () => router.push(`${basePath}/batches`) }}
           >
             {(platformOverview?.preview.batches ?? []).map((batch) => (
               <PreviewRow
@@ -518,11 +483,11 @@ export default function AdminDashboardPanel({
           </PreviewPanel>
 
           <PreviewPanel
-            title="Latest activity"
+            title="What happened last"
             total={activityTotal || platformOverview?.preview.activity.length || 0}
             loading={loading}
             hasItems={(platformOverview?.preview.activity.length ?? 0) > 0}
-            emptyMessage="Platform activity will stream in here."
+            emptyMessage="Nothing happened yet."
             onViewAll={() => {
               setActivityPage(1);
               changeTab("activity");
@@ -531,9 +496,9 @@ export default function AdminDashboardPanel({
           >
             {(platformOverview?.preview.activity ?? []).map((activity) => (
               <div key={activity.id} className="rounded-2xl bg-slate-50 px-3 py-2.5">
-                <p className="text-sm font-medium text-neutral-900">{formatActivityLabel(activity.action)}</p>
+                <p className="text-sm font-medium text-neutral-900">{describeActivity(activity.action)}</p>
                 <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-neutral-500">
-                  <span>{formatEntityType(activity.entityType)}</span>
+                  <span>{describeActivitySubject(activity.entityType)}</span>
                   <span>
                     {new Date(activity.createdAt).toLocaleString(undefined, {
                       dateStyle: "medium",
@@ -570,7 +535,7 @@ export default function AdminDashboardPanel({
             </>
           }
           loading={sectionLoading}
-          emptyMessage="No training centers match your filters."
+          emptyMessage="No training center found."
           isEmpty={!sectionLoading && centerItems.length === 0}
         >
           <div className="grid gap-3 p-4 lg:grid-cols-2">
@@ -620,7 +585,7 @@ export default function AdminDashboardPanel({
             </>
           }
           loading={sectionLoading}
-          emptyMessage={`No ${catalogKind} match your search.`}
+          emptyMessage={`No ${catalogKind} found.`}
           isEmpty={!sectionLoading && catalogItems.length === 0}
         >
           <div className="grid gap-3 p-4 sm:grid-cols-2">
@@ -633,7 +598,7 @@ export default function AdminDashboardPanel({
                     stats={[
                       { label: "Courses", value: sector.courseCount },
                       { label: "Batches", value: sector.batchCount },
-                      { label: "Enrolled", value: sector.enrolledLearners },
+                      { label: "In batches", value: sector.enrolledLearners },
                     ]}
                   />
                 ))
@@ -644,8 +609,8 @@ export default function AdminDashboardPanel({
                     code={course.sectorName}
                     stats={[
                       { label: "Batches", value: course.batchCount },
-                      { label: "Active", value: course.activeBatchCount },
-                      { label: "Enrolled", value: course.enrolledLearners },
+                      { label: "Running", value: course.activeBatchCount },
+                      { label: "In batches", value: course.enrolledLearners },
                     ]}
                   />
                 ))}
@@ -682,14 +647,14 @@ export default function AdminDashboardPanel({
             </>
           }
           loading={sectionLoading}
-          emptyMessage="No batches match your filters."
+          emptyMessage="No batch found."
           isEmpty={!sectionLoading && batchItems.length === 0}
         >
           <div className="max-h-[440px] overflow-auto">
             <table className="w-full min-w-[820px] text-sm">
               <thead className="sticky top-0 bg-slate-50/95 backdrop-blur">
                 <tr className="border-b border-slate-100">
-                  {["Batch", "Center", "Course", "Status", "Schedule", "Enrolled", "Synced"].map((heading) => (
+                  {["Batch", "Center", "Course", "Status", "Dates", "In batches", "On SIDH"].map((heading) => (
                     <th
                       key={heading}
                       className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-widest text-slate-500"
@@ -760,20 +725,20 @@ export default function AdminDashboardPanel({
                   setActivitySearch(value);
                   setActivityPage(1);
                 }}
-                placeholder="Search activity..."
+                placeholder="Search..."
               />
             </>
           }
           loading={sectionLoading}
-          emptyMessage="No activity matches your filters."
+          emptyMessage="Nothing found."
           isEmpty={!sectionLoading && activityItems.length === 0}
         >
           <div className="max-h-[440px] divide-y divide-slate-100 overflow-y-auto">
             {activityItems.map((activity) => (
               <div key={activity.id} className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
                 <div className="min-w-0">
-                  <p className="font-medium text-neutral-900">{formatActivityLabel(activity.action)}</p>
-                  <p className="text-xs text-neutral-500">{formatEntityType(activity.entityType)}</p>
+                  <p className="font-medium text-neutral-900">{describeActivity(activity.action)}</p>
+                  <p className="text-xs text-neutral-500">{describeActivitySubject(activity.entityType)}</p>
                 </div>
                 <span className="shrink-0 text-xs text-neutral-500">
                   {new Date(activity.createdAt).toLocaleString(undefined, {
@@ -915,7 +880,7 @@ function CenterCard({
             {[
               { label: "Learners", value: center.learnerCount },
               { label: "Batches", value: center.batchCount },
-              { label: "Enrolled", value: center.enrolledInBatches },
+              { label: "In batches", value: center.enrolledInBatches },
             ].map((stat) => (
               <div key={stat.label} className="rounded-xl bg-white px-2 py-1.5 text-center ring-1 ring-slate-100">
                 <p className="text-sm font-semibold text-slate-900">{stat.value.toLocaleString()}</p>
@@ -926,11 +891,11 @@ function CenterCard({
           <div className="mt-3 flex flex-wrap gap-2 text-[10px]">
             <span className="rounded-full bg-white px-2 py-0.5 ring-1 ring-slate-200 capitalize">{formatCenterStatus(center.status)}</span>
             <span className="rounded-full bg-white px-2 py-0.5 ring-1 ring-slate-200">
-              {center.ongoingLearners.toLocaleString()} training
+              {center.ongoingLearners.toLocaleString()} in training
             </span>
             {center.pendingSyncLearners > 0 ? (
               <span className="rounded-full bg-amber-50 px-2 py-0.5 text-amber-700 ring-1 ring-amber-200">
-                {center.pendingSyncLearners.toLocaleString()} pending sync
+                {center.pendingSyncLearners.toLocaleString()} not on SIDH yet
               </span>
             ) : null}
           </div>

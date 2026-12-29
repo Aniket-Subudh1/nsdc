@@ -75,7 +75,7 @@ describe("batch validation", () => {
         candidateIds: Array.from({ length: 1001 }, (_, index) => `cand_${index + 1}`),
         fee: 500,
       }),
-    ).toThrow("Batch size must never exceed 1000 candidates");
+    ).toThrow("A batch can have up to 1000 learners");
   });
 
   it("rejects assessment dates on the batch end date", () => {
@@ -128,7 +128,7 @@ describe("batch validation", () => {
         startDate: "2026-03-02",
         endDate: "2026-03-01",
       }),
-    ).toThrow("Batch start date must be before end date");
+    ).toThrow("The end date must be after the start date");
   });
 
   const batchWithFee = (fee: number) => ({

@@ -40,7 +40,7 @@ export default function LearnerProgramsPanel() {
       toast.success(`${added.name} added`);
       await revalidateKeys(LEARNER_PROGRAMS_KEY, PORTAL_OPTIONS_KEY);
     } catch (caught) {
-      toast.error(getErrorMessage(caught, "Unable to add the program"));
+      toast.error(getErrorMessage(caught, "Could not add the program"));
     } finally {
       setIsAdding(false);
     }
@@ -57,7 +57,7 @@ export default function LearnerProgramsPanel() {
       toast.success(`${programName} deleted`);
       await revalidateKeys(LEARNER_PROGRAMS_KEY, PORTAL_OPTIONS_KEY);
     } catch (caught) {
-      toast.error(getErrorMessage(caught, "Unable to delete the program"));
+      toast.error(getErrorMessage(caught, "Could not delete the program"));
     } finally {
       setDeletingId(null);
     }
@@ -66,9 +66,8 @@ export default function LearnerProgramsPanel() {
   return (
     <div className="max-w-3xl space-y-4 p-4 sm:p-5">
       <p className="text-sm text-slate-600">
-        These are the programs you choose for a learner, such as Farmer or CSR. A new program appears in the learner
-        form, Excel templates, filters and reports. Download a fresh Excel template after adding one.
-      </p>
+        Choose one of these programs for every learner, for example Farmer or CSR. After you add a program, download the blank Excel form again.
+        </p>
 
       <form onSubmit={handleAdd} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
         <label htmlFor="learner-program-name" className="text-sm font-medium text-slate-700">
@@ -100,7 +99,7 @@ export default function LearnerProgramsPanel() {
 
       {error ? (
         <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-          {getErrorMessage(error, "Unable to load programs")}
+          {getErrorMessage(error, "Could not load programs")}
         </div>
       ) : !programs ? (
         <div className="flex justify-center py-10 text-slate-400">
@@ -123,9 +122,9 @@ export default function LearnerProgramsPanel() {
                   <td className="px-4 py-3 text-slate-600">{learnerCount.toLocaleString("en-IN")}</td>
                   <td className="px-4 py-3 text-right">
                     {!learnerProgramId ? (
-                      <span className="text-xs text-slate-400">Default</span>
+                      <span className="text-xs text-slate-400">Always there</span>
                     ) : learnerCount > 0 ? (
-                      <span className="text-xs text-slate-400">In use</span>
+                      <span className="text-xs text-slate-400">Has learners</span>
                     ) : (
                       <button
                         type="button"

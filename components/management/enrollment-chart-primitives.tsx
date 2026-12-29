@@ -64,25 +64,25 @@ export function DualBarRow({
         <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-xs tabular-nums">
           <span>
             <span className="font-semibold text-sky-600">{enrolled.toLocaleString("en-IN")}</span>
-            <span className="ml-0.5 text-neutral-400">enrolled</span>
+            <span className="ml-0.5 text-neutral-400">in batches</span>
           </span>
           <span>
             <span className="font-semibold text-emerald-600">{synced.toLocaleString("en-IN")}</span>
-            <span className="ml-0.5 text-neutral-400">synced</span>
+            <span className="ml-0.5 text-neutral-400">on SIDH</span>
           </span>
         </div>
       </div>
       <div className="space-y-1.5">
         <HorizontalMetricBar
           fillClass="bg-sky-500"
-          legend="Enrolled"
+          legend="In batches"
           suffix={pct(enrolled, capacityDenominator)}
           value={enrolled}
           widthPct={enrolledWidth}
         />
         <HorizontalMetricBar
           fillClass="bg-emerald-500"
-          legend="Synced"
+          legend="On SIDH"
           suffix={pct(synced, enrolled)}
           value={synced}
           widthPct={syncedWidth}
@@ -172,13 +172,13 @@ export function ColumnBarChart({
                     <div
                       className={cn("shrink-0 rounded-t-sm", colorClass)}
                       style={{ width: `${CHART.groupedBarWidth}px`, height: `${primaryH}px` }}
-                      title={`${bar.label} — Enrolled: ${bar.primary.toLocaleString("en-IN")}`}
+                      title={`${bar.label} — In batches: ${bar.primary.toLocaleString("en-IN")}`}
                     />
                     {showSecondary && bar.secondary !== undefined ? (
                       <div
                         className={cn("shrink-0 rounded-t-sm", secondaryColorClass)}
                         style={{ width: `${CHART.groupedBarWidth}px`, height: `${secondaryH}px` }}
-                        title={`${bar.label} — Synced: ${bar.secondary.toLocaleString("en-IN")}`}
+                        title={`${bar.label} — On SIDH: ${bar.secondary.toLocaleString("en-IN")}`}
                       />
                     ) : null}
                   </div>
@@ -198,15 +198,15 @@ export function ColumnBarChart({
       <div className="mt-4 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 border-t border-slate-100 pt-3">
         <div className="flex items-center gap-1.5">
           <div className={cn("h-2.5 w-2.5 shrink-0 rounded-sm", colorClass)} />
-          <span className="text-[10px] text-neutral-600">Enrolled</span>
+          <span className="text-[10px] text-neutral-600">In batches</span>
         </div>
         {showSecondary ? (
           <div className="flex items-center gap-1.5">
             <div className={cn("h-2.5 w-2.5 shrink-0 rounded-sm", secondaryColorClass)} />
-            <span className="text-[10px] text-neutral-600">Synced to SIDH</span>
+            <span className="text-[10px] text-neutral-600">On SIDH</span>
           </div>
         ) : null}
-        <span className="text-[10px] text-neutral-400">Max scale: {formatCompact(maxVal)}</span>
+        <span className="text-[10px] text-neutral-400">Highest: {formatCompact(maxVal)}</span>
       </div>
     </div>
   );

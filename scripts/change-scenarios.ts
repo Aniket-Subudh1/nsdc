@@ -40,8 +40,8 @@ runScenarios(async () => {
     check(job.validRows === 2 && job.invalidRows === 3, `${job.validRows} valid, ${job.invalidRows} invalid`);
     const invalid = await rowsOf(job.importJobId, "invalid");
     const reasons = invalid.map((row) => row.errors.map((error) => error.message).join(" | "));
-    check(reasons[0]!.includes('"Lod Test Center" is not in the list'), `reason: ${reasons[0]}`);
-    check(reasons[1]!.includes("do not have access"), `reason: ${reasons[1]}`);
+    check(reasons[0]!.includes('"Lod Test Center" is not known'), `reason: ${reasons[0]}`);
+    check(reasons[1]!.includes("not allowed to use the training center"), `reason: ${reasons[1]}`);
     check(invalid[2]!.errors.length >= 2, `only one reason: ${reasons[2]}`);
 
     const other = await uploadLearners([taken.row]);

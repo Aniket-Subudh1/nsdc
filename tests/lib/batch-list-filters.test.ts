@@ -131,8 +131,8 @@ describe("parseBatchListFilters", () => {
 });
 
 describe("describeEnrollmentProgress", () => {
-  it("says how many learners need review", () => {
-    expect(describeEnrollmentProgress(rejectedEnrollmentBatch)).toEqual({ label: "80 need review", tone: "rose" });
+  it("says how many learners to check", () => {
+    expect(describeEnrollmentProgress(rejectedEnrollmentBatch)).toEqual({ label: "80 to check", tone: "rose" });
   });
 
   it("says nothing when every learner is enrolled", () => {
@@ -140,8 +140,8 @@ describe("describeEnrollmentProgress", () => {
   });
 
   it("reports learners still waiting or not yet enrolled", () => {
-    expect(describeEnrollmentProgress(makeBatch({ enrollmentCounts: { queued: 5, synced: 75 } }))).toEqual({ label: "5 waiting to enroll", tone: "sky" });
-    expect(describeEnrollmentProgress(makeBatch({ enrollmentCounts: { not_enrolled: 30 } }))).toEqual({ label: "30 not enrolled yet", tone: "slate" });
+    expect(describeEnrollmentProgress(makeBatch({ enrollmentCounts: { queued: 5, synced: 75 } }))).toEqual({ label: "5 waiting to be sent", tone: "sky" });
+    expect(describeEnrollmentProgress(makeBatch({ enrollmentCounts: { not_enrolled: 30 } }))).toEqual({ label: "30 not on SIDH yet", tone: "slate" });
   });
 });
 
@@ -163,7 +163,7 @@ describe("batches closed to new learners", () => {
   });
 
   it.each([
-    ["enrolled on SIDH", { enrollmentCounts: { manual_review: 1, synced: 79 } }],
+    ["learners on SIDH", { enrollmentCounts: { manual_review: 1, synced: 79 } }],
     ["full", { candidateCount: 80 }],
     ["cancelled", { status: "cancelled" }],
     ["cancelled", { syncState: { ...open.syncState, batchSync: { remoteStatus: "cancelled", status: "synced" } } }],

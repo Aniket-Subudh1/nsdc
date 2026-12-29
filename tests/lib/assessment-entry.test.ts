@@ -26,12 +26,12 @@ const complete: AssessmentEntry = {
 describe("assessment entry", () => {
   it("names everything that is missing on a blank learner", () => {
     expect(listAssessmentEntryProblems(EMPTY_ASSESSMENT_ENTRY)).toEqual([
-      "training status is missing",
-      "attendance is missing",
-      "result is missing",
-      "score is missing",
-      "certified is missing",
-      "certificate name is missing",
+      "training status is empty",
+      "attendance is empty",
+      "result is empty",
+      "score is empty",
+      "certified (yes or no) is empty",
+      "name of the certificate is empty",
     ]);
   });
 
@@ -50,8 +50,8 @@ describe("assessment entry", () => {
   });
 
   it("refuses values that contradict each other", () => {
-    expect(listAssessmentEntryProblems({ ...complete, trainingStatus: "dropout" })).toEqual(["a dropout cannot have the result Pass"]);
-    expect(listAssessmentEntryProblems({ ...complete, result: "Fail" })).toEqual(["a learner with the result Fail cannot be certified"]);
+    expect(listAssessmentEntryProblems({ ...complete, trainingStatus: "dropout" })).toEqual(["a learner who left cannot have Pass"]);
+    expect(listAssessmentEntryProblems({ ...complete, result: "Fail" })).toEqual(["a learner with Fail cannot be certified"]);
   });
 
   it("carries over what follows by definition, and nothing else", () => {

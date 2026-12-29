@@ -24,7 +24,7 @@ const TrainingPartnerForgotPasswordPage = async () => {
 
   return (
     <main className="min-h-screen flex bg-[#f8fbff] overflow-hidden">
-      <ForgotPasswordBrandPanel description="Reset your training partner access securely with an OTP sent to your registered email." />
+      <ForgotPasswordBrandPanel description="We send a code to your email. With it you can choose a new password." />
 
       <section className="flex-1 flex items-center justify-center px-5 sm:px-8 md:px-12 py-10 min-h-screen relative">
         <div className="absolute inset-0 overflow-hidden">
@@ -40,8 +40,8 @@ const TrainingPartnerForgotPasswordPage = async () => {
           </div>
 
           <ForgotPasswordForm
-            heading="Forgot your training partner password?"
-            subHeading="Enter your registered training partner email to receive a 6 digit OTP and reset your password."
+            heading="Forgot your password?"
+            subHeading="Type your email. We send you a 6 digit code to choose a new password."
             placeholderMail={AUTH_CONTENT.trainingPartner.PlaceholderMail}
             portal={AUTH_CONTENT.trainingPartner.portal}
             loginUrl="/training-partner/login"

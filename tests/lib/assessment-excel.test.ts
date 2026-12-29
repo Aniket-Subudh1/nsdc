@@ -40,7 +40,7 @@ describe("assessment excel", () => {
   });
 
   it("formats SIDH lifecycle badges", () => {
-    expect(formatSidhLifecycleLabel("assessed")).toBe("Assessed / Placement-ready");
+    expect(formatSidhLifecycleLabel("assessed")).toBe("Results sent");
     expect(formatSidhLifecycleLabel("certified")).toBe("Certified");
   });
 
@@ -81,8 +81,8 @@ describe("assessment excel", () => {
     expect(result.rows[1]!.entry.score).toBe("");
     expect(result.problems).toEqual([
       "Row 3 (Learner 1): this learner is already in row 2, so the row was not used",
-      "Row 4 (Learner 9): this learner is not enrolled in this batch, so the row was not used",
-      "Row 5 (Learner 1): Candidate ID and SIDH Candidate ID do not belong to the same learner, so the row was not used",
+      "Row 4 (Learner 9): this learner is not in this batch. The row was not used",
+      "Row 5 (Learner 1): the two IDs belong to different learners. The row was not used",
     ]);
   });
 

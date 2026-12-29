@@ -320,7 +320,7 @@ describe("candidate sync worker", () => {
     expect(candidate.sidhCandidateId).toBeNull();
     expect(candidate.syncState).toMatchObject({ lastFailureCode: "SIDH_DUPLICATE_CANDIDATE", status: "manual_review" });
     expect(String((candidate.syncState as { lastFailureMessage?: string }).lastFailureMessage)).toContain(
-      "already belongs to Rajarao Sabar (mobile 8260417646)",
+      "that ID belongs to Rajarao Sabar (mobile 8260417646)",
     );
   });
 });

@@ -336,25 +336,25 @@ function isInternalProgramId(programId: string) {
 
 function ensureCanReadBatches(actor: AuthSession) {
   if (!getPermissionsForRoles(actor.user.roles).includes("batches:read")) {
-    throw new ApiError(403, "FORBIDDEN", "You do not have access to batches");
+    throw new ApiError(403, "FORBIDDEN", "You are not allowed to see batches");
   }
 }
 
 function ensureCanWriteBatches(actor: AuthSession) {
   if (!canManageBatches(actor.user.roles)) {
-    throw new ApiError(403, "FORBIDDEN", "You do not have access to manage batches");
+    throw new ApiError(403, "FORBIDDEN", "You are not allowed to change batches");
   }
 }
 
 function ensureCanWriteAttendance(actor: AuthSession) {
   if (!canManageAttendance(actor.user.roles)) {
-    throw new ApiError(403, "FORBIDDEN", "You do not have access to manage attendance");
+    throw new ApiError(403, "FORBIDDEN", "You are not allowed to change attendance");
   }
 }
 
 function ensureCanProcessBatchSync(actor: AuthSession) {
   if (!canManageBatchSync(actor.user.roles)) {
-    throw new ApiError(403, "FORBIDDEN", "You do not have access to process batch sync jobs");
+    throw new ApiError(403, "FORBIDDEN", "You are not allowed to send batches to SIDH");
   }
 }
 
@@ -384,7 +384,7 @@ function parseDate(value: string) {
   const parsed = new Date(`${value}T00:00:00.000Z`);
 
   if (Number.isNaN(parsed.getTime())) {
-    throw new ApiError(400, "INVALID_DATE", "Invalid date provided");
+    throw new ApiError(400, "INVALID_DATE", "The date is not correct");
   }
 
   return parsed;
@@ -395,7 +395,7 @@ function resolveScopedCenterFilter(actor: AuthSession, centerId?: string) {
 
   if (centerId) {
     if (!isPlatformAdmin && !canAccessCenters(actor.user.roles, actor.user.centerIds, [centerId])) {
-      throw new ApiError(403, "FORBIDDEN", "You do not have access to the requested center scope");
+      throw new ApiError(403, "FORBIDDEN", "You are not allowed to use this training center");
     }
 
     return centerId;
@@ -693,7 +693,7 @@ async function ensureTrainingCenter(centerId: string) {
   }
 
   if (center.status !== "active") {
-    throw new ApiError(400, "CENTER_INACTIVE", "Selected training center is not active");
+    throw new ApiError(400, "CENTER_INACTIVE", "This training center is closed");
   }
 
   return center;
@@ -750,7 +750,7 @@ async function ensureScheme(schemeId: string) {
   }
 
   if (scheme.status !== "active") {
-    throw new ApiError(400, "SCHEME_INACTIVE", "Selected scheme is not active");
+    throw new ApiError(400, "SCHEME_INACTIVE", "This scheme is not in use");
   }
 
   return scheme;
@@ -774,56 +774,56 @@ async function validateBatchMasterData(input: {
     : null;
 
   if (course.status !== "active" || course.approvalStatus !== "approved") {
-    throw new ApiError(400, "COURSE_NOT_SYNC_ELIGIBLE", "Selected course mapping is not approved and active");
+    throw new ApiError(400, "COURSE_NOT_SYNC_ELIGIBLE", "This course is not approved or not in use");
   }
 
   if (course.validityStartDate.getTime() > input.startDate.getTime() || course.validityEndDate.getTime() < input.endDate.getTime()) {
-    throw new ApiError(400, "COURSE_VALIDITY_INVALID", "Selected course mapping is not valid for the requested batch dates");
+    throw new ApiError(400, "COURSE_VALIDITY_INVALID", "The course is not open on the dates of the batch");
   }
 
   if ((course.schemeIds ?? []).length > 0 && !(course.schemeIds ?? []).includes(input.schemeId)) {
-    throw new ApiError(400, "COURSE_SCHEME_MISMATCH", "Selected course is not mapped to the chosen scheme");
+    throw new ApiError(400, "COURSE_SCHEME_MISMATCH", "This course does not belong to the chosen scheme");
   }
 
   if ((course.programIds ?? []).length > 0 && (center.programIds ?? []).length > 0) {
     const hasAllowedProgram = (course.programIds ?? []).some((programId) => (center.programIds ?? []).includes(programId));
 
     if (!hasAllowedProgram) {
-      throw new ApiError(400, "CENTER_PROGRAM_MISMATCH", "Selected training center is not aligned to the course program mapping");
+      throw new ApiError(400, "CENTER_PROGRAM_MISMATCH", "This training center does not teach the program of the course");
     }
   }
 
   if (scheme.validFrom && scheme.validFrom.getTime() > input.startDate.getTime()) {
-    throw new ApiError(400, "SCHEME_VALIDITY_INVALID", "Selected scheme is not yet valid for the requested batch dates");
+    throw new ApiError(400, "SCHEME_VALIDITY_INVALID", "The scheme starts after the batch");
   }
 
   if (scheme.validTo && scheme.validTo.getTime() < input.endDate.getTime()) {
-    throw new ApiError(400, "SCHEME_VALIDITY_INVALID", "Selected scheme expires before the batch end date");
+    throw new ApiError(400, "SCHEME_VALIDITY_INVALID", "The scheme ends before the batch");
   }
 
   if (input.syncEnabled) {
     if (!center.sidhTcId?.trim()) {
-      throw new ApiError(400, "CENTER_SIDH_TC_ID_MISSING", "Selected training center is missing SIDH TC metadata");
+      throw new ApiError(400, "CENTER_SIDH_TC_ID_MISSING", "This training center has no center ID on SIDH (TC ID)");
     }
 
     if (isTrainingPartnerId(center.sidhTcId)) {
       throw new ApiError(
         400,
         "CENTER_SIDH_TC_ID_INVALID",
-        "Training center SIDH TC ID must be the SIDH training center ID, not the training partner ID",
+        "The training center has the training partner ID (TP). It needs its own center ID (TC)",
       );
     }
 
     if (!center.verifiedForSidh) {
-      throw new ApiError(400, "CENTER_NOT_VERIFIED", "Verify the training center before using it for SIDH sync");
+      throw new ApiError(400, "CENTER_NOT_VERIFIED", "First press Mark as checked for this training center");
     }
 
     if (!course.sidhCourseId) {
-      throw new ApiError(400, "COURSE_SIDH_MAPPING_MISSING", "Selected course is missing SIDH mapping metadata");
+      throw new ApiError(400, "COURSE_SIDH_MAPPING_MISSING", "This course has no course ID on SIDH");
     }
 
     if (!scheme.syncEnabled || !scheme.sidhSchemeId || !scheme.sidhSchemeReferenceId) {
-      throw new ApiError(400, "SCHEME_SYNC_METADATA_INCOMPLETE", "Selected scheme is missing required SIDH sync metadata");
+      throw new ApiError(400, "SCHEME_SYNC_METADATA_INCOMPLETE", "This scheme has no scheme ID on SIDH");
     }
   }
 
@@ -832,7 +832,7 @@ async function validateBatchMasterData(input: {
 
 function ensureCenterAssignedForSync(centerId: string, syncEnabled: boolean) {
   if (syncEnabled && centerId === UNASSIGNED_CENTER_ID) {
-    throw new ApiError(400, "CENTER_REQUIRED_FOR_SYNC", "Select a training center before enabling SIDH sync");
+    throw new ApiError(400, "CENTER_REQUIRED_FOR_SYNC", "Choose the training center first");
   }
 }
 
@@ -888,7 +888,7 @@ export async function assertRosterCanChange(batch: Pick<ServiceBatch, "batchId" 
     throw new ApiError(
       409,
       "ENROLLMENT_PUSH_IN_PROGRESS",
-      "This batch's learners are being enrolled on NSDC_SIDH right now. Wait for it to finish, then change the list.",
+      "The learners are being sent to SIDH now. Please wait until it is finished.",
     );
   }
   // If SIDH took the list and it changes here, the two can never be matched again.
@@ -896,7 +896,7 @@ export async function assertRosterCanChange(batch: Pick<ServiceBatch, "batchId" 
     throw new ApiError(
       409,
       "ENROLLMENT_UNCONFIRMED",
-      "NSDC_SIDH gave no clear answer when this list was sent, so it may already hold these learners. Push the enrollment again first; that settles it. Then change the list.",
+      "SIDH gave no clear answer. First press Send learners to SIDH again. Nobody is added twice. After that you can change the learners.",
     );
   }
 
@@ -1049,7 +1049,7 @@ export function evaluateCandidateBatchAssignment(
   if (!candidate.sidhCandidateId) {
     errors.push({
       field: "sidhCandidateId",
-      message: "Learner must have a verified SIDH candidate ID before batch assignment",
+      message: "This learner has no SIDH ID yet",
     });
   }
 
@@ -1057,7 +1057,7 @@ export function evaluateCandidateBatchAssignment(
   if (candidateSyncStatus && !["linked", "synced"].includes(candidateSyncStatus)) {
     errors.push({
       field: "syncState.status",
-      message: "Learner must be verified on SIDH before batch assignment",
+      message: "This learner is not on SIDH yet",
     });
   }
 
@@ -1068,7 +1068,7 @@ export function evaluateCandidateBatchAssignment(
   ) {
     errors.push({
       field: "centerId",
-      message: "Learner is assigned to a different training center",
+      message: "This learner belongs to another training center",
     });
   }
 
@@ -1076,7 +1076,7 @@ export function evaluateCandidateBatchAssignment(
   if (age < course.minimumAge) {
     errors.push({
       field: "dateOfBirth",
-      message: "Learner does not satisfy the course minimum age",
+      message: "This learner is too young for the course",
     });
   }
 
@@ -1089,7 +1089,7 @@ export function evaluateCandidateBatchAssignment(
   ) {
     errors.push({
       field: "programId",
-      message: "Learner is not aligned to the batch course program mapping",
+      message: "The program of this learner does not fit this course",
     });
   }
 
@@ -1174,7 +1174,7 @@ async function validateCandidateAssignments(batch: BatchAssignmentContext, candi
   const uniqueCandidateIds = [...new Set(candidateIds.map((candidateId) => normalizeString(candidateId)).filter(Boolean))];
 
   if (uniqueCandidateIds.length === 0) {
-    throw new ApiError(400, "CANDIDATE_REQUIRED", "At least one candidate is required");
+    throw new ApiError(400, "CANDIDATE_REQUIRED", "Choose at least one learner");
   }
 
   const course = await ensureCourse(batch.courseId);
@@ -1201,7 +1201,7 @@ async function validateCandidateAssignments(batch: BatchAssignmentContext, candi
   })) as ServiceCandidate[];
 
   if (candidates.length !== incomingIds.length) {
-    throw new ApiError(400, "CANDIDATE_NOT_FOUND", "One or more candidates do not exist");
+    throw new ApiError(400, "CANDIDATE_NOT_FOUND", "One of the learners is not saved here any more");
   }
 
   const evaluationContext: BatchAssignmentEvaluationContext = {
@@ -1418,7 +1418,7 @@ function isBatchAlreadyEnrolledReply(message: string) {
 }
 
 const BATCH_ALREADY_ENROLLED_MESSAGE =
-  "NSDC_SIDH has already enrolled this batch and takes one enrollment per batch, so no more learners can be added to it.";
+  "The learners of this batch are already on SIDH. No more learners can be added.";
 
 function updateLastAttempt(state: QueuedSyncState, patch: Partial<SyncAttempt>) {
   const attempts = [...(state.attempts ?? [])];
@@ -1459,11 +1459,11 @@ async function validateEnrollmentEligibility(
   const requireSidhCandidateIds = options.requireSidhCandidateIds ?? true;
 
   if (!effectiveSidhBatchId) {
-    throw new ApiError(400, "BATCH_NOT_SYNCED", "Batch must have a SIDH batch ID before enrollment sync");
+    throw new ApiError(400, "BATCH_NOT_SYNCED", "First send the batch to SIDH");
   }
 
   if (syncState.batchSync?.remoteStatus === "cancelled") {
-    throw new ApiError(409, "REMOTE_BATCH_CANCELLED", "The remote batch is cancelled and cannot accept enrollment");
+    throw new ApiError(409, "REMOTE_BATCH_CANCELLED", "This batch was cancelled on SIDH and takes no learners");
   }
 
   const batchCandidates = selectedBatchCandidates ?? ((await BatchCandidateModel.find({ batchId: batch.batchId })) as ServiceBatchCandidate[]);
@@ -1489,14 +1489,14 @@ async function validateEnrollmentEligibility(
     const candidate = candidateMap.get(batchCandidate.candidateId);
 
     if (!candidate) {
-      throw new ApiError(400, "CANDIDATE_NOT_FOUND", `Candidate ${batchCandidate.candidateId} could not be loaded for enrollment sync`);
+      throw new ApiError(400, "CANDIDATE_NOT_FOUND", `The learner ${batchCandidate.candidateId} is not saved here any more`);
     }
 
     if (requireSidhCandidateIds && !candidate.sidhCandidateId) {
       throw new ApiError(
         400,
         "CANDIDATE_NOT_SYNCED",
-        `Candidate ${candidate.candidateId} must have a SIDH candidate ID before enrollment sync`,
+        `The learner ${candidate.candidateId} has no SIDH ID yet`,
       );
     }
   }
@@ -1544,7 +1544,7 @@ export async function createBatch(actor: AuthSession, input: CreateBatchInput, r
 
   const existingBatch = await BatchModel.findOne({ batchCode: normalizeString(input.batchCode) }).select({ batchId: 1 });
   if (existingBatch) {
-    throw new ApiError(409, "BATCH_EXISTS", "A batch with this code already exists");
+    throw new ApiError(409, "BATCH_EXISTS", "Another batch already has this code");
   }
 
   const batchId = createPrefixedId("bat");
@@ -1595,7 +1595,7 @@ export async function createBatch(actor: AuthSession, input: CreateBatchInput, r
   });
 
   if (input.syncEnabled && !sidhFields.tpId) {
-    throw new ApiError(400, "SIDH_TP_ID_REQUIRED", "SIDH TP ID is required when batch sync is enabled");
+    throw new ApiError(400, "SIDH_TP_ID_REQUIRED", "Choose the training partner ID (TP ID)");
   }
 
   const batch = (await BatchModel.create({
@@ -1656,7 +1656,7 @@ export async function createBatch(actor: AuthSession, input: CreateBatchInput, r
 
 async function ensureBatchEditable(batch: ServiceBatch) {
   if (batch.sidhBatchId) {
-    throw new ApiError(409, "BATCH_ALREADY_SYNCED", "This batch is already synced to SIDH and cannot be edited");
+    throw new ApiError(409, "BATCH_ALREADY_SYNCED", "This batch is on SIDH and cannot be changed");
   }
 
   const syncState = await ensureBatchSyncState(batch.batchId);
@@ -1673,8 +1673,8 @@ async function ensureBatchEditable(batch: ServiceBatch) {
       409,
       "BATCH_SYNC_IN_PROGRESS",
       syncStatus === "synced"
-        ? "This batch is already synced to SIDH and cannot be edited"
-        : "This batch is currently syncing to SIDH. Wait for the push to finish before editing",
+        ? "This batch is on SIDH and cannot be changed"
+        : "This batch is being sent to SIDH now. Please wait",
     );
   }
 }
@@ -1724,7 +1724,7 @@ export async function updateBatch(actor: AuthSession, batchId: string, input: Up
   if (input.batchCode && normalizeString(input.batchCode) !== batch.batchCode) {
     const existingBatch = await BatchModel.findOne({ batchCode: normalizeString(input.batchCode) }).select({ batchId: 1 });
     if (existingBatch) {
-      throw new ApiError(409, "BATCH_EXISTS", "A batch with this code already exists");
+      throw new ApiError(409, "BATCH_EXISTS", "Another batch already has this code");
     }
   }
 
@@ -1823,7 +1823,7 @@ export async function updateBatch(actor: AuthSession, batchId: string, input: Up
     });
 
     if (nextSyncEnabled && !sidhFields.tpId) {
-      throw new ApiError(400, "SIDH_TP_ID_REQUIRED", "SIDH TP ID is required when batch sync is enabled");
+      throw new ApiError(400, "SIDH_TP_ID_REQUIRED", "Choose the training partner ID (TP ID)");
     }
 
     batch.sidhAssessmentMode = sidhFields.assessmentMode;
@@ -2004,7 +2004,7 @@ export async function resolveSidhBatchIdForActor(actor: AuthSession, batchId: st
     throw new ApiError(
       400,
       "BATCH_NOT_SYNCED",
-      "Batch must be synced to SIDH before certificates or assessments can be submitted",
+      "First send the batch to SIDH",
     );
   }
 
@@ -2031,7 +2031,7 @@ export async function downloadBatchCertificatesZip(
     .slice(0, MAX_CERTIFICATES_PER_ZIP);
 
   if (learners.length === 0) {
-    throw new ApiError(400, "CERTIFICATE_LEARNERS_MISSING", "No learners with a SIDH candidate ID are available for download");
+    throw new ApiError(400, "CERTIFICATE_LEARNERS_MISSING", "No learner of this batch has a SIDH ID");
   }
 
   const { connector } = getSidhRuntime();
@@ -2045,7 +2045,7 @@ export async function downloadBatchCertificatesZip(
     const fail = (message: string) => failed.push({ message, name: learner.candidateName ?? "", sidhCandidateId });
     if (Date.now() > stopAt) {
       ranOutOfTime = true;
-      fail("Not tried: NSDC_SIDH is answering too slowly. Download again later");
+      fail("Not downloaded: SIDH is too slow now. Try again later");
       return;
     }
     try {
@@ -2061,7 +2061,7 @@ export async function downloadBatchCertificatesZip(
   });
 
   if (files.size === 0) {
-    throw new ApiError(502, ranOutOfTime ? "CERTIFICATE_DOWNLOAD_TOO_SLOW" : "CERTIFICATE_ZIP_EMPTY", failed[0]?.message ?? "Unable to download certificates from SIDH");
+    throw new ApiError(502, ranOutOfTime ? "CERTIFICATE_DOWNLOAD_TOO_SLOW" : "CERTIFICATE_ZIP_EMPTY", failed[0]?.message ?? "Could not download the certificates from SIDH");
   }
 
   const JSZipModule = await import("jszip");
@@ -2121,10 +2121,10 @@ async function ensureBatchDeletable(batch: ServiceBatch, confirmedNotOnSidh: boo
   const syncState = await ensureBatchSyncState(batch.batchId);
 
   if (batch.sidhBatchId || syncState.sidhBatchId) {
-    throw new ApiError(409, "BATCH_ALREADY_SYNCED", "Synced batches cannot be deleted");
+    throw new ApiError(409, "BATCH_ALREADY_SYNCED", "A batch that is on SIDH cannot be deleted");
   }
   if (["queued", "processing"].includes(syncState.batchSync?.status ?? "")) {
-    throw new ApiError(409, "BATCH_SYNC_IN_PROGRESS", "This batch is currently syncing to SIDH and cannot be deleted yet");
+    throw new ApiError(409, "BATCH_SYNC_IN_PROGRESS", "This batch is being sent to SIDH now. Please wait");
   }
   if (!confirmedNotOnSidh && listUnsettledCreates(syncState.batchSync?.attempts).length > 0) {
     throw new ApiError(409, "SIDH_BATCH_CREATE_UNCONFIRMED", CHECK_PORTAL_FIRST_MESSAGE);
@@ -2145,7 +2145,7 @@ export async function deleteBatch(actor: AuthSession, batchId: string, requestId
     sidhBatchId: { $in: [null, ""] },
   });
   if (released.deletedCount === 0) {
-    throw new ApiError(409, "BATCH_SYNC_IN_PROGRESS", "This batch is currently syncing to SIDH and cannot be deleted yet");
+    throw new ApiError(409, "BATCH_SYNC_IN_PROGRESS", "This batch is being sent to SIDH now. Please wait");
   }
 
   await Promise.all([
@@ -2185,14 +2185,14 @@ export async function removeCandidateFromBatch(actor: AuthSession, batchId: stri
   })) as ServiceBatchCandidate | null;
 
   if (!batchCandidate) {
-    throw new ApiError(404, "BATCH_CANDIDATE_NOT_FOUND", "Candidate is not assigned to the batch");
+    throw new ApiError(404, "BATCH_CANDIDATE_NOT_FOUND", "This learner is not in the batch");
   }
 
   if (isEnrolledOnSidh(batchCandidate)) {
     throw new ApiError(
       409,
       "CANDIDATE_ALREADY_ENROLLED",
-      "This learner is already enrolled in SIDH and cannot be removed from the batch",
+      "This learner is already in the batch on SIDH and cannot be removed",
     );
   }
   await assertRosterCanChange(batch, "remove");
@@ -2200,7 +2200,7 @@ export async function removeCandidateFromBatch(actor: AuthSession, batchId: stri
   const deleteResult = await BatchCandidateModel.deleteOne({ batchId: batch.batchId, candidateId: normalizeString(candidateId) });
 
   if (!deleteResult.deletedCount) {
-    throw new ApiError(404, "BATCH_CANDIDATE_NOT_FOUND", "Candidate is not assigned to the batch");
+    throw new ApiError(404, "BATCH_CANDIDATE_NOT_FOUND", "This learner is not in the batch");
   }
 
   await Promise.all([
@@ -2237,7 +2237,7 @@ export async function removeAllCandidatesFromBatch(actor: AuthSession, batchId: 
   const removableCandidates = (await BatchCandidateModel.find(filter).select({ candidateId: 1 })) as Array<{ candidateId: string }>;
 
   if (removableCandidates.length === 0) {
-    throw new ApiError(404, "NO_REMOVABLE_CANDIDATES", "No removable learners were found in this batch");
+    throw new ApiError(404, "NO_REMOVABLE_CANDIDATES", "No learner of this batch can be removed");
   }
 
   const candidateIds = removableCandidates.map((candidate) => candidate.candidateId);
@@ -2265,7 +2265,7 @@ export async function removeAllCandidatesFromBatch(actor: AuthSession, batchId: 
 }
 
 const CHECK_PORTAL_FIRST_MESSAGE =
-  "NSDC_SIDH gave no clear answer when this batch was pushed, so it may already be there. Look for it on the NSDC_SIDH portal first.";
+  "This batch may already be on SIDH. First look for it on the SIDH website.";
 
 /**
  * Changes a push from outside the worker, unless a worker holds it at this very moment. The check and
@@ -2383,7 +2383,7 @@ async function assertSidhBatchIdUnused(actor: AuthSession, batchId: string, sidh
 
   const visible = actor.user.roles.includes("platform_admin") || canAccessCenters(actor.user.roles, actor.user.centerIds, [other.centerId]);
   const name = visible ? other.batchName || other.batchCode : "a batch of another training center";
-  throw new ApiError(409, "SIDH_BATCH_ID_IN_USE", `SIDH batch ${sidhBatchId} already belongs to ${name}. Check the ID on the NSDC_SIDH portal.`);
+  throw new ApiError(409, "SIDH_BATCH_ID_IN_USE", `The SIDH batch ID ${sidhBatchId} already belongs to ${name}. Check the ID on the SIDH website.`);
 }
 
 export async function linkBatchToSidh(
@@ -2400,7 +2400,7 @@ export async function linkBatchToSidh(
 
   const remoteBatchId = String(input.sidhBatchId).trim();
   if (!remoteBatchId) {
-    throw new ApiError(400, "SIDH_BATCH_ID_REQUIRED", "SIDH batch ID is required");
+    throw new ApiError(400, "SIDH_BATCH_ID_REQUIRED", "Type the SIDH batch ID");
   }
   if (!/^\d{4,12}$/.test(remoteBatchId)) {
     throw new ApiError(400, "SIDH_BATCH_ID_INVALID", `"${remoteBatchId}" is not a SIDH batch ID. It is a number, for example 4049550.`);
@@ -2409,7 +2409,7 @@ export async function linkBatchToSidh(
   const syncState = await ensureBatchSyncState(batch.batchId, actor.user.id);
   const now = new Date();
 
-  const inProgress = () => new ApiError(409, "BATCH_SYNC_IN_PROGRESS", "This batch is being sent to SIDH right now. Wait for it to finish before linking an ID.");
+  const inProgress = () => new ApiError(409, "BATCH_SYNC_IN_PROGRESS", "This batch is being sent to SIDH now. Please wait.");
   if (isPushRunning(syncState.batchSync) || isPushRunning(syncState.enrollmentSync)) {
     throw inProgress();
   }
@@ -2466,7 +2466,7 @@ export async function queueEnrollmentSync(actor: AuthSession, batchId: string, i
   const roster = await loadActiveEnrollmentRoster(batch.batchId);
 
   if (roster.length === 0) {
-    throw new ApiError(400, "BATCH_CANDIDATES_REQUIRED", "Select at least one batch candidate for enrollment sync");
+    throw new ApiError(400, "BATCH_CANDIDATES_REQUIRED", "Choose at least one learner");
   }
 
   const { candidateMap, syncState } = await validateEnrollmentEligibility(batch, roster, { requireSidhCandidateIds: false });
@@ -2624,7 +2624,7 @@ export async function createAttendanceImport(actor: AuthSession, batchId: string
   const [worksheet] = await readWorkbookSheetsFromArrayBuffer(fileBuffer, { defaultValue: "" });
 
   if (!worksheet) {
-    throw new ApiError(400, "ATTENDANCE_SHEET_MISSING", "The uploaded workbook does not contain a readable worksheet");
+    throw new ApiError(400, "ATTENDANCE_SHEET_MISSING", "Could not read the Excel file");
   }
 
   const rawRows = worksheet.rows;
@@ -2656,12 +2656,12 @@ export async function createAttendanceImport(actor: AuthSession, batchId: string
     if (normalized.attendanceDate) {
       const attendanceDate = parseDate(normalized.attendanceDate);
       if (attendanceDate.getTime() < batch.startDate.getTime() || attendanceDate.getTime() > batch.endDate.getTime()) {
-        errors.push({ field: "attendanceDate", message: "Attendance date must fall within the batch date range" });
+        errors.push({ field: "attendanceDate", message: "The date is not between the start and end of the batch" });
       }
     }
 
     if (normalized.candidateId && !rosterIdSet.has(normalized.candidateId)) {
-      errors.push({ field: "candidateId", message: "Candidate is not assigned to the selected batch" });
+      errors.push({ field: "candidateId", message: "This learner is not in the chosen batch" });
     }
 
     const dedupeKey = `${normalized.candidateId}|${normalized.attendanceDate}`;
@@ -2714,7 +2714,7 @@ export async function getAttendanceImport(actor: AuthSession, jobId: string) {
 
   const upload = (await AttendanceUploadModel.findOne({ attendanceUploadId: normalizeString(jobId) })) as ServiceAttendanceUpload | null;
   if (!upload) {
-    throw new ApiError(404, "ATTENDANCE_IMPORT_NOT_FOUND", "Attendance import job not found");
+    throw new ApiError(404, "ATTENDANCE_IMPORT_NOT_FOUND", "This file is not here any more. Upload it again");
   }
 
   await loadBatchWithScope(actor, upload.batchId);
@@ -2727,7 +2727,7 @@ export async function commitAttendanceImport(actor: AuthSession, jobId: string, 
 
   const upload = (await AttendanceUploadModel.findOne({ attendanceUploadId: normalizeString(jobId) })) as ServiceAttendanceUpload | null;
   if (!upload) {
-    throw new ApiError(404, "ATTENDANCE_IMPORT_NOT_FOUND", "Attendance import job not found");
+    throw new ApiError(404, "ATTENDANCE_IMPORT_NOT_FOUND", "This file is not here any more. Upload it again");
   }
 
   const batch = await loadBatchWithScope(actor, upload.batchId);
@@ -2736,12 +2736,12 @@ export async function commitAttendanceImport(actor: AuthSession, jobId: string, 
     throw new ApiError(409, "ATTENDANCE_ALREADY_COMMITTED", "This attendance file has already been saved");
   }
   if (upload.invalidRows > 0) {
-    throw new ApiError(400, "ATTENDANCE_IMPORT_INVALID", "Attendance imports with invalid rows must be corrected before commit");
+    throw new ApiError(400, "ATTENDANCE_IMPORT_INVALID", "Some rows are not correct. Correct them and upload the file again");
   }
 
   const validRows = upload.rows.filter((row) => row.status === "valid" && row.candidateId && row.attendanceDate && row.attendanceStatus);
   if (validRows.length === 0) {
-    throw new ApiError(400, "ATTENDANCE_IMPORT_EMPTY", "No valid attendance rows are available to commit");
+    throw new ApiError(400, "ATTENDANCE_IMPORT_EMPTY", "The file has no attendance to save");
   }
 
   // Learners may have left the batch since the file was checked.
@@ -2773,7 +2773,7 @@ export async function commitAttendanceImport(actor: AuthSession, jobId: string, 
     }).select({ attendanceRecordId: 1 });
 
     if (existingRecord) {
-      throw new ApiError(409, "ATTENDANCE_RECORD_EXISTS", "Attendance already exists for at least one staged candidate-day combination");
+      throw new ApiError(409, "ATTENDANCE_RECORD_EXISTS", "Attendance is already saved for some learners on these days");
     }
   }
 
@@ -2934,7 +2934,7 @@ export async function getBatchAttendanceSummary(actor: AuthSession, batchId: str
 }
 
 function classifyMessage(error: unknown) {
-  return error instanceof Error ? error.message : "Unknown sync failure";
+  return error instanceof Error ? error.message : "Something went wrong. Send again";
 }
 
 function resolveEnrollmentBatchSize(batch: Pick<ServiceBatch, "batchSize">) {
@@ -2943,10 +2943,10 @@ function resolveEnrollmentBatchSize(batch: Pick<ServiceBatch, "batchSize">) {
 
 export function describeEnrollmentRosterWait(expectedSize: number, rosterCount: number, missingSidhCount = 0) {
   if (missingSidhCount > 0) {
-    return `SIDH enrollment needs ${expectedSize} learners with a SIDH candidate ID. This batch has ${rosterCount}, and ${missingSidhCount} still need a CAN_ ID.`;
+    return `The batch needs ${expectedSize} learners with a SIDH ID. It has ${rosterCount}, and ${missingSidhCount} still need a CAN_ ID.`;
   }
 
-  return `SIDH requires exactly ${expectedSize} learners in one enrollment. This batch has ${rosterCount}.`;
+  return `SIDH needs exactly ${expectedSize} learners. This batch has ${rosterCount}.`;
 }
 
 async function loadActiveEnrollmentRoster(batchId: string) {
@@ -3153,7 +3153,7 @@ function buildEnrollmentPayload(batch: ServiceBatch, syncState: ServiceBatchSync
   const sidhBatchId = resolveSidhBatchId(syncState.sidhBatchId ?? batch.sidhBatchId);
 
   if (sidhBatchId === null) {
-    throw new ApiError(400, "BATCH_NOT_SYNCED", "Batch must have a SIDH batch ID before enrollment sync");
+    throw new ApiError(400, "BATCH_NOT_SYNCED", "First send the batch to SIDH");
   }
 
   return {
@@ -3269,7 +3269,7 @@ async function settleInterruptedAttempts(claim: PushClaim, at: Date) {
     const outcome = attempt.requestFingerprint ? await readOutcomeFromLog(claim, attempt) : "not_sent";
     Object.assign(attempt, {
       failureCode: outcome === "accepted" ? null : "SYNC_INTERRUPTED",
-      failureMessage: outcome === "accepted" ? null : "The app stopped before NSDC_SIDH's answer was saved",
+      failureMessage: outcome === "accepted" ? null : "The website stopped before the answer of SIDH was saved",
       finishedAt: at,
       outcome,
       status: outcome === "accepted" ? "succeeded" : "failed",
@@ -3434,7 +3434,7 @@ async function claimAndProcessNextBatchSync(
 
   const batch = (await BatchModel.findOne({ batchId })) as ServiceBatch | null;
   if (!batch) {
-    const message = "Batch not found for sync processing";
+    const message = "This batch was deleted";
     await closeClaim(claim, now(), { lastFailureCode: "BATCH_NOT_FOUND", lastFailureMessage: message, status: "manual_review" }, { outcome: "not_sent", status: "manual_review" });
     return report("manual_review", message);
   }
@@ -3454,7 +3454,7 @@ async function claimAndProcessNextBatchSync(
       throw new SidhConnectorError({
         code: "SIDH_BATCH_CREATE_UNCONFIRMED",
         manualReview: true,
-        message: `NSDC_SIDH gave no clear answer to an earlier push${unsettled.failureMessage ? ` (${unsettled.failureMessage.slice(0, 160)})` : ""}, so it is not known whether it has this batch.`,
+        message: `SIDH gave no clear answer last time${unsettled.failureMessage ? ` (${unsettled.failureMessage.slice(0, 160)})` : ""}. It is not clear if the batch is there.`,
       });
     }
 
@@ -3666,7 +3666,7 @@ async function claimAndProcessNextEnrollmentSync(
 
   const batch = (await BatchModel.findOne({ batchId })) as ServiceBatch | null;
   if (!batch) {
-    const message = "Batch not found for enrollment sync processing";
+    const message = "This batch was deleted";
     await closeClaim(claim, now(), { lastFailureCode: "BATCH_NOT_FOUND", lastFailureMessage: message, status: "manual_review" }, { outcome: "not_sent", status: "manual_review" });
     return report("manual_review", message, { failedCount: 1 });
   }
@@ -3704,7 +3704,7 @@ async function claimAndProcessNextEnrollmentSync(
       { ...attempt, status: settled ? "succeeded" : "manual_review" },
     );
     await bustDashboardCaches();
-    return report(settled ? "succeeded" : "manual_review", settled ? "Every learner is already enrolled on SIDH" : message, { failedCount: leftOutCount });
+    return report(settled ? "succeeded" : "manual_review", settled ? "Every learner is already on SIDH" : message, { failedCount: leftOutCount });
   };
 
   /** SIDH cancelled the batch, which ends it for everyone in it. */
@@ -3742,10 +3742,10 @@ async function claimAndProcessNextEnrollmentSync(
       lastEnrollmentFailureCode: "SIDH_REMOTE_BATCH_CANCELLED",
     })) as ServiceBatchCandidate | null;
     if (cancelled) {
-      return finishCancelled(cancelled.lastEnrollmentFailureMessage ?? "NSDC_SIDH cancelled this batch", null);
+      return finishCancelled(cancelled.lastEnrollmentFailureMessage ?? "SIDH cancelled this batch", null);
     }
     await closeClaim(claim, now(), { lastFailureCode: null, lastFailureMessage: null, status: "not_synced" }, { outcome: "not_sent", status: "failed" });
-    return report("not_synced", "No queued enrollments were found");
+    return report("not_synced", "No learner is waiting to be sent");
   }
 
   let accepted = false;
@@ -3795,7 +3795,7 @@ async function claimAndProcessNextEnrollmentSync(
         { lastFailureCode: rosterCheck.failureCode, lastFailureMessage: rosterCheck.waitMessage, status },
         { outcome: "not_sent", status: needsReview ? "manual_review" : "failed" },
       );
-      return report(status, rosterCheck.waitMessage ?? "Enrollment roster is not ready for SIDH", {
+      return report(status, rosterCheck.waitMessage ?? "The batch is not ready to be sent", {
         queuedCount: roster.filter((membership) => membership.enrollmentStatus === "queued").length,
       });
     }

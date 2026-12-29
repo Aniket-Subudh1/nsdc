@@ -61,7 +61,7 @@ describe("assessment list check", () => {
   it("names learners who are missing, repeated or not in the batch", () => {
     expect(messages([candidate("CAN_1")])).toEqual(["Binod is missing from the list"]);
     expect(messages([candidate("CAN_1"), candidate("CAN_1"), candidate("CAN_2")])).toEqual(["Asha is in the list twice"]);
-    expect(messages([candidate("CAN_1"), candidate("CAN_2"), candidate("CAN_77")])).toEqual(["CAN_77 is not enrolled in this batch on NSDC_SIDH"]);
+    expect(messages([candidate("CAN_1"), candidate("CAN_2"), candidate("CAN_77")])).toEqual(["CAN_77 is not in this batch on SIDH"]);
   });
 
   it("never turns an unknown status or result into Completed or Pass", () => {
@@ -71,9 +71,9 @@ describe("assessment list check", () => {
 
   it("refuses a certified learner who failed and a dropout who passed", () => {
     expect(messages([candidate("CAN_1", { assessment: { assessmentStatus: "Fail" } }), candidate("CAN_2")])).toEqual([
-      "Asha: a learner with the result Fail cannot be certified",
+      "Asha: a learner with Fail cannot be certified",
     ]);
-    expect(messages([candidate("CAN_1", { training: { trainingStatus: "dropout" } }), candidate("CAN_2")])).toEqual(["Asha: a dropout cannot have the result Pass"]);
+    expect(messages([candidate("CAN_1", { training: { trainingStatus: "dropout" } }), candidate("CAN_2")])).toEqual(["Asha: a learner who left cannot have Pass"]);
   });
 });
 

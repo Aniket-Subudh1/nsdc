@@ -138,25 +138,25 @@ const COURSE_EXPORT_MAX_ROWS = 50_000;
 
 function ensureCanReadMasters(actor: AuthSession) {
   if (!getPermissionsForRoles(actor.user.roles).includes("masters:read")) {
-    throw new ApiError(403, "FORBIDDEN", "You do not have access to master data");
+    throw new ApiError(403, "FORBIDDEN", "You are not allowed to see courses and setup");
   }
 }
 
 function ensureCanWriteMasters(actor: AuthSession) {
   if (!canManageMasters(actor.user.roles)) {
-    throw new ApiError(403, "FORBIDDEN", "You do not have access to manage master data");
+    throw new ApiError(403, "FORBIDDEN", "You are not allowed to change courses and setup");
   }
 }
 
 function ensureCanWriteCoreMasters(actor: AuthSession) {
   if (!canManageCoreMasters(actor.user.roles)) {
-    throw new ApiError(403, "FORBIDDEN", "You do not have access to manage programs, sectors, or schemes");
+    throw new ApiError(403, "FORBIDDEN", "You are not allowed to change programs, sectors or schemes");
   }
 }
 
 function ensureCanReadReferenceData(actor: AuthSession) {
   if (!getPermissionsForRoles(actor.user.roles).includes("reference-data:read")) {
-    throw new ApiError(403, "FORBIDDEN", "You do not have access to candidate reference data");
+    throw new ApiError(403, "FORBIDDEN", "You are not allowed to see these choices");
   }
 }
 
@@ -188,7 +188,7 @@ function toIsoDate(value?: Date | string | null) {
 
 function ensureDateRange(startDate: string, endDate: string) {
   if (new Date(startDate).getTime() > new Date(endDate).getTime()) {
-    throw new ApiError(400, "INVALID_VALIDITY_RANGE", "Validity end date must be on or after the start date");
+    throw new ApiError(400, "INVALID_VALIDITY_RANGE", "The end date must be after the start date");
   }
 }
 
@@ -377,7 +377,7 @@ async function ensureProgramsExist(programIds: string[], { activeOnly = false } 
   const programs = await ProgramModel.find(filter).select("programId");
 
   if (programs.length !== normalizedProgramIds.length) {
-    throw new ApiError(400, "PROGRAM_NOT_FOUND", "One or more programs do not exist in the required state");
+    throw new ApiError(400, "PROGRAM_NOT_FOUND", "One of the programs is not in use");
   }
 
   return normalizedProgramIds;
@@ -387,7 +387,7 @@ async function ensureSectorExists(sectorId: string) {
   const sector = await SectorModel.findOne({ sectorId: normalizeString(sectorId) });
 
   if (!sector) {
-    throw new ApiError(400, "SECTOR_NOT_FOUND", "Selected sector does not exist");
+    throw new ApiError(400, "SECTOR_NOT_FOUND", "This sector is not here any more");
   }
 
   return sector;
@@ -403,7 +403,7 @@ async function ensureSchemesExist(schemeIds: string[]) {
   const schemes = await SchemeModel.find({ schemeId: { $in: normalizedSchemeIds } }).select("schemeId");
 
   if (schemes.length !== normalizedSchemeIds.length) {
-    throw new ApiError(400, "SCHEME_NOT_FOUND", "One or more schemes do not exist");
+    throw new ApiError(400, "SCHEME_NOT_FOUND", "One of the schemes is not here any more");
   }
 
   return normalizedSchemeIds;
@@ -432,7 +432,7 @@ async function ensureNoCourseValidityOverlap(input: {
     throw new ApiError(
       409,
       "COURSE_MAPPING_OVERLAP",
-      "Another active course mapping already overlaps this SIDH course validity range",
+      "This course is already saved for the same dates",
     );
   }
 }
@@ -463,7 +463,7 @@ async function ensureSchemeSyncMetadata(
     throw new ApiError(
       400,
       "SCHEME_METADATA_INCOMPLETE",
-      "Sync-enabled schemes require a SIDH Scheme ID (schemeId and schemeReferenceId must match)",
+      "Fill in the scheme ID and the scheme reference ID. Both must be the same",
     );
   }
 
@@ -689,7 +689,7 @@ export async function verifyProgramForSidh(actor: AuthSession, programId: string
   }
 
   if (program.status !== "active") {
-    throw new ApiError(400, "PROGRAM_NOT_ACTIVE", "Only active programs can be verified for SIDH readiness");
+    throw new ApiError(400, "PROGRAM_NOT_ACTIVE", "Only a program in use can be marked as checked");
   }
 
   program.verifiedForSidh = true;
@@ -731,7 +731,7 @@ export async function deleteProgram(actor: AuthSession, programId: string, reque
     throw new ApiError(
       409,
       "PROGRAM_IN_USE",
-      `Program is linked to training center ${linkedCenter.centerName ?? linkedCenter.centerId}`,
+      `This program is used by the training center ${linkedCenter.centerName ?? linkedCenter.centerId}`,
     );
   }
 
@@ -739,7 +739,7 @@ export async function deleteProgram(actor: AuthSession, programId: string, reque
     throw new ApiError(
       409,
       "PROGRAM_IN_USE",
-      `Program is linked to course ${linkedCourse.courseName ?? linkedCourse.courseId}`,
+      `This program is used by the course ${linkedCourse.courseName ?? linkedCourse.courseId}`,
     );
   }
 
@@ -769,11 +769,11 @@ export async function syncProgramToSidh(actor: AuthSession, programId: string, r
   }
 
   if (program.status !== "active") {
-    throw new ApiError(400, "PROGRAM_NOT_ACTIVE", "Only active programs can be marked ready for SIDH sync");
+    throw new ApiError(400, "PROGRAM_NOT_ACTIVE", "Only a program in use can be marked as ready");
   }
 
   if (!program.verifiedForSidh) {
-    throw new ApiError(400, "PROGRAM_NOT_VERIFIED", "Verify the program before marking it ready for SIDH");
+    throw new ApiError(400, "PROGRAM_NOT_VERIFIED", "First press Mark as checked for this program");
   }
 
   if (!program.syncToSidh) {
@@ -926,7 +926,7 @@ export async function deleteSector(actor: AuthSession, sectorId: string, request
     throw new ApiError(
       409,
       "SECTOR_IN_USE",
-      `Sector is linked to course ${linkedCourse.courseName ?? linkedCourse.courseId}`,
+      `This sector is used by the course ${linkedCourse.courseName ?? linkedCourse.courseId}`,
     );
   }
 
@@ -1147,7 +1147,7 @@ export async function verifySchemeForSidh(actor: AuthSession, schemeId: string, 
   }
 
   if (scheme.status !== "active") {
-    throw new ApiError(400, "SCHEME_NOT_ACTIVE", "Only active schemes can be verified for SIDH readiness");
+    throw new ApiError(400, "SCHEME_NOT_ACTIVE", "Only a scheme in use can be marked as checked");
   }
 
   scheme.verifiedForSidh = true;
@@ -1189,7 +1189,7 @@ export async function deleteScheme(actor: AuthSession, schemeId: string, request
     throw new ApiError(
       409,
       "SCHEME_IN_USE",
-      `Scheme is linked to course ${linkedCourse.courseName ?? linkedCourse.courseId}`,
+      `This scheme is used by the course ${linkedCourse.courseName ?? linkedCourse.courseId}`,
     );
   }
 
@@ -1197,7 +1197,7 @@ export async function deleteScheme(actor: AuthSession, schemeId: string, request
     throw new ApiError(
       409,
       "SCHEME_IN_USE",
-      `Scheme is linked to batch ${linkedBatch.batchName ?? linkedBatch.batchCode ?? linkedBatch.batchId}`,
+      `This scheme is used by the batch ${linkedBatch.batchName ?? linkedBatch.batchCode ?? linkedBatch.batchId}`,
     );
   }
 
@@ -1227,11 +1227,11 @@ export async function syncSchemeToSidh(actor: AuthSession, schemeId: string, req
   }
 
   if (scheme.status !== "active") {
-    throw new ApiError(400, "SCHEME_NOT_ACTIVE", "Only active schemes can be marked ready for SIDH sync");
+    throw new ApiError(400, "SCHEME_NOT_ACTIVE", "Only a scheme in use can be marked as ready");
   }
 
   if (!scheme.verifiedForSidh) {
-    throw new ApiError(400, "SCHEME_NOT_VERIFIED", "Verify the scheme before marking it ready for SIDH");
+    throw new ApiError(400, "SCHEME_NOT_VERIFIED", "First press Mark as checked for this scheme");
   }
 
   await ensureSchemeSyncMetadata({
@@ -1323,7 +1323,7 @@ export async function exportCourses(actor: AuthSession, input: CourseExportInput
     throw new ApiError(
       400,
       "COURSE_EXPORT_TOO_LARGE",
-      `Export is limited to ${COURSE_EXPORT_MAX_ROWS.toLocaleString()} courses. Narrow your filters and try again.`,
+      `You can download up to ${COURSE_EXPORT_MAX_ROWS.toLocaleString()} courses. Choose fewer with the filters.`,
     );
   }
 
@@ -1377,7 +1377,7 @@ export async function createCourse(actor: AuthSession, input: CourseInput) {
   });
 
   if (existingCourse) {
-    throw new ApiError(409, "COURSE_EXISTS", "A course with this internal code or mapping already exists");
+    throw new ApiError(409, "COURSE_EXISTS", "This course is already saved");
   }
 
   const course = await CourseModel.create({
@@ -1440,7 +1440,7 @@ export async function updateCourse(actor: AuthSession, courseId: string, input: 
   }
 
   if (input.currentVersion !== undefined && input.currentVersion !== course.version) {
-    throw new ApiError(409, "COURSE_VERSION_CONFLICT", "Course was updated by another user. Refresh and retry.");
+    throw new ApiError(409, "COURSE_VERSION_CONFLICT", "Someone else changed this course. Refresh the page and try again.");
   }
 
   const nextDates = resolveCourseDates({
@@ -1474,7 +1474,7 @@ export async function updateCourse(actor: AuthSession, courseId: string, input: 
   if (nextCodes.internalCourseCode !== course.internalCourseCode) {
     const duplicateCourse = await CourseModel.findOne({ internalCourseCode: nextCodes.internalCourseCode });
     if (duplicateCourse) {
-      throw new ApiError(409, "COURSE_EXISTS", "A course with this internal code already exists");
+      throw new ApiError(409, "COURSE_EXISTS", "Another course already has this code");
     }
   }
 
@@ -1593,7 +1593,7 @@ export async function deleteCourse(actor: AuthSession, courseId: string, request
     throw new ApiError(
       409,
       "COURSE_IN_USE",
-      `Course is linked to batch ${linkedBatch.batchName ?? linkedBatch.batchCode ?? linkedBatch.batchId}`,
+      `This course is used by the batch ${linkedBatch.batchName ?? linkedBatch.batchCode ?? linkedBatch.batchId}`,
     );
   }
 
@@ -1759,7 +1759,7 @@ export async function createSidhBatchFieldOption(
   const existingOption = await ReferenceValueModel.findOne({ category, label, status: "active" });
 
   if (existingOption) {
-    throw new ApiError(409, "SIDH_BATCH_OPTION_EXISTS", "This option already exists for the selected field");
+    throw new ApiError(409, "SIDH_BATCH_OPTION_EXISTS", "This choice is already there");
   }
 
   const latestOption = await ReferenceValueModel.findOne({ category }).sort({ sortOrder: -1 }).limit(1);
@@ -1800,7 +1800,7 @@ export async function updateSidhBatchFieldOption(
   const sidhBatchCategories = Object.values(SIDH_BATCH_ENUM_CATEGORIES);
 
   if (!referenceValue || !sidhBatchCategories.includes(referenceValue.category as (typeof sidhBatchCategories)[number])) {
-    throw new ApiError(404, "SIDH_BATCH_OPTION_NOT_FOUND", "SIDH batch field option not found");
+    throw new ApiError(404, "SIDH_BATCH_OPTION_NOT_FOUND", "This choice is not here any more");
   }
 
   if (input.label !== undefined) {
@@ -1813,7 +1813,7 @@ export async function updateSidhBatchFieldOption(
     });
 
     if (duplicate) {
-      throw new ApiError(409, "SIDH_BATCH_OPTION_EXISTS", "This option already exists for the selected field");
+      throw new ApiError(409, "SIDH_BATCH_OPTION_EXISTS", "This choice is already there");
     }
 
     referenceValue.label = label;
@@ -1862,7 +1862,7 @@ function resolveCourseCodes(input: Pick<CourseInput, "courseCode" | "internalCou
   const sidhCourseId = input.sidhCourseId?.trim() || input.courseCode?.trim();
 
   if (!sidhCourseId) {
-    throw new ApiError(400, "SIDH_COURSE_ID_REQUIRED", "SIDH course ID from the approved course list is required");
+    throw new ApiError(400, "SIDH_COURSE_ID_REQUIRED", "Fill in the course ID on SIDH");
   }
 
   return {
@@ -1873,7 +1873,7 @@ function resolveCourseCodes(input: Pick<CourseInput, "courseCode" | "internalCou
 
 function resolveCourseDates(input: Pick<CourseInput, "approvalDate" | "validityEndDate" | "validityStartDate">) {
   if (!input.validityEndDate?.trim()) {
-    throw new ApiError(400, "COURSE_VALIDITY_REQUIRED", "Course valid-until date is required");
+    throw new ApiError(400, "COURSE_VALIDITY_REQUIRED", "Fill in until when the course is open");
   }
 
   const endDate = input.validityEndDate.trim();
@@ -1891,7 +1891,7 @@ function resolveCourseJobRole(input: Pick<CourseInput, "associatedQpOrJobRole" |
   const jobRole = input.jobRole?.trim() || input.associatedQpOrJobRole?.trim();
 
   if (!jobRole) {
-    throw new ApiError(400, "JOB_ROLE_REQUIRED", "Associated QP/Job Role is required");
+    throw new ApiError(400, "JOB_ROLE_REQUIRED", "Fill in the job role (QP)");
   }
 
   return jobRole;

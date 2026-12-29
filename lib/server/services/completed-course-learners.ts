@@ -24,7 +24,8 @@ function mergeCandidateIdNin(filter: Record<string, unknown>, extraIds: string[]
   filter.candidateId = { $nin: [...new Set([...existing, ...extraIds])] };
 }
 
-export async function listCompletedCourseCandidateIds() {
+/** Everyone who completed a course, or only those among the given learners. */
+export async function listCompletedCourseCandidateIds(among?: string[]) {
   await connectToDatabase();
 
   const currentUtcDay = new Date();
@@ -35,15 +36,18 @@ export async function listCompletedCourseCandidateIds() {
     $or: [{ status: "completed" }, { endDate: { $lt: currentUtcDay } }],
   }).select({ batchId: 1 })) as Array<{ batchId: string }>;
   const finishedBatchIds = finishedBatches.map((batch) => batch.batchId);
+  const amongThese = among ? { candidateId: { $in: among } } : {};
 
   const [membershipIds, historyIds] = await Promise.all([
     finishedBatchIds.length > 0
       ? (BatchCandidateModel.distinct("candidateId", {
+          ...amongThese,
           batchId: { $in: finishedBatchIds },
           enrollmentStatus: { $ne: "cancelled" },
         }) as Promise<string[]>)
       : Promise.resolve<string[]>([]),
     CandidateTrainingStatusHistoryModel.distinct("candidateId", {
+      ...amongThese,
       trainingStatus: "completed",
     }) as Promise<string[]>,
   ]);

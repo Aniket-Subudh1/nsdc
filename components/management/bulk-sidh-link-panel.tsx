@@ -10,7 +10,7 @@ import { apiFetch, ClientApiError, type ApiEnvelope } from "@/lib/client/api";
 import { cn } from "@/lib/utils";
 
 const OUTCOMES: Array<{ id: CandidateLinkOutcome; label: string; className: string }> = [
-  { id: "error", label: "Errors", className: "bg-red-100 text-red-700" },
+  { id: "error", label: "Mistakes", className: "bg-red-100 text-red-700" },
   { id: "create", label: "New", className: "bg-emerald-100 text-emerald-700" },
   { id: "attach", label: "SIDH ID added", className: "bg-sky-100 text-sky-700" },
   { id: "move", label: "Moved", className: "bg-amber-100 text-amber-700" },
@@ -30,7 +30,7 @@ async function sendLinkFile(file: File, mode: CandidateLinkResult["mode"]) {
   const payload = (await response.json().catch(() => null)) as ApiEnvelope<CandidateLinkResult> | null;
 
   if (!response.ok || !payload?.success) {
-    throw new ClientApiError(payload?.message ?? `Request failed (${response.status})`, response.status);
+    throw new ClientApiError(payload?.message ?? `Something went wrong (${response.status}). Try again`, response.status);
   }
 
   return payload.data;
@@ -77,16 +77,14 @@ export default function BulkSidhLinkPanel({ onLinked }: { onLinked: () => Promis
     <div className="space-y-4">
       <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
         <p>
-          Fill one row per learner with their SIDH Candidate ID, then check the file before linking. Up to{" "}
-          {MAX_CANDIDATE_LINK_ROWS.toLocaleString("en-IN")} learners per file.
+          Write one learner in each row, with the SIDH ID (CAN_...). Then press Check file. Up to{" "}
+          {MAX_CANDIDATE_LINK_ROWS.toLocaleString("en-IN")} learners in one file.
         </p>
         <p className="mt-1">
-          Learners already linked here move to the program and center in the file. Their earlier batches stay under the
-          old program.
+          If a learner is already here, the program and center are changed to those in the file. Old batches stay as they are.
         </p>
         <p className="mt-1">
-          State, District, Sector and Course are only for your reference while filling the file. They are not saved or
-          sent to SIDH.
+          State, District, Sector and Course are only to help you fill the file. They are not saved.
         </p>
         <button
           type="button"
@@ -100,7 +98,7 @@ export default function BulkSidhLinkPanel({ onLinked }: { onLinked: () => Promis
           className="mt-3 inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition hover:border-sky-300 hover:text-sky-700 disabled:opacity-60"
         >
           {busy === "template" ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconDownload className="h-4 w-4" />}
-          Download template
+          Download the blank Excel form
         </button>
       </div>
 
@@ -133,7 +131,7 @@ export default function BulkSidhLinkPanel({ onLinked }: { onLinked: () => Promis
           <p role="status" className="flex items-center gap-1.5 text-sm font-medium text-slate-800">
             {isDone ? <IconCircleCheck className="h-4 w-4 text-emerald-600" /> : null}
             {isDone
-              ? `${changeCount.toLocaleString("en-IN")} of ${result.totalRows.toLocaleString("en-IN")} learners linked or updated`
+              ? `${changeCount.toLocaleString("en-IN")} of ${result.totalRows.toLocaleString("en-IN")} learners saved`
               : `${result.totalRows.toLocaleString("en-IN")} rows checked. Nothing is saved yet.`}
           </p>
           <div className="flex flex-wrap gap-2">
@@ -200,7 +198,7 @@ export default function BulkSidhLinkPanel({ onLinked }: { onLinked: () => Promis
           className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
         >
           {busy === "commit" ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconLink className="h-4 w-4" />}
-          {result && !isDone && changeCount > 0 ? `Link ${changeCount.toLocaleString("en-IN")} learners` : "Link learners"}
+          {result && !isDone && changeCount > 0 ? `Save ${changeCount.toLocaleString("en-IN")} learners` : "Save learners"}
         </button>
       </div>
     </div>

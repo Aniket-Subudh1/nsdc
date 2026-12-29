@@ -70,13 +70,13 @@ function serializeTrainingCenter(center: {
 
 function ensureCanReadCenters(actor: AuthSession) {
   if (!getPermissionsForRoles(actor.user.roles).includes("centers:read")) {
-    throw new ApiError(403, "FORBIDDEN", "You do not have access to training centers");
+    throw new ApiError(403, "FORBIDDEN", "You are not allowed to see training centers");
   }
 }
 
 function ensureCanWriteCenters(actor: AuthSession) {
   if (!canManageTrainingCenters(actor.user.roles)) {
-    throw new ApiError(403, "FORBIDDEN", "You do not have access to manage training centers");
+    throw new ApiError(403, "FORBIDDEN", "You are not allowed to change training centers");
   }
 }
 
@@ -96,7 +96,7 @@ async function ensureActiveProgramsExist(programIds: string[]) {
   const normalizedProgramIds = normalizeProgramIds(programIds);
 
   if (normalizedProgramIds.length === 0) {
-    throw new ApiError(400, "PROGRAM_REQUIRED", "Training center must be linked to at least one active program");
+    throw new ApiError(400, "PROGRAM_REQUIRED", "Choose at least one program that is in use");
   }
 
   const programs = await ProgramModel.find({
@@ -105,7 +105,7 @@ async function ensureActiveProgramsExist(programIds: string[]) {
   }).select("programId");
 
   if (programs.length !== normalizedProgramIds.length) {
-    throw new ApiError(400, "PROGRAM_NOT_FOUND", "Training center programs must reference active programs");
+    throw new ApiError(400, "PROGRAM_NOT_FOUND", "One of the programs is not in use");
   }
 
   return normalizedProgramIds;
@@ -283,7 +283,7 @@ export async function verifyTrainingCenterForSidh(actor: AuthSession, centerId: 
   const center = await getScopedCenter(actor, centerId);
 
   if (center.status !== "active") {
-    throw new ApiError(400, "CENTER_NOT_ACTIVE", "Only active training centers can be verified for SIDH readiness");
+    throw new ApiError(400, "CENTER_NOT_ACTIVE", "Only an open training center can be marked as checked");
   }
 
   await ensureActiveProgramsExist(center.programIds ?? []);
@@ -322,7 +322,7 @@ export async function deleteTrainingCenter(actor: AuthSession, centerId: string,
     throw new ApiError(
       409,
       "CENTER_IN_USE",
-      `Training center is linked to batch ${linkedBatch.batchName ?? linkedBatch.batchCode ?? linkedBatch.batchId}`,
+      `This training center has the batch ${linkedBatch.batchName ?? linkedBatch.batchCode ?? linkedBatch.batchId}`,
     );
   }
 
@@ -330,7 +330,7 @@ export async function deleteTrainingCenter(actor: AuthSession, centerId: string,
     throw new ApiError(
       409,
       "CENTER_IN_USE",
-      `Training center is linked to candidate ${linkedCandidate.fullName ?? linkedCandidate.candidateId}`,
+      `This training center has the learner ${linkedCandidate.fullName ?? linkedCandidate.candidateId}`,
     );
   }
 
@@ -338,7 +338,7 @@ export async function deleteTrainingCenter(actor: AuthSession, centerId: string,
     throw new ApiError(
       409,
       "CENTER_IN_USE",
-      `Training center is assigned to user ${linkedUser.name ?? linkedUser.userId}`,
+      `This training center belongs to the user ${linkedUser.name ?? linkedUser.userId}`,
     );
   }
 

@@ -187,7 +187,7 @@ describe("bulk SIDH link", () => {
       { ...learner, dateOfBirth: new Date("1990-01-01"), sidhCandidateId: null },
       "who has a different date of birth",
     ],
-    ["the learner is being synced", { ...learner, sidhCandidateId: null, syncState: { status: "queued" } }, "in the SIDH sync queue"],
+    ["the learner is being synced", { ...learner, sidhCandidateId: null, syncState: { status: "queued" } }, "waiting to be sent to SIDH"],
   ])("skips the row when %s", async (_case, existing, message) => {
     const result = await run([row], { learners: [existing] });
 
@@ -211,9 +211,9 @@ describe("bulk SIDH link", () => {
   it.each([
     ["SIDH Candidate ID", "40911229", "must look like CAN_12345678"],
     ["Mobile", "98765", "Mobile must be 10 digits"],
-    ["DOB (DD/MM/YYYY)", "31/02/1985", "DOB must be a valid date"],
+    ["DOB (DD/MM/YYYY)", "31/02/1985", "Date of birth must look like"],
     ["Program", "Farming", "Program must be one of"],
-    ["Center Name", "Nowhere", "does not match an active center"],
+    ["Center Name", "Nowhere", "This training center is not known"],
   ])("rejects a bad %s", async (column, value, message) => {
     const result = await run([{ ...row, [column]: value }]);
 
@@ -246,10 +246,10 @@ describe("bulk SIDH link", () => {
   it("limits center users to their own centers and learners", async () => {
     const actor = createActor("training_partner_admin", ["tc_001"]);
     const result = await run([{ ...row, "Center Name": "Balangir" }], { actor });
-    expect(result.rows[0].message).toBe("You do not have access to this center");
+    expect(result.rows[0].message).toBe("You are not allowed to use this training center");
 
     const otherCenterLearner = await run([row], { actor, learners: [{ ...learner, centerId: "tc_002" }] });
-    expect(otherCenterLearner.rows[0].message).toContain("under a center you cannot access");
+    expect(otherCenterLearner.rows[0].message).toContain("in another training center");
     expect(otherCenterLearner.rows[0].message).not.toContain(learner.fullName);
     expectNothingSaved();
   });
@@ -259,7 +259,7 @@ describe("bulk SIDH link", () => {
     const result = await run([row, { ...row, "SIDH Candidate ID": "CAN_101", Mobile: "9876543211" }]);
 
     expect(result.counts).toMatchObject({ create: 1, error: 1 });
-    expect(result.rows[0].message).toBe("This learner is already in the portal");
+    expect(result.rows[0].message).toBe("This learner is already saved");
   });
 
   it("rejects files without the template columns", async () => {

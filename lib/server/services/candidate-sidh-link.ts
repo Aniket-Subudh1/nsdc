@@ -102,7 +102,7 @@ function decideLink(
   }
 
   if (!canAccessCenters(actor.user.roles, actor.user.centerIds, [existing.centerId])) {
-    return linkError("FORBIDDEN", "This learner is already in the portal under a center you cannot access");
+    return linkError("FORBIDDEN", "This learner is already saved in another training center");
   }
 
   const sameDateOfBirth = parseUserDateInput(existing.dateOfBirth) === input.dateOfBirth;
@@ -126,11 +126,11 @@ function decideLink(
     ].filter(Boolean);
     return changes.length > 0
       ? { outcome: "move", existing, message: `Changes ${changes.join(" and ")}` }
-      : { outcome: "unchanged", message: "Already linked, nothing to change" };
+      : { outcome: "unchanged", message: "Already saved. Nothing to change" };
   }
 
   if (byMobile.length > 1) {
-    return linkError("DUPLICATE_MOBILE_NUMBER", "More than one learner in the portal has this mobile number");
+    return linkError("DUPLICATE_MOBILE_NUMBER", "More than one learner has this mobile number");
   }
   if (existing.sidhCandidateId) {
     return linkError(
@@ -145,10 +145,10 @@ function decideLink(
     );
   }
   if (["queued", "processing"].includes(String(existing.syncState?.status ?? ""))) {
-    return linkError("CANDIDATE_SYNC_IN_PROGRESS", `${existing.fullName} is in the SIDH sync queue. Try again after it finishes`);
+    return linkError("CANDIDATE_SYNC_IN_PROGRESS", `${existing.fullName} is waiting to be sent to SIDH. Try again a little later`);
   }
 
-  return { outcome: "attach", existing, message: `Adds the SIDH ID to ${existing.fullName}, already in the portal` };
+  return { outcome: "attach", existing, message: `Adds the SIDH ID to ${existing.fullName}, who is already saved` };
 }
 
 function buildLinkedLearner(actor: AuthSession, input: LinkInput) {
@@ -322,7 +322,7 @@ export async function linkExistingSidhCandidate(actor: AuthSession, body: LinkEx
   ]);
 
   if (bySidhId) {
-    throw new ApiError(409, "SIDH_CANDIDATE_ALREADY_LINKED", "This SIDH candidate is already linked internally");
+    throw new ApiError(409, "SIDH_CANDIDATE_ALREADY_LINKED", "This SIDH ID is already saved here");
   }
 
   const decision = decideLink(actor, input, undefined, byMobile);
@@ -330,7 +330,7 @@ export async function linkExistingSidhCandidate(actor: AuthSession, body: LinkEx
     throw new ApiError(decision.code === "FORBIDDEN" ? 403 : 409, decision.code, decision.message);
   }
   if (decision.outcome === "unchanged") {
-    throw new ApiError(409, "SIDH_CANDIDATE_ALREADY_LINKED", "This SIDH candidate is already linked internally");
+    throw new ApiError(409, "SIDH_CANDIDATE_ALREADY_LINKED", "This SIDH ID is already saved here");
   }
 
   let saved;
@@ -338,7 +338,7 @@ export async function linkExistingSidhCandidate(actor: AuthSession, body: LinkEx
     saved = await applyLink(actor, input, decision, programs, requestId);
   } catch (error) {
     if (isDuplicateKeyError(error)) {
-      throw new ApiError(409, "DUPLICATE_CANDIDATE", "This learner is already in the portal");
+      throw new ApiError(409, "DUPLICATE_CANDIDATE", "This learner is already saved");
     }
     throw error;
   }
@@ -359,7 +359,7 @@ async function readLinkRows(workbookBuffer: ArrayBuffer) {
   try {
     sheets = await readWorkbookSheetsFromArrayBuffer(workbookBuffer, { defaultValue: "" });
   } catch {
-    throw new ApiError(400, "LINK_WORKBOOK_UNREADABLE", "Unable to read the Excel file. Download the template and try again");
+    throw new ApiError(400, "LINK_WORKBOOK_UNREADABLE", "Could not read the Excel file. Download the blank Excel form and try again");
   }
 
   const sheet = sheets.find(({ rows }) => {
@@ -370,7 +370,7 @@ async function readLinkRows(workbookBuffer: ArrayBuffer) {
     throw new ApiError(
       400,
       "LINK_SHEET_INVALID",
-      "No learners found. Download the link template, fill in the rows and keep the column names as they are",
+      "No learners found. Download the blank Excel form, fill it in and do not change the column names",
     );
   }
   if (sheet.rows.length > MAX_CANDIDATE_LINK_ROWS) {
@@ -475,7 +475,7 @@ export async function bulkLinkExistingSidhCandidates(
       problems.push("Mobile is repeated in this file");
     }
     if (!isValidDateOfBirth(row.dateOfBirth)) {
-      problems.push("DOB must be a valid date like 25/06/1990");
+      problems.push("Date of birth must look like 25/06/1990");
     }
 
     const programId = matchLearnerProgram(row.program, programs);
@@ -492,8 +492,8 @@ export async function bulkLinkExistingSidhCandidates(
         centers.length > 1
           ? "More than one center has this name"
           : namedCenters.length > 0
-            ? "You do not have access to this center"
-            : "Center Name does not match an active center",
+            ? "You are not allowed to use this training center"
+            : "This training center is not known. Choose it from the list",
       );
     }
 
@@ -504,7 +504,7 @@ export async function bulkLinkExistingSidhCandidates(
     const sameSidhId = learnersBySidhId.get(row.sidhCandidateId) ?? [];
     if (sameSidhId.length > 1) {
       return {
-        decision: linkError("SIDH_CANDIDATE_MISMATCH", "More than one learner in the portal has this SIDH ID"),
+        decision: linkError("SIDH_CANDIDATE_MISMATCH", "More than one learner has this SIDH ID"),
       };
     }
 
@@ -550,7 +550,7 @@ export async function bulkLinkExistingSidhCandidates(
           error instanceof ApiError
             ? error.message
             : isDuplicateKeyError(error)
-              ? "This learner is already in the portal"
+              ? "This learner is already saved"
               : "Could not save this learner. Upload the file again to retry",
       };
     }

@@ -79,12 +79,12 @@ type WorkflowFilter = "all" | CenterWorkflowState;
 const portalContent = {
   admin: {
     description:
-      "Add and manage your training locations, link programs, and keep NSDC_SIDH portal IDs ready for batch sync.",
+      "Add your training centers and their SIDH IDs.",
     heading: "Training Centers",
   },
   training_partner: {
     description:
-      "Manage the centers in your scope, keep program links accurate, and store approved NSDC_SIDH portal IDs.",
+      "Look after your training centers and their SIDH IDs.",
     heading: "Your Training Centers",
   },
 } as const;
@@ -190,7 +190,7 @@ export default function TrainingCentersManager({ portal }: TrainingCentersManage
   function getProgramLabel(programId: string) {
     const program = programs.find((p) => p.programId === programId);
     if (!program) return programId;
-    return program.status === "inactive" ? `${program.name} (inactive)` : program.name;
+    return program.status === "inactive" ? `${program.name} (closed)` : program.name;
   }
 
   function applyCenter(center: CenterRecord | null) {
@@ -225,7 +225,7 @@ export default function TrainingCentersManager({ portal }: TrainingCentersManage
       ]);
     } catch (error) {
       toast.error(
-        error instanceof ClientApiError ? error.message : "Unable to load training centers",
+        error instanceof ClientApiError ? error.message : "Could not load training centers",
       );
     }
   }
@@ -236,7 +236,7 @@ export default function TrainingCentersManager({ portal }: TrainingCentersManage
     }
 
     toast.error(
-      centersSwrError instanceof ClientApiError ? centersSwrError.message : "Unable to load training centers",
+      centersSwrError instanceof ClientApiError ? centersSwrError.message : "Could not load training centers",
     );
   }, [centersSwrError]);
 
@@ -244,7 +244,7 @@ export default function TrainingCentersManager({ portal }: TrainingCentersManage
     event.preventDefault();
 
     if (form.programIds.length === 0) {
-      toast.error("Select at least one active program before saving the training center");
+      toast.error("Choose at least one program first");
       return;
     }
 
@@ -264,21 +264,21 @@ export default function TrainingCentersManager({ portal }: TrainingCentersManage
           `/api/v1/masters/training-centers/${selectedCenter.centerId}`,
           { method: "PATCH", body: JSON.stringify(payload) },
         );
-        toast.success("Training center updated successfully");
+        toast.success("Training center saved");
         setShowEditModal(false);
       } else {
         await apiFetch<CenterRecord>("/api/v1/masters/training-centers", {
           method: "POST",
           body: JSON.stringify(payload),
         });
-        toast.success("Training center created successfully");
+        toast.success("Training center saved");
         setShowCreateModal(false);
       }
       applyCenter(null);
       await loadCenters(page);
     } catch (error) {
       toast.error(
-        error instanceof ClientApiError ? error.message : "Unable to save training center",
+        error instanceof ClientApiError ? error.message : "Could not save training center",
       );
     } finally {
       setIsSaving(false);
@@ -288,11 +288,11 @@ export default function TrainingCentersManager({ portal }: TrainingCentersManage
   async function handleVerifyCenter(center: CenterRecord) {
     try {
       await apiFetch(`/api/v1/masters/training-centers/${center.centerId}/verify`, { method: "POST" });
-      toast.success(`${center.centerName} verified locally`);
+      toast.success(`${center.centerName} is marked as checked`);
       await loadCenters(page);
     } catch (error) {
       toast.error(
-        error instanceof ClientApiError ? error.message : "Unable to verify training center",
+        error instanceof ClientApiError ? error.message : "Could not mark the center as checked",
       );
     }
   }
@@ -308,11 +308,11 @@ export default function TrainingCentersManager({ portal }: TrainingCentersManage
         setShowEditModal(false);
         applyCenter(null);
       }
-      toast.success("Training center deleted successfully");
+      toast.success("Training center deleted");
       await loadCenters(page);
     } catch (error) {
       toast.error(
-        error instanceof ClientApiError ? error.message : "Unable to delete training center",
+        error instanceof ClientApiError ? error.message : "Could not delete training center",
       );
     }
   }
@@ -370,7 +370,7 @@ export default function TrainingCentersManager({ portal }: TrainingCentersManage
           active={statusFilter === "all" && workflowFilter === "all"}
         />
         <StatCard
-          label="Active centers"
+          label="Open centers"
           value={loadState.isInitialLoading ? null : stats.active}
           icon={<IconMapPin className="h-5 w-5" />}
           onClick={() => {
@@ -380,7 +380,7 @@ export default function TrainingCentersManager({ portal }: TrainingCentersManage
           active={statusFilter === "active" && workflowFilter === "all"}
         />
         <StatCard
-          label="Verified locally"
+          label="Checked by you"
           value={loadState.isInitialLoading ? null : stats.verified}
           icon={<IconCircleCheck className="h-5 w-5" />}
           onClick={() => {
@@ -390,7 +390,7 @@ export default function TrainingCentersManager({ portal }: TrainingCentersManage
           active={workflowFilter === "verified"}
         />
         <StatCard
-          label="Ready for NSDC_SIDH sync"
+          label="Ready for SIDH"
           value={loadState.isInitialLoading ? null : stats.sidhReady}
           icon={<IconCircleCheck className="h-5 w-5" />}
           onClick={() => {
@@ -415,13 +415,13 @@ export default function TrainingCentersManager({ portal }: TrainingCentersManage
                 type="button"
                 onClick={() => setStatusFilter(s)}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold capitalize transition",
+                  "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition",
                   statusFilter === s
                     ? "bg-sky-100 text-sky-700"
                     : "text-neutral-500 hover:bg-neutral-100 hover:text-neutral-700"
                 )}
               >
-                {s === "all" ? "All centers" : s}
+                {s === "all" ? "All centers" : s === "active" ? "Open" : "Closed"}
                 <span
                   className={cn(
                     "rounded-full px-1.5 py-0.5 text-[10px] font-bold",
@@ -460,7 +460,7 @@ export default function TrainingCentersManager({ portal }: TrainingCentersManage
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-slate-100 bg-slate-50/80">
-                {["Center", "Code", "Location", "Programs", "NSDC_SIDH ID", "Setup status", "Status", "Updated", ""].map(
+                {["Center", "Code", "Location", "Programs", "ID on SIDH", "Ready?", "Status", "Updated", ""].map(
                   (h) => (
                     <th
                       key={h}
@@ -484,11 +484,11 @@ export default function TrainingCentersManager({ portal }: TrainingCentersManage
                 <tr>
                   <td colSpan={9} className="px-5 py-16 text-center">
                     <IconBuildingCommunity className="mx-auto h-8 w-8 text-slate-300" />
-                    <p className="mt-2 text-sm font-medium text-slate-500">No training centers found</p>
+                    <p className="mt-2 text-sm font-medium text-slate-500">No training center found</p>
                     <p className="mt-1 text-xs text-slate-400">
                       {searchQuery || statusFilter !== "all" || workflowFilter !== "all"
-                        ? "Try adjusting your filters"
-                        : "Add your first training center to get started"}
+                        ? "Change the filters"
+                        : "Press Add center to add the first one"}
                     </p>
                   </td>
                 </tr>
@@ -517,7 +517,7 @@ export default function TrainingCentersManager({ portal }: TrainingCentersManage
           ) : filteredCenters.length === 0 ? (
             <div className="px-4 py-12 text-center">
               <IconBuildingCommunity className="mx-auto h-8 w-8 text-slate-300" />
-              <p className="mt-2 text-sm font-medium text-slate-500">No training centers found</p>
+              <p className="mt-2 text-sm font-medium text-slate-500">No training center found</p>
             </div>
           ) : (
             pagedCenters.map((center) => (
@@ -586,8 +586,8 @@ export default function TrainingCentersManager({ portal }: TrainingCentersManage
       {/* ── Create Center Modal ──────────────────────────────────────── */}
       {showCreateModal && (
         <CenterModal
-          title="Create Training Center"
-          subtitle="Add a new training center to the platform."
+          title="Add Training Center"
+          subtitle="Fill in the details of the center."
           form={form}
           setForm={setForm}
           programs={programs}
@@ -607,7 +607,7 @@ export default function TrainingCentersManager({ portal }: TrainingCentersManage
       {showEditModal && selectedCenter && (
         <CenterModal
           title="Edit Training Center"
-          subtitle={`Updating ${selectedCenter.centerName}`}
+          subtitle={`Change ${selectedCenter.centerName}`}
           form={form}
           setForm={setForm}
           programs={programs}
@@ -753,7 +753,7 @@ function CenterTableRow({
         {center.sidhTcId ? (
           <span className="font-mono text-slate-600">{center.sidhTcId}</span>
         ) : (
-          <span className="text-slate-300">Not added</span>
+          <span className="text-slate-300">Not filled in</span>
         )}
       </td>
       <td className="px-4 py-4">
@@ -858,7 +858,7 @@ function CenterRowActions({
       onClick={(event) => event.stopPropagation()}
     >
       <CenterActionButton
-        label={workflow === "draft" ? "Verify" : workflow === "verified" ? "Verified" : "Ready"}
+        label={workflow === "draft" ? "Mark as checked" : workflow === "verified" ? "Checked" : "Ready"}
         onClick={onVerify}
         icon={<IconCircleCheck className="h-3.5 w-3.5" />}
         tone={workflow === "draft" ? "primary" : "neutral"}
@@ -891,7 +891,7 @@ function StatusBadge({ status }: { status: "active" | "inactive" }) {
       )}
     >
       <span className={cn("h-1.5 w-1.5 rounded-full", status === "active" ? "bg-emerald-500" : "bg-slate-400")} />
-      {status === "active" ? "Active" : "Inactive"}
+      {status === "active" ? "Open" : "Closed"}
     </span>
   );
 }
@@ -905,7 +905,7 @@ function CenterWorkflowBadge({ state }: { state: CenterWorkflowState }) {
         : "bg-slate-100 text-slate-500";
 
   const label =
-    state === "ready" ? "Ready for sync" : state === "verified" ? "Verified" : "Needs setup";
+    state === "ready" ? "Ready for SIDH" : state === "verified" ? "Checked" : "Not checked yet";
 
   return (
     <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold ${className}`}>
@@ -1063,7 +1063,7 @@ function CenterModal({
                   required
                 />
               </FormField>
-              <FormField label="Approved SIDH TC ID">
+              <FormField label="Center ID on SIDH (TC ID)">
                 <input
                   value={form.sidhTcId}
                   onChange={(e) => setForm((f) => ({ ...f, sidhTcId: e.target.value }))}
@@ -1071,7 +1071,7 @@ function CenterModal({
                   placeholder="TC164648"
                 />
                 <p className="text-xs text-slate-400">
-                  Use the approved SIDH training-center ID from the portal. This app stores it locally and uses it later in batch sync.
+                  Copy this number from the SIDH website. It is needed to send batches to SIDH.
                 </p>
               </FormField>
               <FormField label="Status">
@@ -1085,8 +1085,8 @@ function CenterModal({
                   }
                   className={inputCls}
                 >
-                  <option value="active">Active</option>
-                  <option value="inactive">Inactive</option>
+                  <option value="active">Open</option>
+                  <option value="inactive">Closed</option>
                 </select>
               </FormField>
             </div>
@@ -1095,12 +1095,12 @@ function CenterModal({
             <FormField label={`Programs${selectedPrograms.length > 0 ? ` · ${selectedPrograms.length} selected` : ""}`}>
               {!hasPrograms ? (
                 <div className="rounded-xl border border-dashed border-amber-200 bg-amber-50 px-4 py-4 text-sm text-amber-800">
-                  <p>No programs available yet.</p>
+                  <p>No programs yet.</p>
                   <a
                     href={masterDataPath}
                     className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 transition hover:border-amber-400"
                   >
-                    Create a program first
+                    Add a program first
                   </a>
                 </div>
               ) : (
@@ -1113,7 +1113,7 @@ function CenterModal({
                   >
                     <span className={selectedPrograms.length === 0 ? "text-slate-400" : "text-slate-800"}>
                       {selectedPrograms.length === 0
-                        ? "Select programs…"
+                        ? "Choose programs…"
                         : selectedPrograms.map((p) => p.name).join(", ")}
                     </span>
                     <IconChevronDown
@@ -1144,7 +1144,7 @@ function CenterModal({
 
                   {selectedPrograms.length === 0 && (
                     <p className="text-xs text-amber-600">
-                      Select at least one active program. Batch creation validates center-program alignment before SIDH sync.
+                      Choose the programs this center teaches. Only batches of these programs can be made here.
                     </p>
                   )}
 
@@ -1171,7 +1171,7 @@ function CenterModal({
                                 {program.name}
                               </p>
                               {program.status === "inactive" && (
-                                <p className="text-xs text-amber-500">Inactive</p>
+                                <p className="text-xs text-amber-500">Closed</p>
                               )}
                             </div>
                           </label>
@@ -1203,7 +1203,7 @@ function CenterModal({
                 ) : (
                   <IconPlus className="h-4 w-4" />
                 )}
-                {isEdit ? "Save Changes" : "Create Center"}
+                {isEdit ? "Save changes" : "Save center"}
               </button>
             </div>
           </form>

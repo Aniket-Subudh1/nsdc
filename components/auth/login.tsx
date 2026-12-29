@@ -114,7 +114,7 @@ export default function LoginPage({
       };
 
       if (!response.ok || !payload.success) {
-        setErrorMessage(payload.message ?? "Unable to sign in");
+        setErrorMessage(payload.message ?? "Could not log in");
         return;
       }
 
@@ -123,14 +123,14 @@ export default function LoginPage({
         setMaskedEmail(payload.data.maskedEmail ?? null);
         setOtp("");
         setLoginStep("otp");
-        setStatusMessage(payload.message ?? "Verification code sent to your email");
+        setStatusMessage(payload.message ?? "We sent a code to your email");
         return;
       }
 
       router.replace(payload.data?.redirectPath ?? "/admin/dashboard");
       router.refresh();
     } catch {
-      setErrorMessage("Unable to sign in. Please try again.");
+      setErrorMessage("Could not log in. Please try again.");
     } finally {
       setIsPending(false);
     }
@@ -140,7 +140,7 @@ export default function LoginPage({
     event.preventDefault();
 
     if (!challengeId) {
-      setErrorMessage("Your verification session expired. Please sign in again.");
+      setErrorMessage("You waited too long. Please log in again.");
       setLoginStep("credentials");
       return;
     }
@@ -174,7 +174,7 @@ export default function LoginPage({
       };
 
       if (!response.ok || !payload.success) {
-        setErrorMessage(payload.message ?? "Invalid verification code");
+        setErrorMessage(payload.message ?? "The code is not correct");
 
         if (
           payload.errorCode === "OTP_CHALLENGE_INVALID" ||
@@ -193,7 +193,7 @@ export default function LoginPage({
       router.replace(payload.data?.redirectPath ?? "/admin/dashboard");
       router.refresh();
     } catch {
-      setErrorMessage("Unable to verify the code. Please try again.");
+      setErrorMessage("Could not check the code. Please try again.");
     } finally {
       setIsPending(false);
     }
@@ -201,7 +201,7 @@ export default function LoginPage({
 
   async function handleResendOtp() {
     if (!challengeId) {
-      setErrorMessage("Your verification session expired. Please sign in again.");
+      setErrorMessage("You waited too long. Please log in again.");
       setLoginStep("credentials");
       return;
     }
@@ -235,7 +235,7 @@ export default function LoginPage({
       };
 
       if (!response.ok || !payload.success || !payload.data?.challengeId) {
-        setErrorMessage(payload.message ?? "Unable to resend verification code");
+        setErrorMessage(payload.message ?? "Could not send a new code");
 
         if (payload.errorCode === "OTP_CHALLENGE_INVALID") {
           setLoginStep("credentials");
@@ -250,9 +250,9 @@ export default function LoginPage({
       setChallengeId(payload.data.challengeId);
       setMaskedEmail(payload.data.maskedEmail ?? null);
       setOtp("");
-      setStatusMessage(payload.message ?? "A new verification code has been sent");
+      setStatusMessage(payload.message ?? "We sent a new code");
     } catch {
-      setErrorMessage("Unable to resend verification code. Please try again.");
+      setErrorMessage("Could not send a new code. Please try again.");
     } finally {
       setIsPending(false);
     }
@@ -262,7 +262,7 @@ export default function LoginPage({
     return (
       <div className="px-8 md:px-10 py-12 w-full flex flex-col items-center justify-center gap-3">
         <Loader2 size={20} className="text-[#3b82f6] animate-spin" />
-        <p className="text-[12px] text-[#94a3b8] tracking-wide">Checking your session…</p>
+        <p className="text-[12px] text-[#94a3b8] tracking-wide">Please wait…</p>
       </div>
     );
   }
@@ -289,9 +289,9 @@ export default function LoginPage({
             <div className="flex items-start gap-3">
               <ShieldCheck size={16} className="text-[#2563eb] mt-0.5 shrink-0" />
               <div>
-                <p className="text-[12.5px] font-semibold text-[#0a1628]">Two-step verification</p>
+                <p className="text-[12.5px] font-semibold text-[#0a1628]">Type the code from your email</p>
                 <p className="text-[12px] text-[#64748b] mt-1 leading-relaxed">
-                  Enter the 6 digit code sent to {maskedEmail ?? "your registered email"}.
+                  Enter the 6 digit code sent to {maskedEmail ?? "your email"}.
                 </p>
               </div>
             </div>
@@ -302,7 +302,7 @@ export default function LoginPage({
               htmlFor="otp"
               className="text-[10.5px] font-semibold text-[#64748b] tracking-[0.18em] uppercase"
             >
-              Verification Code
+              Code
             </Label>
             <Input
               id="otp"
@@ -325,11 +325,11 @@ export default function LoginPage({
               {isPending ? (
                 <>
                   <Loader2 size={14} className="animate-spin" />
-                  Verifying…
+                  Checking…
                 </>
               ) : (
                 <>
-                  Verify and continue
+                  Continue
                   <ArrowRight size={14} />
                 </>
               )}
@@ -349,7 +349,7 @@ export default function LoginPage({
               }}
               className="text-[11.5px] text-[#64748b] hover:text-[#0a1628] transition-colors"
             >
-              Back to sign in
+              Back to login
             </button>
             <button
               type="button"
@@ -443,7 +443,7 @@ export default function LoginPage({
             {isPending ? (
               <>
                 <Loader2 size={14} className="animate-spin" />
-                Signing in…
+                Logging in…
               </>
             ) : (
               <>
@@ -466,7 +466,7 @@ export default function LoginPage({
       <div className="flex items-center gap-3 my-5">
         <div className="flex-1 h-px bg-[#edf0f7]" />
         <span className="text-[9.5px] text-[#94a3b8] font-semibold tracking-[0.2em] uppercase">
-          or continue as
+          or
         </span>
         <div className="flex-1 h-px bg-[#edf0f7]" />
       </div>
@@ -492,7 +492,7 @@ export default function LoginPage({
 
       {/* Footer */}
       <p className="mt-6 text-center text-[10.5px] text-[#94a3b8] leading-relaxed">
-        By signing in you agree to our{" "}
+        By logging in you agree to our{" "}
         <a href="/terms" className="text-[#3b82f6] hover:underline underline-offset-2 font-medium">
           Terms of Service
         </a>{" "}

@@ -72,7 +72,7 @@ async function issueLoginOtpForUser(input: IssueLoginOtpInput) {
   const user = await UserModel.findOne({ userId: input.userId, status: "active" });
 
   if (!user) {
-    throw new ApiError(401, "INVALID_CREDENTIALS", "Invalid email or password");
+    throw new ApiError(401, "INVALID_CREDENTIALS", "The email or password is not correct");
   }
 
   const otp = createOtpCode();
@@ -91,7 +91,7 @@ async function issueLoginOtpForUser(input: IssueLoginOtpInput) {
   );
 
   if (updateResult.matchedCount === 0) {
-    throw new ApiError(401, "INVALID_CREDENTIALS", "Invalid email or password");
+    throw new ApiError(401, "INVALID_CREDENTIALS", "The email or password is not correct");
   }
 
   try {
@@ -112,7 +112,7 @@ async function issueLoginOtpForUser(input: IssueLoginOtpInput) {
         },
       },
     );
-    throw new ApiError(500, "EMAIL_SEND_FAILED", "Unable to send login verification email");
+    throw new ApiError(500, "EMAIL_SEND_FAILED", "Could not send the code to your email");
   }
 
   await writeAuditLog({
@@ -127,8 +127,8 @@ async function issueLoginOtpForUser(input: IssueLoginOtpInput) {
 
   const message =
     input.auditAction === "auth.login.otp_resent"
-      ? "A new verification code has been sent to your registered email address."
-      : "A verification code has been sent to your registered email address.";
+      ? "We sent a new code to your email."
+      : "We sent a code to your email.";
 
   return {
     challengeId,
@@ -212,7 +212,7 @@ export async function resendAdminLoginOtp(input: ResendAdminLoginOtpInput) {
     throw new ApiError(
       400,
       "OTP_CHALLENGE_INVALID",
-      "Your verification session expired. Please sign in again.",
+      "You waited too long. Please log in again.",
     );
   }
 
@@ -220,7 +220,7 @@ export async function resendAdminLoginOtp(input: ResendAdminLoginOtpInput) {
     throw new ApiError(
       400,
       "OTP_REPLACED",
-      "A newer verification code was already sent. Use the latest code from your email, or sign in again.",
+      "We sent a newer code. Use the last code in your email, or log in again.",
     );
   }
 
@@ -246,7 +246,7 @@ export async function verifyAdminLoginOtp(input: VerifyAdminLoginOtpInput) {
     throw new ApiError(
       400,
       "OTP_CHALLENGE_INVALID",
-      "Your verification session expired. Please sign in again.",
+      "You waited too long. Please log in again.",
     );
   }
 
@@ -260,7 +260,7 @@ export async function verifyAdminLoginOtp(input: VerifyAdminLoginOtpInput) {
     throw new ApiError(
       400,
       "OTP_CHALLENGE_INVALID",
-      "Your verification session expired. Please sign in again.",
+      "You waited too long. Please log in again.",
     );
   }
 
@@ -281,7 +281,7 @@ export async function verifyAdminLoginOtp(input: VerifyAdminLoginOtpInput) {
     throw new ApiError(
       400,
       "OTP_EXPIRED",
-      "This verification code has expired. Resend a new code or sign in again.",
+      "This code is too old. Ask for a new code or log in again.",
     );
   }
 
@@ -306,11 +306,11 @@ export async function verifyAdminLoginOtp(input: VerifyAdminLoginOtpInput) {
       throw new ApiError(
         400,
         "OTP_REPLACED",
-        "A newer login attempt replaced this verification session. Sign in again and use the newest code from your email.",
+        "You started a new login. Log in again and use the last code in your email.",
       );
     }
 
-    throw new ApiError(400, "OTP_WRONG", "The verification code you entered is incorrect.");
+    throw new ApiError(400, "OTP_WRONG", "The code is not correct.");
   }
 
   // Accept a matching current OTP even if the browser still holds a previous challengeId
@@ -336,7 +336,7 @@ export async function verifyAdminLoginOtp(input: VerifyAdminLoginOtpInput) {
     throw new ApiError(
       400,
       "OTP_REPLACED",
-      "A newer login attempt replaced this verification session. Sign in again and use the newest code from your email.",
+      "You started a new login. Log in again and use the last code in your email.",
     );
   }
 

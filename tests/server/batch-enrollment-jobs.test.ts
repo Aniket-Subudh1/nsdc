@@ -368,7 +368,7 @@ describe("batch enrollment workbook service", () => {
     ).rejects.toMatchObject({
       errorCode: "BATCH_ENROLLMENT_WORKBOOK_MISMATCH",
       message:
-        "This list was downloaded for Other Batch (BATCH-OTHER). You selected Retail Batch (BATCH-001). Download a fresh list for the selected batch.",
+        "This list is for Other Batch (BATCH-OTHER), but you chose Retail Batch (BATCH-001). Download the list of the chosen batch.",
       errors: [{ field: "canRetarget", message: "true" }],
     });
 
@@ -487,7 +487,7 @@ describe("batch enrollment workbook service", () => {
     await workbook.xlsx.load(template.buffer);
 
     expect(template.total).toBe(2);
-    expect(workbook.getWorksheet("Instructions")?.getCell("A1").value).toBe("Fill multiple batches");
+    expect(workbook.getWorksheet("Instructions")?.getCell("A1").value).toBe("Learners for many batches");
     expect(workbook.getWorksheet("Metadata")?.getCell("B2").value).toBe(BATCH_ENROLLMENT_PURPOSE_MULTI);
     expect(mocks.candidateCountDocuments).toHaveBeenCalledWith(
       expect.objectContaining({ trainingStatus: { $ne: "completed" } }),

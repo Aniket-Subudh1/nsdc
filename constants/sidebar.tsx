@@ -25,12 +25,12 @@ export const ADMIN_SIDEBAR_LINKS = [
     icon: <IconBuildingCommunity className="h-5 w-5 shrink-0" />,
   },
   {
-    label: "Master Data",
+    label: "Courses & Setup",
     href: "/admin/master-data",
     icon: <IconStack2 className="h-5 w-5 shrink-0" />,
   },
   {
-    label: "Candidates",
+    label: "Learners",
     href: "/admin/candidates",
     icon: <IconUserPlus className="h-5 w-5 shrink-0" />,
   },
@@ -40,7 +40,7 @@ export const ADMIN_SIDEBAR_LINKS = [
     icon: <IconStack2 className="h-5 w-5 shrink-0" />,
   },
   {
-    label: "Assessment Update",
+    label: "Assessment",
     href: "/admin/assessment-update",
     icon: <IconClipboardCheck className="h-5 w-5 shrink-0" />,
   },
@@ -63,12 +63,12 @@ export const TRAINING_PARTNER_SIDEBAR_LINKS = [
     icon: <IconBuildingCommunity className="h-5 w-5 shrink-0" />,
   },
   {
-    label: "Master Data",
+    label: "Courses & Setup",
     href: "/training-partner/master-data",
     icon: <IconStack2 className="h-5 w-5 shrink-0" />,
   },
   {
-    label: "Candidates",
+    label: "Learners",
     href: "/training-partner/candidates",
     icon: <IconUserPlus className="h-5 w-5 shrink-0" />,
   },
@@ -78,7 +78,7 @@ export const TRAINING_PARTNER_SIDEBAR_LINKS = [
     icon: <IconStack2 className="h-5 w-5 shrink-0" />,
   },
   {
-    label: "Assessment Update",
+    label: "Assessment",
     href: "/training-partner/assessment-update",
     icon: <IconClipboardCheck className="h-5 w-5 shrink-0" />,
   },

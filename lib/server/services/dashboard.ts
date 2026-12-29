@@ -189,7 +189,7 @@ function resolveScopedCenterFilter(actor: AuthSession) {
   }
 
   if (actor.user.centerIds.length === 0) {
-    throw new ApiError(403, "FORBIDDEN", "You do not have access to any training center scope");
+    throw new ApiError(403, "FORBIDDEN", "No training center is given to you yet. Ask the admin");
   }
 
   return actor.user.centerIds;
@@ -222,7 +222,7 @@ function isSyntheticCenterId(centerId: string) {
 
 function fallbackCenterLabel(centerId: string) {
   if (isSyntheticCenterId(centerId)) {
-    return "Direct registration";
+    return "Added without a center";
   }
 
   return "Unknown training center";

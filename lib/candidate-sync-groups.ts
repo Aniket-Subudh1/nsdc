@@ -11,8 +11,8 @@ export const CANDIDATE_SYNC_GROUP_FILTERS = ["ready_to_send", "needs_attention",
 export type CandidateSyncGroupFilter = (typeof CANDIDATE_SYNC_GROUP_FILTERS)[number];
 
 export const CANDIDATE_SYNC_GROUP_LABELS: Record<CandidateSyncGroupFilter, string> = {
-  needs_attention: "Needs attention (failed or needs review)",
-  pending_sync: "Pending sync (queued, sending, failed or needs review)",
+  needs_attention: "Has a problem",
+  pending_sync: "Not on SIDH yet (waiting or has a problem)",
   ready_to_send: "Ready to send",
 };
 
@@ -24,7 +24,7 @@ export const CANDIDATE_TRAINING_STATUS_LABELS: Record<CandidateTrainingStatusFil
   completed: "Training completed",
   dropout: "Dropped out",
   not_started: "Not started yet",
-  ongoing: "Currently training",
+  ongoing: "In training now",
 };
 
 export function isCandidateSyncGroupFilter(value: string): value is CandidateSyncGroupFilter {

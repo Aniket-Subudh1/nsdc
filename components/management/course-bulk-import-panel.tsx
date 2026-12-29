@@ -64,33 +64,33 @@ const IMPORT_FIELD_LABELS: Record<string, string> = {
   courseName: "Course name",
   jobRole: "Associated QP/Job Role",
   nsqfLevel: "NSQF level",
-  programIds: "Linked program",
-  schemeIds: "Linked scheme",
+  programIds: "Program",
+  schemeIds: "Scheme",
   sectorId: "Sector name",
   shortForm: "Short form",
   sidhCourseId: "SIDH course ID",
   totalHours: "Total hours",
   trainingPerDayHours: "Training per day (hours)",
   validityEndDate: "Valid until",
-  validityStartDate: "Valid from",
+  validityStartDate: "Open from",
 };
 
 function formatImportError(error: { field?: string; message: string }) {
   const fieldLabel = error.field ? IMPORT_FIELD_LABELS[error.field] ?? error.field.replace(/\./g, " → ") : null;
   const message = error.message
     .replace(/Matches existing course (\S+)/, "Already saved as course $1")
-    .replace(/Matches another row in this import/, "Same course mapping appears again in this file")
-    .replace(/was not found in master data/, "was not found — use a value from the template dropdown");
+    .replace(/Matches another row in this import/, "This course is in the file twice")
+    .replace(/was not found in master data/, "was not found. Choose it from the list in the Excel form");
 
   return fieldLabel ? `${fieldLabel}: ${message}` : message;
 }
 
 function formatImportStatusLabel(status: string) {
   const labels: Record<string, string> = {
-    duplicate: "Duplicate",
-    invalid: "Has errors",
-    update: "Updates dates",
-    updated: "Dates updated",
+    duplicate: "Already there",
+    invalid: "Need correction",
+    update: "Dates will change",
+    updated: "Dates changed",
     valid: "Ready to save",
   };
 
@@ -103,17 +103,17 @@ function isValidityUpdateRow(row: Pick<CourseImportRowRecord, "status">) {
 
 function extractCourseImportPreview(normalized: Record<string, unknown>) {
   return {
-    approvalDate: String(normalized.approvalDate ?? "Not provided"),
-    approvalStatus: String(normalized.approvalStatus ?? "Not provided"),
-    courseName: String(normalized.courseName ?? "Not provided"),
-    jobRole: String(normalized.jobRole ?? "Not provided"),
-    nsqfLevel: String(normalized.nsqfLevel ?? "Not provided"),
-    shortForm: String(normalized.shortForm ?? "Not provided"),
-    sidhCourseId: String(normalized.sidhCourseId ?? "Not provided"),
-    totalHours: String(normalized.totalHours ?? "Not provided"),
-    trainingPerDayHours: String(normalized.trainingPerDayHours ?? "Not provided"),
-    validityEndDate: String(normalized.validityEndDate ?? "Not provided"),
-    validityStartDate: String(normalized.validityStartDate ?? "Not provided"),
+    approvalDate: String(normalized.approvalDate ?? "Not filled in"),
+    approvalStatus: String(normalized.approvalStatus ?? "Not filled in"),
+    courseName: String(normalized.courseName ?? "Not filled in"),
+    jobRole: String(normalized.jobRole ?? "Not filled in"),
+    nsqfLevel: String(normalized.nsqfLevel ?? "Not filled in"),
+    shortForm: String(normalized.shortForm ?? "Not filled in"),
+    sidhCourseId: String(normalized.sidhCourseId ?? "Not filled in"),
+    totalHours: String(normalized.totalHours ?? "Not filled in"),
+    trainingPerDayHours: String(normalized.trainingPerDayHours ?? "Not filled in"),
+    validityEndDate: String(normalized.validityEndDate ?? "Not filled in"),
+    validityStartDate: String(normalized.validityStartDate ?? "Not filled in"),
   };
 }
 
@@ -134,7 +134,7 @@ async function uploadCourseImport(file: File) {
   const payload = (await response.json()) as ApiEnvelope<CourseImportJobRecord>;
 
   if (!response.ok || !payload.success) {
-    throw new ClientApiError(payload.message ?? "Import upload failed", response.status);
+    throw new ClientApiError(payload.message ?? "Could not upload the file", response.status);
   }
 
   return payload.data;
@@ -207,7 +207,7 @@ export default function CourseBulkImportPanel({ onImportCommitted }: CourseBulkI
         setImportPagination({ page: rowData.page, pageSize: rowData.pageSize, total: rowData.total });
       } catch (error) {
         if (isMounted) {
-          toast.error(error instanceof ClientApiError ? error.message : "Unable to load import row review");
+          toast.error(error instanceof ClientApiError ? error.message : "Could not show the rows of the file");
         }
       } finally {
         if (isMounted) {
@@ -226,9 +226,9 @@ export default function CourseBulkImportPanel({ onImportCommitted }: CourseBulkI
   async function handleDownloadImportTemplate() {
     try {
       await downloadCourseImportTemplate();
-      toast.success("Sample upload sheet downloaded successfully");
+      toast.success("Blank Excel form downloaded");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Unable to download sample import workbook");
+      toast.error(error instanceof Error ? error.message : "Could not download the blank Excel form");
     }
   }
 
@@ -236,7 +236,7 @@ export default function CourseBulkImportPanel({ onImportCommitted }: CourseBulkI
     event.preventDefault();
 
     if (!importFile) {
-      toast.error("Choose an Excel workbook before staging the import");
+      toast.error("Choose an Excel file first");
       return;
     }
 
@@ -247,9 +247,9 @@ export default function CourseBulkImportPanel({ onImportCommitted }: CourseBulkI
       setCurrentImportJob(importJob);
       setImportPagination((current) => ({ ...current, page: 1 }));
       setImportRowStatusFilter("");
-      toast.success("File checked successfully");
+      toast.success("File checked");
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to stage course import");
+      toast.error(error instanceof ClientApiError ? error.message : "Could not check the file");
     } finally {
       setIsUploadingImport(false);
     }
@@ -268,10 +268,10 @@ export default function CourseBulkImportPanel({ onImportCommitted }: CourseBulkI
         { method: "POST" },
       );
       setCurrentImportJob(committedJob);
-      toast.success("Valid courses saved to the catalog");
+      toast.success("Courses saved");
       onImportCommitted?.();
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to commit course import");
+      toast.error(error instanceof ClientApiError ? error.message : "Could not save the courses");
     } finally {
       setIsCommittingImport(false);
     }
@@ -280,22 +280,22 @@ export default function CourseBulkImportPanel({ onImportCommitted }: CourseBulkI
   return (
     <div className="space-y-5">
       <div className="rounded-2xl border border-slate-200 bg-white p-4">
-        <p className="text-sm font-semibold text-slate-900">How bulk import works</p>
+        <p className="text-sm font-semibold text-slate-900">How to add courses from Excel</p>
         <ol className="mt-2 list-inside list-decimal space-y-1 text-xs text-slate-600">
-          <li>Download the template and fill in course details</li>
+          <li>Download the blank Excel form and fill in the courses</li>
           <li>
-            Use the dropdowns for <strong>Sector</strong>, <strong>Program</strong>, <strong>Scheme</strong>, and{" "}
+            Choose from the lists for <strong>Sector</strong>, <strong>Program</strong>, <strong>Scheme</strong>, and{" "}
             <strong>Approval status</strong>
           </li>
-          <li>Upload the file — we check every row and show errors in plain language</li>
-          <li>Save valid rows to add them to the course catalog</li>
+          <li>Upload the file. Every row is checked and mistakes are shown</li>
+          <li>Save the correct rows</li>
         </ol>
       </div>
 
       <div>
-        <h2 className="text-base font-semibold text-slate-900">Bulk import from Excel</h2>
+        <h2 className="text-base font-semibold text-slate-900">Add courses from Excel</h2>
         <p className="mt-0.5 text-sm text-slate-500">
-          Upload a spreadsheet, review validation results, then save valid rows as courses.
+          Upload the file, look at the mistakes, then save the correct rows.
         </p>
       </div>
 
@@ -323,7 +323,7 @@ export default function CourseBulkImportPanel({ onImportCommitted }: CourseBulkI
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:border-sky-300"
           >
             <IconDownload className="h-4 w-4" />
-            Template
+            Blank Excel form
           </button>
           <button
             type="submit"
@@ -331,7 +331,7 @@ export default function CourseBulkImportPanel({ onImportCommitted }: CourseBulkI
             className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-sm font-semibold text-white disabled:opacity-60"
           >
             {isUploadingImport ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconUpload className="h-4 w-4" />}
-            Validate file
+            Check file
           </button>
           {currentImportJob ? (
             <button
@@ -345,7 +345,7 @@ export default function CourseBulkImportPanel({ onImportCommitted }: CourseBulkI
               ) : (
                 <IconCircleCheck className="h-4 w-4" />
               )}
-              Save ready rows
+              Save correct rows
             </button>
           ) : null}
         </div>
@@ -358,22 +358,22 @@ export default function CourseBulkImportPanel({ onImportCommitted }: CourseBulkI
               <p className="text-sm font-semibold text-slate-900">{currentImportJob.fileName}</p>
               <p className="text-xs text-slate-500">
                 {currentImportJob.status === "committed"
-                  ? `${currentImportJob.committedRows} course${currentImportJob.committedRows === 1 ? "" : "s"} saved to the catalog`
-                  : `${currentImportJob.validRows} new and ${currentImportJob.updateRows ?? 0} validity update${(currentImportJob.updateRows ?? 0) === 1 ? "" : "s"} ready out of ${currentImportJob.totalRows} rows`}
+                  ? `${currentImportJob.committedRows} course${currentImportJob.committedRows === 1 ? "" : "s"} saved`
+                  : `${currentImportJob.validRows} new and ${currentImportJob.updateRows ?? 0} date change${(currentImportJob.updateRows ?? 0) === 1 ? "" : "s"} ready, from ${currentImportJob.totalRows} rows`}
               </p>
             </div>
             {currentImportJob.status === "committed" ? (
               <span className="inline-flex w-fit items-center rounded-full bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-700">
-                Import complete
+                Finished
               </span>
             ) : null}
           </div>
           <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
-            <ImportStat label="Total in file" value={currentImportJob.totalRows} />
+            <ImportStat label="Rows in the file" value={currentImportJob.totalRows} />
             <ImportStat label="Ready to save" value={currentImportJob.validRows} tone="success" />
-            <ImportStat label="Updates dates" value={currentImportJob.updateRows ?? 0} tone="info" />
-            <ImportStat label="Need fixes" value={currentImportJob.invalidRows} tone="danger" />
-            <ImportStat label="Duplicates" value={currentImportJob.duplicateRows} tone="warning" />
+            <ImportStat label="Dates will change" value={currentImportJob.updateRows ?? 0} tone="info" />
+            <ImportStat label="Need correction" value={currentImportJob.invalidRows} tone="danger" />
+            <ImportStat label="Already there" value={currentImportJob.duplicateRows} tone="warning" />
           </div>
         </div>
       ) : null}
@@ -381,8 +381,8 @@ export default function CourseBulkImportPanel({ onImportCommitted }: CourseBulkI
       <div className="space-y-3">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h3 className="text-sm font-semibold text-slate-800">Imported courses list</h3>
-            <p className="text-xs text-slate-500">One row per spreadsheet line — click a row to see full details.</p>
+            <h3 className="text-sm font-semibold text-slate-800">Courses in this file</h3>
+            <p className="text-xs text-slate-500">Every line here is one row of your Excel file. Press it to see everything.</p>
           </div>
           {currentImportJob ? (
             <select
@@ -407,9 +407,9 @@ export default function CourseBulkImportPanel({ onImportCommitted }: CourseBulkI
               [
                 { count: currentImportJob.totalRows, label: "All rows", value: "" },
                 { count: currentImportJob.validRows, label: "Ready to save", value: "valid" },
-                { count: currentImportJob.updateRows ?? 0, label: "Updates dates", value: "update" },
-                { count: currentImportJob.invalidRows, label: "Need fixes", value: "invalid" },
-                { count: currentImportJob.duplicateRows, label: "Duplicates", value: "duplicate" },
+                { count: currentImportJob.updateRows ?? 0, label: "Dates will change", value: "update" },
+                { count: currentImportJob.invalidRows, label: "Need correction", value: "invalid" },
+                { count: currentImportJob.duplicateRows, label: "Already there", value: "duplicate" },
               ] as const
             ).map((pill) => (
               <button
@@ -434,13 +434,13 @@ export default function CourseBulkImportPanel({ onImportCommitted }: CourseBulkI
         ) : null}
 
         {!currentImportJob ? (
-          <EmptyState message="Upload your Excel file to see a list of courses with any errors highlighted." />
+          <EmptyState message="Upload your Excel file to see the courses and the mistakes here." />
         ) : importRows.length === 0 ? (
           <EmptyState
             message={
               importRowStatusFilter
-                ? "No rows match this filter. Try another filter or upload a new file."
-                : "This file has no rows to review."
+                ? "No row found."
+                : "This file is empty."
             }
           />
         ) : isLoadingImportRows ? (
@@ -570,7 +570,7 @@ function PaginationControls({
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
       <div className="text-sm text-slate-600">
-        Page {page} of {totalPages} · {total} records
+        Page {page} of {totalPages} · {total} courses
       </div>
       <div className="flex items-center gap-2">
         <button
@@ -614,7 +614,7 @@ function CourseImportRowModal({ onClose, row }: { onClose: () => void; row: Cour
               <h2 className="text-base font-bold text-slate-900">
                 Excel row {row.rowNumber} · {details.courseName}
               </h2>
-              <p className="text-xs text-slate-500">Full course details from your spreadsheet</p>
+              <p className="text-xs text-slate-500">All details from your Excel file</p>
             </div>
           </div>
           <button
@@ -631,7 +631,7 @@ function CourseImportRowModal({ onClose, row }: { onClose: () => void; row: Cour
               <ImportStatusPill status={row.status} />
               {row.courseId ? (
                 <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-medium text-emerald-700">
-                  Saved as {row.courseId}
+                  Saved as course {row.courseId}
                 </span>
               ) : null}
             </div>
@@ -645,7 +645,7 @@ function CourseImportRowModal({ onClose, row }: { onClose: () => void; row: Cour
               <DetailField label="Total hours" value={details.totalHours} />
               <DetailField label="Approval status" value={details.approvalStatus} />
               <DetailField label="Approval date" value={details.approvalDate} />
-              <DetailField label="Valid from" value={details.validityStartDate} />
+              <DetailField label="Open from" value={details.validityStartDate} />
               <DetailField label="Valid until" value={details.validityEndDate} />
               <DetailField label="Short form" value={details.shortForm} />
             </div>
@@ -655,11 +655,11 @@ function CourseImportRowModal({ onClose, row }: { onClose: () => void; row: Cour
                 {row.errors.map((error, index) => (
                   <p key={`${row.rowId}-modal-update-${index}`}>{error.message}</p>
                 ))}
-                <p className="mt-1 text-xs text-sky-700">Only the validity dates (and approval date, if given) are changed on save.</p>
+                <p className="mt-1 text-xs text-sky-700">Only the dates of the course are changed.</p>
               </div>
             ) : row.errors.length > 0 ? (
               <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-3">
-                <p className="text-xs font-semibold uppercase tracking-wider text-rose-800">Issues to fix</p>
+                <p className="text-xs font-semibold uppercase tracking-wider text-rose-800">To correct</p>
                 <ul className="mt-2 space-y-1.5 text-sm text-rose-700">
                   {row.errors.map((error, index) => (
                     <li key={`${row.rowId}-modal-issue-${index}`}>{formatImportError(error)}</li>
@@ -668,11 +668,11 @@ function CourseImportRowModal({ onClose, row }: { onClose: () => void; row: Cour
               </div>
             ) : row.status === "duplicate" && row.duplicateOfCourseId ? (
               <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-3 text-sm text-amber-800">
-                Matches existing course <strong>{row.duplicateOfCourseId}</strong>
+                Same as course <strong>{row.duplicateOfCourseId}</strong>
               </div>
             ) : (
               <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-3 text-sm text-emerald-800">
-                No issues found — this row is ready to save.
+                This row is correct and can be saved.
               </div>
             )}
           </div>
@@ -683,7 +683,7 @@ function CourseImportRowModal({ onClose, row }: { onClose: () => void; row: Cour
 }
 
 function DetailField({ label, value }: { label: string; value: string }) {
-  const isEmpty = value === "Not provided";
+  const isEmpty = value === "Not filled in";
 
   return (
     <div>

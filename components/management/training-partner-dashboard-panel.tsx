@@ -92,9 +92,9 @@ const BATCH_STATUS_BADGE: Record<string, string> = {
 
 const BATCH_STATUS_FILTERS = [
   { value: "all", label: "All" },
-  { value: "active", label: "Active" },
-  { value: "ready", label: "Ready" },
-  { value: "draft", label: "Draft" },
+  { value: "active", label: "Running" },
+  { value: "ready", label: "Ready to start" },
+  { value: "draft", label: "Being prepared" },
   { value: "completed", label: "Completed" },
 ] as const;
 
@@ -182,7 +182,7 @@ export default function TrainingPartnerDashboardPanel({
     sectionSwrError instanceof ClientApiError
       ? sectionSwrError.message
       : sectionSwrError
-        ? "Unable to load dashboard data"
+        ? "Could not show the dashboard"
         : null;
 
   const primaryCenter = centerOverview?.centers[0] ?? null;
@@ -263,11 +263,11 @@ export default function TrainingPartnerDashboardPanel({
       {activeTab === "overview" ? (
         <div className="grid gap-4 xl:grid-cols-3">
           <PreviewPanel
-            title="Top sectors"
+            title="Sectors with most learners"
             total={totals?.sectors ?? 0}
             loading={loading}
             hasItems={(centerOverview?.preview.sectors.length ?? 0) > 0}
-            emptyMessage="Sectors appear once courses are linked to your center."
+            emptyMessage="Sectors are shown here when your center has courses."
             onViewAll={() => {
               setCatalogKind("sectors");
               setCatalogPage(1);
@@ -280,17 +280,17 @@ export default function TrainingPartnerDashboardPanel({
                 title={sector.sectorName}
                 subtitle={`${sector.courseCount} courses · ${sector.batchCount} batches`}
                 value={sector.enrolledLearners}
-                valueLabel="enrolled"
+                valueLabel="learners"
               />
             ))}
           </PreviewPanel>
 
           <PreviewPanel
-            title="Top courses"
+            title="Courses with most learners"
             total={totals?.courses ?? 0}
             loading={loading}
             hasItems={(centerOverview?.preview.courses.length ?? 0) > 0}
-            emptyMessage="Courses appear once linked to your center programs or batches."
+            emptyMessage="Courses are shown here when your center has batches."
             onViewAll={() => {
               setCatalogKind("courses");
               setCatalogPage(1);
@@ -301,24 +301,24 @@ export default function TrainingPartnerDashboardPanel({
               <PreviewRow
                 key={course.courseId}
                 title={course.courseName}
-                subtitle={`${course.sectorName} · ${course.activeBatchCount} active`}
+                subtitle={`${course.sectorName} · ${course.activeBatchCount} running`}
                 value={course.enrolledLearners}
-                valueLabel="enrolled"
+                valueLabel="learners"
               />
             ))}
           </PreviewPanel>
 
           <PreviewPanel
-            title="Recent batches"
+            title="Newest batches"
             total={totals?.batches ?? 0}
             loading={loading}
             hasItems={(centerOverview?.preview.batches.length ?? 0) > 0}
-            emptyMessage="Create a batch to start enrolling learners."
+            emptyMessage="Make a batch to start."
             onViewAll={() => {
               setBatchPage(1);
               setActiveTab("batches");
             }}
-            footerAction={{ label: "Manage all batches", onClick: () => router.push(`${basePath}/batches`) }}
+            footerAction={{ label: "See all batches", onClick: () => router.push(`${basePath}/batches`) }}
           >
             {(centerOverview?.preview.batches ?? []).map((batch) => (
               <PreviewRow
@@ -368,7 +368,7 @@ export default function TrainingPartnerDashboardPanel({
             {sectionLoading ? (
               <LoadingRows rows={PAGE_SIZE} />
             ) : catalogItems.length === 0 ? (
-              <EmptyPanel message={`No ${catalogKind} match your search.`} />
+              <EmptyPanel message={`No ${catalogKind} found.`} />
             ) : catalogKind === "sectors" ? (
               <div className="grid gap-3 p-4 sm:grid-cols-2">
                 {(catalogItems as DashboardCenterOverview["preview"]["sectors"]).map((sector) => (
@@ -379,7 +379,7 @@ export default function TrainingPartnerDashboardPanel({
                     stats={[
                       { label: "Courses", value: sector.courseCount },
                       { label: "Batches", value: sector.batchCount },
-                      { label: "Enrolled", value: sector.enrolledLearners },
+                      { label: "In batches", value: sector.enrolledLearners },
                     ]}
                   />
                 ))}
@@ -393,8 +393,8 @@ export default function TrainingPartnerDashboardPanel({
                     code={course.sectorName}
                     stats={[
                       { label: "Batches", value: course.batchCount },
-                      { label: "Active", value: course.activeBatchCount },
-                      { label: "Enrolled", value: course.enrolledLearners },
+                      { label: "Running", value: course.activeBatchCount },
+                      { label: "In batches", value: course.enrolledLearners },
                     ]}
                   />
                 ))}
@@ -448,12 +448,12 @@ export default function TrainingPartnerDashboardPanel({
             {sectionLoading ? (
               <LoadingRows rows={PAGE_SIZE} />
             ) : batchItems.length === 0 ? (
-              <EmptyPanel message="No batches match your filters." />
+              <EmptyPanel message="No batch found." />
             ) : (
               <table className="w-full min-w-[720px] text-sm">
                 <thead className="sticky top-0 bg-slate-50/95 backdrop-blur">
                   <tr className="border-b border-slate-100">
-                    {["Batch", "Course", "Status", "Schedule", "Enrolled", "Synced"].map((heading) => (
+                    {["Batch", "Course", "Status", "Dates", "In batches", "On SIDH"].map((heading) => (
                       <th
                         key={heading}
                         className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-widest text-slate-500"

@@ -15,6 +15,7 @@ import {
 import { listLearnerProgramNames } from "@/lib/server/services/learner-programs";
 import { type AuthSession } from "@/lib/server/services/session";
 import { workbookToArrayBuffer } from "@/lib/spreadsheet/excel-template";
+import { plainStatus } from "@/lib/status-labels";
 
 const DATE_FORMAT = "dd/mm/yyyy";
 
@@ -35,15 +36,10 @@ const COLUMNS = [
   { header: "Batch Size", key: "batchSize", width: 11 },
   { header: "Enrolled", key: "enrolled", width: 11 },
   { header: "Seats Left", key: "seatsLeft", width: 11 },
-  { header: "Learners Synced to SIDH", key: "synced", width: 24 },
+  { header: "Learners on SIDH", key: "synced", width: 24 },
   { header: "Batch Status", key: "status", width: 14 },
-  { header: "SIDH Sync Status", key: "syncStatus", width: 18 },
+  { header: "SIDH Status", key: "syncStatus", width: 18 },
 ] as const;
-
-function toLabel(value: string) {
-  const text = value.replaceAll("_", " ");
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
 
 /** Excel list of every batch the user can see, whatever filter is on screen. */
 export async function exportBatches(actor: AuthSession) {
@@ -124,9 +120,9 @@ export async function exportBatches(actor: AuthSession) {
       enrolled,
       seatsLeft: Math.max(0, batchSize - enrolled),
       synced,
-      status: toLabel(batch.status),
+      status: plainStatus(batch.status),
       // Same wording as the batch screen for a batch marked synced without an ID.
-      syncStatus: syncStatus === "synced" && !sidhBatchId ? "Missing SIDH ID" : toLabel(syncStatus),
+      syncStatus: syncStatus === "synced" && !sidhBatchId ? "SIDH ID missing" : plainStatus(syncStatus),
     });
   }
 

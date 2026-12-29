@@ -34,6 +34,8 @@ function fits(value: unknown, condition: unknown): boolean {
         return (expected as unknown[]).some((entry) => same(value, entry));
       case "$exists":
         return (value !== undefined) === expected;
+      case "$lt":
+        return value !== null && value !== undefined && (value as Date) < (expected as Date);
       case "$gte":
         return value !== null && value !== undefined && (value as Date) >= (expected as Date);
       case "$lte":
@@ -60,6 +62,7 @@ function fitsLastEntry(doc: Doc, condition: Doc) {
 export function matches(doc: Doc, filter: Doc): boolean {
   return Object.entries(filter).every(([path, condition]) => {
     if (path === "$or") return (condition as Doc[]).some((entry) => matches(doc, entry));
+    if (path === "$and") return (condition as Doc[]).every((entry) => matches(doc, entry));
     if (path === "$expr") return fitsLastEntry(doc, condition as Doc);
     return fits(read(doc, path), condition);
   });

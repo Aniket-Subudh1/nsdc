@@ -118,7 +118,7 @@ describe("course import validity dates", () => {
     const [row] = await stage([buildRow({ "Valid From": "" })]);
 
     expect(row.status).toBe("invalid");
-    expect(row.validationErrors).toEqual([expect.objectContaining({ message: expect.stringContaining("Valid From is required") })]);
+    expect(row.validationErrors).toEqual([expect.objectContaining({ message: expect.stringContaining("Fill in Valid From") })]);
   });
 
   it("stages a validity update when an existing course has different SIDH dates, and a duplicate when unchanged", async () => {

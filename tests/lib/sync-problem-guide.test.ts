@@ -7,35 +7,35 @@ import {
   findSharedSidhIds,
 } from "@/lib/sync-problem-guide";
 
-const isFallback = (title?: string) => !title || title === "NSDC_SIDH did not accept this" || title.startsWith("NSDC_SIDH replied:");
+const isFallback = (title?: string) => !title || title === "SIDH did not accept this" || title.startsWith("NSDC_SIDH replied:");
 
 // Every kind of reply NSDC_SIDH has actually sent back (numbers and IDs changed).
 const REAL_SIDH_REPLIES: Array<{ area: "registration" | "batch" | "enrollment" | "assessment" | "certificate"; message: string; title: RegExp }> = [
-  { area: "batch", message: "The selected batch start date cannot be more than 30 days in the past", title: /start date is too far in the past/ },
-  { area: "registration", message: "User Already Exist - CAN_12345678", title: /already registered on NSDC_SIDH/ },
-  { area: "enrollment", message: "The number of candidates (79) is not equal to the batch size (80)", title: /counted 79 learners, but the batch size is 80/ },
-  { area: "batch", message: "Batch Creation is not allowed for this TP:TP123456", title: /not allowed to create batches/ },
-  { area: "batch", message: "Error in request", title: /could not sign in/ },
-  { area: "enrollment", message: "<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body></body>\r\n</html>", title: /not responding/ },
-  { area: "batch", message: "Unauthorized : csrf", title: /could not sign in/ },
-  { area: "batch", message: "Error in finding Scheme with reference id:mongo: no documents in result", title: /does not recognise this batch's scheme/ },
-  { area: "enrollment", message: "Batch already has candidates, cannot enroll more", title: /already has learners in this batch and refused to add more/ },
-  { area: "registration", message: "Internal Server Error", title: /not responding/ },
+  { area: "batch", message: "The selected batch start date cannot be more than 30 days in the past", title: /start date of the batch is too old/ },
+  { area: "registration", message: "User Already Exist - CAN_12345678", title: /already on SIDH/ },
+  { area: "enrollment", message: "The number of candidates (79) is not equal to the batch size (80)", title: /counted 79 learners, but the batch needs 80/ },
+  { area: "batch", message: "Batch Creation is not allowed for this TP:TP123456", title: /not allowed to make batches/ },
+  { area: "batch", message: "Error in request", title: /Could not log in/ },
+  { area: "enrollment", message: "<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body></body>\r\n</html>", title: /not answering/ },
+  { area: "batch", message: "Unauthorized : csrf", title: /Could not log in/ },
+  { area: "batch", message: "Error in finding Scheme with reference id:mongo: no documents in result", title: /does not know the scheme of this batch/ },
+  { area: "enrollment", message: "Batch already has candidates, cannot enroll more", title: /already has the learners of this batch and takes no more/ },
+  { area: "registration", message: "Internal Server Error", title: /not answering/ },
   {
     area: "assessment",
     message: "Failed to update candidate - connection(1.2.3.4:27017[-1]) incomplete read of message header: read tcp: use of closed network connection",
-    title: /not responding/,
+    title: /not answering/,
   },
-  { area: "assessment", message: "Not able to enroll and update assessment details as batch is on stage - placement", title: /placement stage/ },
-  { area: "batch", message: 'Error in creating batch - parsing time "09:00" as "2006-01-02T15:04:05Z07:00": cannot parse "09:00" as "2006"', title: /batch's dates or times/ },
+  { area: "assessment", message: "Not able to enroll and update assessment details as batch is on stage - placement", title: /already finished this batch \(stage: placement\)/ },
+  { area: "batch", message: 'Error in creating batch - parsing time "09:00" as "2006-01-02T15:04:05Z07:00": cannot parse "09:00" as "2006"', title: /date or time of the batch/ },
   { area: "certificate", message: "Data not found", title: /no certificate for this learner yet/ },
-  { area: "registration", message: 'parsing time "2005-06-10" as "2006-01-02T15:04:05Z07:00": cannot parse "" as "T"', title: /date for this learner/ },
+  { area: "registration", message: 'parsing time "2005-06-10" as "2006-01-02T15:04:05Z07:00": cannot parse "" as "T"', title: /date of birth of this learner/ },
   { area: "certificate", message: "module : trainingPartner , candidate :CAN_1 , qpCode : undefined : There is no candidate data", title: /no certificate/ },
-  { area: "batch", message: "Invalid UserName or Password", title: /login saved on the server is wrong/ },
-  { area: "batch", message: "Account Locked. Please Click on Forgot Password to unlock", title: /account used by the app is locked/ },
-  { area: "assessment", message: "Training Status must be either Completed or Dropout", title: /Completed or Dropped out first/ },
-  { area: "batch", message: "Assessment Mode should not be modified while batch creating or updating", title: /does not accept this Assessment mode/ },
-  { area: "enrollment", message: "<html><head><title>503 Service Temporarily Unavailable</title></head></html>", title: /not responding/ },
+  { area: "batch", message: "Invalid UserName or Password", title: /password saved here is wrong/ },
+  { area: "batch", message: "Account Locked. Please Click on Forgot Password to unlock", title: /login is locked/ },
+  { area: "assessment", message: "Training Status must be either Completed or Dropout", title: /Completed or Dropout for every learner first/ },
+  { area: "batch", message: "Assessment Mode should not be modified while batch creating or updating", title: /Who does the assessment/ },
+  { area: "enrollment", message: "<html><head><title>503 Service Temporarily Unavailable</title></head></html>", title: /not answering/ },
 ];
 
 describe("explainSyncProblem", () => {
@@ -88,43 +88,43 @@ describe("explainSyncProblem", () => {
       code: "SIDH_SERVER_ERROR",
       message: "Assessment Mode should not be modified while batch creating or updating",
     });
-    expect(wrongMode?.title).toBe("NSDC_SIDH does not accept this Assessment mode for the course");
-    expect(wrongMode?.fix).toContain("set Assessment mode");
+    expect(wrongMode?.title).toBe("SIDH does not accept what is chosen under Who does the assessment");
+    expect(wrongMode?.fix).toContain("the same as on the course at SIDH");
     expect(wrongMode?.retriesAutomatically).toBeFalsy();
 
     // An unfamiliar statement under a "retry" code is quoted, not replaced by a guess.
     for (const code of ["SIDH_SERVER_ERROR", "SIDH_PRECONDITION_FAILED", "SYNC_PROCESSING_FAILED"]) {
       const unknown = explainSyncProblem({ code, message: "Batch size exceeds the centre capacity" });
-      expect(unknown?.title, code).toBe("NSDC_SIDH replied: Batch size exceeds the centre capacity");
+      expect(unknown?.title, code).toBe("SIDH says: Batch size exceeds the centre capacity");
       expect(unknown?.quotesMessage, code).toBe(true);
     }
 
     // With nothing specific said, the code still decides.
-    expect(explainSyncProblem({ code: "SIDH_SERVER_ERROR", message: "Internal Server Error" })?.title).toMatch(/not responding/);
-    expect(explainSyncProblem({ code: "SIDH_PRECONDITION_FAILED", message: "" })?.title).toMatch(/could not sign in/);
+    expect(explainSyncProblem({ code: "SIDH_SERVER_ERROR", message: "Internal Server Error" })?.title).toMatch(/not answering/);
+    expect(explainSyncProblem({ code: "SIDH_PRECONDITION_FAILED", message: "" })?.title).toMatch(/Could not log in/);
   });
 
   it("gives enrollment-specific advice when the batch has moved to a later stage", () => {
     const message = "Not able to enroll and update assessment details as batch is on stage - placement";
-    expect(explainSyncProblem({ area: "enrollment", message })?.fix).toContain("no longer takes new learners");
-    expect(explainSyncProblem({ area: "assessment", message })?.fix).toContain("Assessment details can no longer be changed");
+    expect(explainSyncProblem({ area: "enrollment", message })?.fix).toContain("takes no more learners");
+    expect(explainSyncProblem({ area: "assessment", message })?.fix).toContain("they cannot be changed");
   });
 
   it("tells the batch-size and missing-ID waits apart", () => {
     expect(
-      explainSyncProblem({ code: "ENROLLMENT_ROSTER_INCOMPLETE", message: "SIDH requires exactly 80 learners in one enrollment. This batch has 30." })?.title,
-    ).toMatch(/exactly as many learners as its size/);
+      explainSyncProblem({ code: "ENROLLMENT_ROSTER_INCOMPLETE", message: "SIDH needs exactly 80 learners. This batch has 30." })?.title,
+    ).toMatch(/right number of learners/);
     expect(
       explainSyncProblem({
         code: "ENROLLMENT_ROSTER_INCOMPLETE",
-        message: "SIDH enrollment needs 80 learners with a SIDH candidate ID. This batch has 80, and 2 still need a CAN_ ID.",
+        message: "The batch needs 80 learners with a SIDH ID. It has 80, and 2 still need a CAN_ ID.",
       })?.title,
-    ).toMatch(/not registered on NSDC_SIDH yet/);
+    ).toMatch(/not on SIDH yet/);
   });
 
   it("quotes unknown portal messages, or returns nothing when asked", () => {
-    expect(explainSyncProblem({ code: "SIDH_REQUEST_REJECTED", message: "Something new" })?.title).toBe("NSDC_SIDH replied: Something new");
-    expect(explainSyncProblem({ code: "SOME_NEW_CODE" })?.title).toBe("NSDC_SIDH did not accept this");
+    expect(explainSyncProblem({ code: "SIDH_REQUEST_REJECTED", message: "Something new" })?.title).toBe("SIDH says: Something new");
+    expect(explainSyncProblem({ code: "SOME_NEW_CODE" })?.title).toBe("SIDH did not accept this");
     expect(explainSyncProblem({ message: "Select a batch first" }, { fallback: false })).toBeNull();
     expect(explainSyncProblem({})).toBeNull();
   });
@@ -159,8 +159,8 @@ describe("shared NSDC_SIDH IDs", () => {
 
   it("names both learners and says what NSDC_SIDH would count", () => {
     const message = describeSharedSidhIdsInBatch(findSharedSidhIds(learners), 80);
-    expect(message).toContain("Rajarao Sabar (mobile 8260417646) and Rajarao Sabar (mobile 9860179000) share CAN_42095131");
-    expect(message).toContain("count 79 learners instead of 80");
-    expect(message).toContain("Remove the extra learner");
+    expect(message).toContain("Rajarao Sabar (mobile 8260417646) and Rajarao Sabar (mobile 9860179000) have the same ID CAN_42095131");
+    expect(message).toContain("count 79 learners, not 80");
+    expect(message).toContain("Remove one of them");
   });
 });

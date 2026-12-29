@@ -43,7 +43,7 @@ function getLoginPath(portal: PasswordResetPortal) {
 
 function getGenericRequestResponse() {
   return {
-    message: "If that account exists, an OTP has been sent to the registered email address.",
+    message: "If this email is known, we sent a code to it.",
   };
 }
 
@@ -106,7 +106,7 @@ export async function requestPasswordResetOtp(input: RequestPasswordResetOtpInpu
       portal: input.portal,
     });
   } catch {
-    throw new ApiError(500, "EMAIL_SEND_FAILED", "Unable to send password reset OTP email");
+    throw new ApiError(500, "EMAIL_SEND_FAILED", "Could not send the code to your email");
   }
 
   await writeAuditLog({
@@ -133,7 +133,7 @@ export async function resetPasswordWithOtp(input: ResetPasswordWithOtpInput) {
     throw new ApiError(
       400,
       "OTP_CHALLENGE_INVALID",
-      "No active password reset request. Request a new OTP.",
+      "Please ask for a new code.",
     );
   }
 
@@ -143,7 +143,7 @@ export async function resetPasswordWithOtp(input: ResetPasswordWithOtpInput) {
     throw new ApiError(
       400,
       "OTP_CHALLENGE_INVALID",
-      "No active password reset request. Request a new OTP.",
+      "Please ask for a new code.",
     );
   }
 
@@ -151,7 +151,7 @@ export async function resetPasswordWithOtp(input: ResetPasswordWithOtpInput) {
     throw new ApiError(
       400,
       "OTP_CHALLENGE_INVALID",
-      "No active password reset request. Request a new OTP.",
+      "Please ask for a new code.",
     );
   }
 
@@ -161,19 +161,19 @@ export async function resetPasswordWithOtp(input: ResetPasswordWithOtpInput) {
     throw new ApiError(
       400,
       "OTP_CHALLENGE_INVALID",
-      "No active password reset request. Request a new OTP.",
+      "Please ask for a new code.",
     );
   }
 
   if (expiryTime <= Date.now()) {
-    throw new ApiError(400, "OTP_EXPIRED", "This OTP has expired. Request a new one.");
+    throw new ApiError(400, "OTP_EXPIRED", "This code is too old. Ask for a new one.");
   }
 
   if (user.passwordResetOtpHash !== createOtpHash(normalizedOtp)) {
     throw new ApiError(
       400,
       "OTP_WRONG",
-      "The OTP you entered is incorrect. If you requested a new code, use the latest one.",
+      "The code is not correct. Use the last code in your email.",
     );
   }
 

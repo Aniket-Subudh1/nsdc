@@ -54,7 +54,7 @@ export function readWholePercentage(value: string) {
 
 function describePercentageProblem(label: string, value: string) {
   if (!value.trim()) {
-    return `${label} is missing`;
+    return `${label} is empty`;
   }
   return readWholePercentage(value) === null ? `${label} "${value.trim()}" must be a whole number from 0 to 100` : null;
 }
@@ -64,22 +64,26 @@ const gradeOfScore = (score: string) => {
   return percentage === null ? "" : gradeFromPercentage(percentage);
 };
 
+/** The server compares with these two, to say what came in instead. */
+export const NO_TRAINING_STATUS = "training status is empty";
+export const NO_RESULT = "result is empty";
+
 /** What still has to be filled in or corrected for this learner. Empty when it can be sent. */
 export function listAssessmentEntryProblems(entry: AssessmentEntry): string[] {
   const problems: Array<string | null> = [
-    entry.trainingStatus ? null : "training status is missing",
+    entry.trainingStatus ? null : NO_TRAINING_STATUS,
     describePercentageProblem("attendance", entry.attendance),
-    entry.result ? null : "result is missing",
+    entry.result ? null : NO_RESULT,
     describePercentageProblem("score", entry.score),
-    entry.certified ? null : "certified is missing",
-    entry.certificateName.trim() ? null : "certificate name is missing",
+    entry.certified ? null : "certified (yes or no) is empty",
+    entry.certificateName.trim() ? null : "name of the certificate is empty",
   ];
 
   if (entry.trainingStatus === "dropout" && entry.result === "Pass") {
-    problems.push("a dropout cannot have the result Pass");
+    problems.push("a learner who left cannot have Pass");
   }
   if (entry.certified === "yes" && entry.result === "Fail") {
-    problems.push("a learner with the result Fail cannot be certified");
+    problems.push("a learner with Fail cannot be certified");
   }
   return problems.filter((problem): problem is string => problem !== null);
 }

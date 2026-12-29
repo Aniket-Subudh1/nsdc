@@ -82,12 +82,12 @@ describe("batch list export", () => {
       "Start Date": new Date("2026-06-01T00:00:00.000Z"),
       Enrolled: 35,
       "Seats Left": 5,
-      "Learners Synced to SIDH": 33,
-      "Batch Status": "Active",
-      "SIDH Sync Status": "Synced",
+      "Learners on SIDH": 33,
+      "Batch Status": "Running",
+      "SIDH Status": "On SIDH",
     });
-    expect(readRow(3)).toMatchObject({ Program: "Farmer", "Seats Left": 0, "SIDH Sync Status": "Missing SIDH ID" });
-    expect(readRow(4)).toMatchObject({ Enrolled: 0, "SIDH Sync Status": "Not synced" });
+    expect(readRow(3)).toMatchObject({ Program: "Farmer", "Seats Left": 0, "SIDH Status": "SIDH ID missing" });
+    expect(readRow(4)).toMatchObject({ Enrolled: 0, "SIDH Status": "Not sent yet" });
   });
 
   it("limits center users to their own centers", async () => {

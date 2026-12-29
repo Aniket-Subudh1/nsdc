@@ -90,7 +90,7 @@ export function isMultiBatchEnrollmentWorkbook(metadata: Pick<ParsedBatchEnrollm
 function setupInstructionsSheet(workbook: Workbook, metadata: BatchEnrollmentWorkbookMetadata) {
   const sheet = workbook.addWorksheet("Instructions");
   const isMulti = metadata.purpose === BATCH_ENROLLMENT_PURPOSE_MULTI;
-  sheet.addRow([isMulti ? "Fill multiple batches" : "Bulk batch enrollment"]);
+  sheet.addRow([isMulti ? "Learners for many batches" : "Learners for one batch"]);
   sheet.addRow(["Course", metadata.courseName]);
   if (isMulti) {
     sheet.addRow(["Training center", metadata.centerName || metadata.centerId || ""]);
@@ -100,12 +100,12 @@ function setupInstructionsSheet(workbook: Workbook, metadata: BatchEnrollmentWor
   sheet.addRow([]);
   sheet.addRow(["How to use"]);
   sheet.addRow(['1. Open the "Learners" sheet.']);
-  sheet.addRow(['2. Set "Enroll?" to Yes only for learners you want to add.']);
-  sheet.addRow(["3. Do not change Candidate ID or workbook metadata."]);
+  sheet.addRow(['2. In the column "Enroll?" write Yes for the learners you want to add.']);
+  sheet.addRow(["3. Do not change anything else."]);
   sheet.addRow(
     isMulti
-      ? ["4. Upload this workbook on Fill multiple batches. Learners fill remaining seats in the batch order you selected."]
-      : ["4. Upload this workbook and review validation before committing."],
+      ? ["4. Save the file and upload it under Excel for many batches. The learners fill the batches in your order."]
+      : ["4. Save the file and upload it under Excel for one batch."],
   );
   sheet.getColumn(1).width = 72;
   sheet.getColumn(2).width = 40;

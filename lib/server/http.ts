@@ -70,7 +70,7 @@ export function apiSuccess(data: unknown, options: ApiSuccessOptions = {}) {
 export function apiError(error: unknown, requestId?: string) {
   let payload = {
     status: 500,
-    message: "Internal server error",
+    message: "Something went wrong. Please try again",
     errorCode: "INTERNAL_SERVER_ERROR",
     errors: [] as ApiErrorDetail[],
   };
@@ -85,7 +85,7 @@ export function apiError(error: unknown, requestId?: string) {
   } else if (error instanceof ZodError) {
     payload = {
       status: 400,
-      message: "Validation failed",
+      message: "Please correct what is shown",
       errorCode: "VALIDATION_ERROR",
       errors: error.issues.map((issue) => ({
         field: issue.path.join("."),

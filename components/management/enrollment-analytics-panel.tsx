@@ -123,17 +123,17 @@ function exportToCSV(data: EnrollmentAnalyticsData, financialYear: string, progr
 
   const sections: string[] = [];
 
-  sections.push(`Enrollment Analytics Report`);
-  sections.push(`Generated on: ${generatedOn}`);
+  sections.push(`Learner Report`);
+  sections.push(`Made on: ${generatedOn}`);
   sections.push(`Financial Year: ${fyLabel}`);
   sections.push(`Program: ${programName ?? "All programs"}`);
-  sections.push(`Total Enrolled: ${data.totalEnrolled}`);
-  sections.push(`Total Synced to SIDH: ${data.totalSynced}`);
+  sections.push(`Learners in batches: ${data.totalEnrolled}`);
+  sections.push(`Learners on SIDH: ${data.totalSynced}`);
   sections.push(``);
 
   // Program-wise
-  sections.push(`--- PROGRAM-WISE ENROLLMENT ---`);
-  sections.push(`Program,Enrolled,Synced to SIDH,Batches,Sync Rate`);
+  sections.push(`--- LEARNERS BY PROGRAM ---`);
+  sections.push(`Program,In batches,On SIDH,Batches,% on SIDH`);
   for (const row of data.programwise) {
     sections.push(
       `"${row.programName}",${row.enrolled},${row.synced},${row.batches},${pct(row.synced, row.enrolled)}`,
@@ -142,8 +142,8 @@ function exportToCSV(data: EnrollmentAnalyticsData, financialYear: string, progr
   sections.push(``);
 
   // District Summary
-  sections.push(`--- DISTRICT-WISE ENROLLMENT ---`);
-  sections.push(`District,Enrolled,Synced to SIDH,Batch Capacity,Batches,Sync Rate`);
+  sections.push(`--- LEARNERS BY DISTRICT ---`);
+  sections.push(`District,In batches,On SIDH,Seats,Batches,% on SIDH`);
   for (const row of data.districtSummary) {
     sections.push(
       `${row.district},${row.enrolled},${row.synced},${row.batchSize},${row.batches},${pct(row.synced, row.enrolled)}`,
@@ -154,7 +154,7 @@ function exportToCSV(data: EnrollmentAnalyticsData, financialYear: string, progr
   // District Trend
   if (data.districtTrend.length > 0) {
     const fys = data.availableFinancialYears;
-    sections.push(`--- DISTRICT ENROLLMENT TREND (FINANCIAL YEAR-WISE) ---`);
+    sections.push(`--- LEARNERS BY DISTRICT AND YEAR ---`);
     sections.push(`District,${fys.join(",")},Total`);
     for (const row of data.districtTrend) {
       const yearCols = fys.map((fy) => row.years[fy]?.enrolled ?? 0).join(",");
@@ -164,8 +164,8 @@ function exportToCSV(data: EnrollmentAnalyticsData, financialYear: string, progr
   }
 
   // Sector-wise
-  sections.push(`--- SECTOR-WISE ENROLLMENT ---`);
-  sections.push(`Sector,Enrolled,Synced to SIDH,Courses,Batch Capacity,Sync Rate`);
+  sections.push(`--- LEARNERS BY SECTOR ---`);
+  sections.push(`Sector,In batches,On SIDH,Courses,Seats,% on SIDH`);
   for (const row of data.sectorwise) {
     sections.push(
       `${row.sectorName},${row.enrolled},${row.synced},${row.courseCount},${row.batchSize},${pct(row.synced, row.enrolled)}`,
@@ -174,8 +174,8 @@ function exportToCSV(data: EnrollmentAnalyticsData, financialYear: string, progr
   sections.push(``);
 
   // Course-wise
-  sections.push(`--- COURSE-WISE ENROLLMENT ---`);
-  sections.push(`Course,Sector,Enrolled,Synced to SIDH,Batches,Batch Capacity,Sync Rate`);
+  sections.push(`--- LEARNERS BY COURSE ---`);
+  sections.push(`Course,Sector,In batches,On SIDH,Batches,Seats,% on SIDH`);
   for (const row of data.coursewise) {
     sections.push(
       `"${row.courseName}",${row.sectorName},${row.enrolled},${row.synced},${row.batches},${row.batchSize},${pct(row.synced, row.enrolled)}`,
@@ -184,8 +184,8 @@ function exportToCSV(data: EnrollmentAnalyticsData, financialYear: string, progr
   sections.push(``);
 
   // Center-wise
-  sections.push(`--- TRAINING CENTER-WISE ENROLLMENT ---`);
-  sections.push(`Center,District,State,Enrolled,Synced to SIDH,Batches,Batch Capacity,Sync Rate`);
+  sections.push(`--- LEARNERS BY TRAINING CENTER ---`);
+  sections.push(`Center,District,State,In batches,On SIDH,Batches,Seats,% on SIDH`);
   for (const row of data.centerwise) {
     sections.push(
       `"${row.centerName}",${row.district},${row.state},${row.enrolled},${row.synced},${row.batches},${row.batchSize},${pct(row.synced, row.enrolled)}`,
@@ -238,7 +238,7 @@ export default function EnrollmentAnalyticsPanel() {
     swrError instanceof ClientApiError
       ? swrError.message
       : swrError
-        ? "Failed to load analytics"
+        ? "Could not show the report"
         : null;
 
   async function fetchData() {
@@ -265,17 +265,16 @@ export default function EnrollmentAnalyticsPanel() {
       <section className="rounded-3xl border border-sky-200 bg-linear-to-br from-sky-50 to-white p-5 shadow-sm sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-wider text-sky-600">Enrollment Analytics</p>
-            <h2 className="mt-1 text-xl font-bold text-neutral-900">Enrollment insights across all dimensions</h2>
+            <p className="text-xs font-semibold uppercase tracking-wider text-sky-600">Learner report</p>
+            <h2 className="mt-1 text-xl font-bold text-neutral-900">How many learners are in batches and on SIDH</h2>
             <p className="mt-1 text-sm text-neutral-600">
-              Drill into enrollment by district, program, sector, course, and training center. Use filters to slice by
-              financial year, location, or program.
+              Choose a year, district, sector or program to see only those learners.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {data ? (
               <span className="rounded-full bg-white px-3 py-1 text-xs text-neutral-500 ring-1 ring-slate-200">
-                As of {formatUserDateTime(data.asOf)}
+                Numbers from {formatUserDateTime(data.asOf)}
               </span>
             ) : null}
             <button
@@ -294,7 +293,7 @@ export default function EnrollmentAnalyticsPanel() {
                 className="flex items-center gap-1.5 rounded-full bg-sky-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-sky-700"
               >
                 <IconDownload className="h-3.5 w-3.5" />
-                Export CSV
+                Download report
               </button>
             ) : null}
           </div>
@@ -329,34 +328,34 @@ export default function EnrollmentAnalyticsPanel() {
       {/* Summary Cards */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <SummaryCard
-          label="Total enrolled"
+          label="Learners in batches"
           value={loading ? null : data?.totalEnrolled ?? 0}
           sub={fyLabel}
           color="sky"
           icon={<IconUsers className="h-5 w-5" />}
         />
         <SummaryCard
-          label="Synced to SIDH"
+          label="On SIDH"
           value={loading ? null : data?.totalSynced ?? 0}
           sub={loading || !data ? "" : formatSyncedSidhSub(data.totalSynced, data.totalEnrolled)}
           color="emerald"
           icon={<IconChartBar className="h-5 w-5" />}
         />
         <SummaryCard
-          label="Batch capacity"
+          label="All seats"
           value={loading ? null : data?.totalBatchSize ?? 0}
           sub={
             loading || !data
               ? ""
-              : `${pct(data.totalOccupied, data.totalBatchSize)} fill rate${programId ? " (all programs)" : ""}`
+              : `${pct(data.totalOccupied, data.totalBatchSize)} of the seats are filled${programId ? " (all programs)" : ""}`
           }
           color="violet"
           icon={<IconSchool className="h-5 w-5" />}
         />
         <SummaryCard
-          label="Remaining seats"
+          label="Free seats"
           value={loading ? null : Math.max(0, (data?.totalBatchSize ?? 0) - (data?.totalOccupied ?? 0))}
-          sub="Available capacity"
+          sub="Seats still empty"
           color="amber"
           icon={<IconBuildingCommunity className="h-5 w-5" />}
         />
@@ -627,7 +626,7 @@ function TrendBarChart({
                           width: `${CHART.trendBarWidth}px`,
                           height: `${h}px`,
                         }}
-                        title={`${row.district} · FY ${fy}: ${val.toLocaleString("en-IN")} enrolled`}
+                        title={`${row.district} · FY ${fy}: ${val.toLocaleString("en-IN")} learners`}
                       />
                     );
                   })}
@@ -656,7 +655,7 @@ function TrendBarChart({
             <span className="text-[10px] text-neutral-600">FY {fy}</span>
           </div>
         ))}
-        <span className="text-[10px] text-neutral-400">Max scale: {formatCompact(maxVal)}</span>
+        <span className="text-[10px] text-neutral-400">Highest: {formatCompact(maxVal)}</span>
       </div>
     </div>
   );
@@ -766,11 +765,11 @@ function DistrictSection({
 
   return (
     <div className="grid gap-4 xl:grid-cols-2">
-      <SectionPanel title="District-wise Enrollment" badge={data?.districtSummary.length}>
+      <SectionPanel title="Learners by district" badge={data?.districtSummary.length}>
         {loading ? (
           <ColumnChartSkeleton />
         ) : !data?.districtSummary.length ? (
-          <EmptyMsg message="No enrollment data found for the selected filters." />
+          <EmptyMsg message="No learners found. Change the filters." />
         ) : (
           <div className="p-5">
             <ColumnBarChart
@@ -786,13 +785,13 @@ function DistrictSection({
         )}
       </SectionPanel>
 
-      <SectionPanel title="Enrolled vs Synced by District">
+      <SectionPanel title="In batches and on SIDH, by district">
         {loading ? (
           <div className="p-4">
             <ChartSkeleton />
           </div>
         ) : !data?.districtSummary.length ? (
-          <EmptyMsg message="No district data available." />
+          <EmptyMsg message="No districts to show." />
         ) : (
           <div className="max-h-[440px] divide-y divide-slate-100 overflow-y-auto p-2">
             {data.districtSummary.slice(0, 10).map((row) => (
@@ -811,14 +810,14 @@ function DistrictSection({
 
       <FullWidthSection>
         <SectionPanel
-          title={`Financial Year-wise Enrollment Trend ${financialYear !== "all" ? "" : "(All Years)"}`}
+          title={`Learners by year ${financialYear !== "all" ? "" : "(All Years)"}`}
           badge={data?.districtTrend.length}
         >
           <div className="p-5">
             {loading ? (
               <ColumnChartSkeleton columns={6} />
             ) : !data?.districtTrend.length ? (
-              <EmptyMsg message="No trend data available." />
+              <EmptyMsg message="Nothing to show." />
             ) : (
               <TrendBarChart rows={data.districtTrend} financialYears={data.availableFinancialYears} />
             )}
@@ -827,18 +826,18 @@ function DistrictSection({
       </FullWidthSection>
 
       <FullWidthSection>
-        <SectionPanel title="District Enrollment Summary" badge={summaryRows.length}>
+        <SectionPanel title="Learners by district (table)" badge={summaryRows.length}>
           {loading ? (
             <TableSkeleton cols={6} />
           ) : !summaryRows.length ? (
-            <EmptyMsg message="No district data available." />
+            <EmptyMsg message="No districts to show." />
           ) : (
             <>
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[640px] text-sm">
                   <thead className="bg-slate-50/70">
                     <tr className="border-b border-slate-100">
-                      {["District", "Batches", "Enrolled", "Synced to SIDH", "Batch Capacity", "Sync Rate"].map(
+                      {["District", "Batches", "In batches", "On SIDH", "Seats", "% on SIDH"].map(
                         (heading) => (
                           <th
                             key={heading}
@@ -884,11 +883,11 @@ function DistrictSection({
       </FullWidthSection>
 
       <FullWidthSection>
-        <SectionPanel title="District Enrollment — Financial Year Breakdown" badge={trendRows.length}>
+        <SectionPanel title="Learners by district and year" badge={trendRows.length}>
           {loading ? (
             <TableSkeleton cols={4} />
           ) : !trendRows.length ? (
-            <EmptyMsg message="No trend data available." />
+            <EmptyMsg message="Nothing to show." />
           ) : (
             <>
               <DistrictTrendTable
@@ -993,11 +992,11 @@ function ProgramSection({ data, loading }: { data: EnrollmentAnalyticsData | nul
 
   return (
     <div className="grid gap-4">
-      <SectionPanel title="Program-wise Enrollment">
+      <SectionPanel title="Learners by program">
         {loading ? (
           <ColumnChartSkeleton columns={8} />
         ) : !hasEnrollments ? (
-          <EmptyMsg message="No enrollment data found for the selected filters." />
+          <EmptyMsg message="No learners found. Change the filters." />
         ) : (
           <div className="p-5">
             <ColumnBarChart
@@ -1013,18 +1012,18 @@ function ProgramSection({ data, loading }: { data: EnrollmentAnalyticsData | nul
         )}
       </SectionPanel>
 
-      <SectionPanel title="Program Enrollment Summary" badge={rows.length}>
+      <SectionPanel title="Learners by program (table)" badge={rows.length}>
         {loading ? (
           <TableSkeleton cols={5} />
         ) : !rows.length ? (
-          <EmptyMsg message="No program data available." />
+          <EmptyMsg message="No programs to show." />
         ) : (
           <>
             <div className="overflow-x-auto">
               <table className="w-full min-w-[560px] text-sm">
                 <thead className="bg-slate-50/70">
                   <tr className="border-b border-slate-100">
-                    {["Program", "Batches", "Enrolled", "Synced to SIDH", "Sync Rate"].map((heading) => (
+                    {["Program", "Batches", "In batches", "On SIDH", "% on SIDH"].map((heading) => (
                       <th
                         key={heading}
                         className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-wider text-slate-500"
@@ -1054,8 +1053,7 @@ function ProgramSection({ data, loading }: { data: EnrollmentAnalyticsData | nul
               </table>
             </div>
             <p className="border-t border-slate-100 px-4 py-3 text-xs text-slate-500">
-              Counted by each learner&apos;s program when they joined the batch. A batch with learners from two programs
-              is counted under both.
+              If a batch has learners of two programs, it is counted in both.
             </p>
           </>
         )}
@@ -1085,11 +1083,11 @@ function SectorSection({
 
   return (
     <div className="grid gap-4 xl:grid-cols-2">
-      <SectionPanel title="Sector-wise Enrollment — Bar Chart" badge={data?.sectorwise.length}>
+      <SectionPanel title="Learners by sector (chart)" badge={data?.sectorwise.length}>
         {loading ? (
           <ColumnChartSkeleton columns={6} />
         ) : !data?.sectorwise.length ? (
-          <EmptyMsg message="No sector data found." />
+          <EmptyMsg message="No sectors to show." />
         ) : (
           <div className="p-5">
             <ColumnBarChart
@@ -1105,13 +1103,13 @@ function SectorSection({
         )}
       </SectionPanel>
 
-      <SectionPanel title="Sector Enrollment Detail">
+      <SectionPanel title="Learners by sector (list)">
         {loading ? (
           <div className="p-4">
             <ChartSkeleton />
           </div>
         ) : !data?.sectorwise.length ? (
-          <EmptyMsg message="No sector data available." />
+          <EmptyMsg message="No sectors to show." />
         ) : (
           <div className="max-h-[440px] divide-y divide-slate-100 overflow-y-auto p-2">
             {data.sectorwise.slice(0, 10).map((row) => (
@@ -1129,18 +1127,18 @@ function SectorSection({
       </SectionPanel>
 
       <FullWidthSection>
-        <SectionPanel title="All Sectors — Full Table" badge={sectorRows.length}>
+        <SectionPanel title="All sectors (table)" badge={sectorRows.length}>
           {loading ? (
             <TableSkeleton cols={6} />
           ) : !sectorRows.length ? (
-            <EmptyMsg message="No sector data available." />
+            <EmptyMsg message="No sectors to show." />
           ) : (
             <>
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[720px] text-sm">
                   <thead className="bg-slate-50/70">
                     <tr className="border-b border-slate-100">
-                      {["Sector", "Courses", "Enrolled", "Synced to SIDH", "Sync Rate", "Capacity"].map((heading) => (
+                      {["Sector", "Courses", "In batches", "On SIDH", "% on SIDH", "Seats"].map((heading) => (
                         <th
                           key={heading}
                           className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-wider text-slate-500"
@@ -1207,11 +1205,11 @@ function CourseSection({
 
   return (
     <div className="grid gap-4 xl:grid-cols-2">
-      <SectionPanel title="Top Courses by Enrollment" badge={topCourses.length}>
+      <SectionPanel title="Courses with most learners" badge={topCourses.length}>
         {loading ? (
           <ColumnChartSkeleton columns={8} />
         ) : !topCourses.length ? (
-          <EmptyMsg message="No course data found." />
+          <EmptyMsg message="No courses to show." />
         ) : (
           <div className="p-5">
             <ColumnBarChart
@@ -1227,13 +1225,13 @@ function CourseSection({
         )}
       </SectionPanel>
 
-      <SectionPanel title="Course Enrollment Detail">
+      <SectionPanel title="Learners by course (list)">
         {loading ? (
           <div className="p-4">
             <ChartSkeleton />
           </div>
         ) : !topCourses.length ? (
-          <EmptyMsg message="No course data available." />
+          <EmptyMsg message="No courses to show." />
         ) : (
           <div className="max-h-[440px] divide-y divide-slate-100 overflow-y-auto p-2">
             {topCourses.map((row) => (
@@ -1251,18 +1249,18 @@ function CourseSection({
       </SectionPanel>
 
       <FullWidthSection>
-        <SectionPanel title="All Courses — Full Table" badge={courseRows.length}>
+        <SectionPanel title="All courses (table)" badge={courseRows.length}>
           {loading ? (
             <TableSkeleton cols={6} />
           ) : !courseRows.length ? (
-            <EmptyMsg message="No course data available." />
+            <EmptyMsg message="No courses to show." />
           ) : (
             <>
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[800px] text-sm">
                   <thead className="bg-slate-50/70">
                     <tr className="border-b border-slate-100">
-                      {["Course", "Sector", "Batches", "Enrolled", "Synced to SIDH", "Sync Rate"].map((heading) => (
+                      {["Course", "Sector", "Batches", "In batches", "On SIDH", "% on SIDH"].map((heading) => (
                         <th
                           key={heading}
                           className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-wider text-slate-500"
@@ -1331,11 +1329,11 @@ function CenterSection({
 
   return (
     <div className="grid gap-4 xl:grid-cols-2">
-      <SectionPanel title="Top Training Centers by Enrollment" badge={topCenters.length}>
+      <SectionPanel title="Centers with most learners" badge={topCenters.length}>
         {loading ? (
           <ColumnChartSkeleton columns={8} />
         ) : !topCenters.length ? (
-          <EmptyMsg message="No training center data found." />
+          <EmptyMsg message="No centers to show." />
         ) : (
           <div className="p-5">
             <ColumnBarChart
@@ -1351,13 +1349,13 @@ function CenterSection({
         )}
       </SectionPanel>
 
-      <SectionPanel title="Center Enrollment Detail">
+      <SectionPanel title="Learners by center (list)">
         {loading ? (
           <div className="p-4">
             <ChartSkeleton />
           </div>
         ) : !topCenters.length ? (
-          <EmptyMsg message="No center data available." />
+          <EmptyMsg message="No centers to show." />
         ) : (
           <div className="max-h-[440px] divide-y divide-slate-100 overflow-y-auto p-2">
             {topCenters.map((row) => (
@@ -1375,18 +1373,18 @@ function CenterSection({
       </SectionPanel>
 
       <FullWidthSection>
-        <SectionPanel title="All Training Centers — Full Table" badge={centerRows.length}>
+        <SectionPanel title="All training centers (table)" badge={centerRows.length}>
           {loading ? (
             <TableSkeleton cols={7} />
           ) : !centerRows.length ? (
-            <EmptyMsg message="No training center data available." />
+            <EmptyMsg message="No centers to show." />
           ) : (
             <>
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[880px] text-sm">
                   <thead className="bg-slate-50/70">
                     <tr className="border-b border-slate-100">
-                      {["Center", "District", "State", "Batches", "Enrolled", "Synced to SIDH", "Sync Rate"].map(
+                      {["Center", "District", "State", "Batches", "In batches", "On SIDH", "% on SIDH"].map(
                         (heading) => (
                           <th
                             key={heading}

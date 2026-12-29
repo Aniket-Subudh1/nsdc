@@ -62,7 +62,7 @@ describe("admin login code", () => {
     mocks.initiateAdminLoginOtp.mockResolvedValue({
       challengeId: "lch_1",
       maskedEmail: "p*****@example.com",
-      message: "A verification code has been sent to your registered email address.",
+      message: "We sent a code to your email.",
     });
   });
 

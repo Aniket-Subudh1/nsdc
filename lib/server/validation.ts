@@ -44,7 +44,7 @@ const optionalQueryBooleanSchema = z
 const mobileNumberSchema = z
   .string()
   .trim()
-  .regex(/^\d{10}$/, "Mobile number must be a 10 digit value")
+  .regex(/^\d{10}$/, "The mobile number must have 10 digits")
   .optional()
   .or(z.literal(""));
 
@@ -321,7 +321,7 @@ export const createSchemeSchema = z
     if (value.syncEnabled && !value.sidhSchemeId) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: "Sync-enabled schemes require a SIDH Scheme ID",
+        message: "Fill in the scheme ID on SIDH",
         path: ["sidhSchemeId"],
       });
     }
@@ -329,7 +329,7 @@ export const createSchemeSchema = z
     if (value.syncEnabled && !value.sidhSchemeReferenceId) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: "Sync-enabled schemes require a SIDH Scheme Reference ID",
+        message: "Fill in the scheme reference ID on SIDH",
         path: ["sidhSchemeReferenceId"],
       });
     }
@@ -548,7 +548,7 @@ const candidateCommunicationAddressSchema = candidateCommunicationAddressBaseSch
       if (!fieldValue?.trim()) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: "Communication address is required when sameAsPermanent is false",
+          message: "Fill in the postal address",
           path: [field],
         });
       }
@@ -686,7 +686,7 @@ function refineCandidateRegistrationLocationDetails<
       if (rawDistrict && !rawState) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: "State is required when district is provided",
+          message: "Choose the state too",
           path: ["state"],
         });
       }
@@ -717,7 +717,7 @@ const candidateRegistrationReferenceDetailsSchema = z
     sectorName: z.string().trim().min(1).optional(),
   })
   .refine((value) => Boolean(value.courseId || value.courseName), {
-    message: "Course reference requires a course id or name",
+    message: "Choose the course",
     path: ["courseId"],
   });
 
@@ -804,7 +804,7 @@ const candidateExperienceSchema = candidateExperienceBaseSchema.superRefine((val
       if (!value.previousExperienceSector?.trim()) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: "Previous experience sector is required for experienced candidates",
+          message: "Fill in the sector where the learner worked before",
           path: ["previousExperienceSector"],
         });
       }
@@ -812,7 +812,7 @@ const candidateExperienceSchema = candidateExperienceBaseSchema.superRefine((val
       if (value.monthsOfPreviousExperience === null || value.monthsOfPreviousExperience === undefined) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: "Months of previous experience is required for experienced candidates",
+          message: "Fill in how many months the learner worked before",
           path: ["monthsOfPreviousExperience"],
         });
       }
@@ -895,7 +895,7 @@ function validateCandidateRegistrationDateRange(
   if (value.registeredFrom && value.registeredTo && value.registeredFrom > value.registeredTo) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
-      message: "Registered from date must be on or before registered to date",
+      message: "The first date must be before the second date",
       path: ["registeredTo"],
     });
   }
@@ -960,7 +960,7 @@ export const replaySyncJobsSchema = z.object({
 
 const batchCandidateIdsSchema = z
   .array(z.string().trim().min(1))
-  .max(MAX_BATCH_SIZE, `Batch size must never exceed ${MAX_BATCH_SIZE} candidates`)
+  .max(MAX_BATCH_SIZE, `A batch can have up to ${MAX_BATCH_SIZE} learners`)
   .superRefine((value, ctx) => {
     const seen = new Set<string>();
 
@@ -970,7 +970,7 @@ const batchCandidateIdsSchema = z
       if (seen.has(normalized)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: "Candidate can only be added to a batch once",
+          message: "A learner can be in the list only once",
           path: [index],
         });
       }
@@ -1011,7 +1011,7 @@ export const createBatchSchema = z
     if (value.endDate < value.startDate) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: "Batch start date must be before end date",
+        message: "The end date must be after the start date",
         path: ["endDate"],
       });
     }
@@ -1027,7 +1027,7 @@ export const createBatchSchema = z
     if (value.syncEnabled && !value.centerId?.trim()) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: "Training center is required when SIDH sync is enabled",
+        message: "Choose the training center",
         path: ["centerId"],
       });
     }
@@ -1067,7 +1067,7 @@ export const updateBatchSchema = z
     if (value.startDate && value.endDate && value.endDate < value.startDate) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: "Batch start date must be before end date",
+        message: "The end date must be after the start date",
         path: ["endDate"],
       });
     }
@@ -1105,8 +1105,8 @@ export const batchEnrollmentImportFileSchema = z.object({
     .trim()
     .min(1)
     .max(180)
-    .regex(/\.xlsx$/i, "Upload an .xlsx learner list downloaded for this batch"),
-  fileSize: z.coerce.number().int().positive().max(10 * 1024 * 1024, "Enrollment workbook must not exceed 10 MB"),
+    .regex(/\.xlsx$/i, "Upload the Excel list you downloaded for this batch"),
+  fileSize: z.coerce.number().int().positive().max(10 * 1024 * 1024, "The file is too big. It can be up to 10 MB"),
 });
 
 export const multiBatchEnrollmentBatchIdsSchema = z.object({

@@ -47,13 +47,13 @@ const IMPORT_ROW_BATCH_SIZE = 1000;
 
 function ensureCanReadMasters(actor: AuthSession) {
   if (!getPermissionsForRoles(actor.user.roles).includes("masters:read")) {
-    throw new ApiError(403, "FORBIDDEN", "You do not have access to master data");
+    throw new ApiError(403, "FORBIDDEN", "You are not allowed to see courses and setup");
   }
 }
 
 function ensureCanWriteMasters(actor: AuthSession) {
   if (!canManageMasters(actor.user.roles)) {
-    throw new ApiError(403, "FORBIDDEN", "You do not have access to manage master data");
+    throw new ApiError(403, "FORBIDDEN", "You are not allowed to change courses and setup");
   }
 }
 
@@ -216,7 +216,7 @@ function mapImportRowToCourseInput(row: Record<string, unknown>, maps: MasterLoo
     throw new ApiError(
       400,
       "IMPORT_FIELD_REQUIRED",
-      "Valid From is required (start of the SIDH course Duration). Re-download the latest template if the column is missing.",
+      "Fill in Valid From (the start date of the course on SIDH). If the column is missing, download the blank Excel form again.",
     );
   }
 
@@ -406,8 +406,8 @@ export async function createCourseImportJob(
       400,
       "IMPORT_WORKBOOK_UNREADABLE",
       error instanceof Error
-        ? `Unable to read the Excel file. Re-download the latest template and try again. (${error.message})`
-        : "Unable to read the Excel file. Re-download the latest template and try again.",
+        ? `Could not read the Excel file. Download the blank Excel form and try again. (${error.message})`
+        : "Could not read the Excel file. Download the blank Excel form and try again.",
     );
   }
 
@@ -416,7 +416,7 @@ export async function createCourseImportJob(
     workbookSheets[0];
 
   if (!firstSheet) {
-    throw new ApiError(400, "IMPORT_EMPTY_WORKBOOK", "Workbook does not contain any sheets");
+    throw new ApiError(400, "IMPORT_EMPTY_WORKBOOK", "The Excel file is empty");
   }
 
   const rawRows = firstSheet.rows;
@@ -473,8 +473,8 @@ export async function createCourseImportJob(
           errors: [{
             field: "validityStartDate",
             message: changed
-              ? `Will update validity of existing course ${existing.courseId}: ${toDateKey(existing.validityStartDate)} → ${toDateKey(existing.validityEndDate)} becomes ${courseInput.validityStartDate} → ${courseInput.validityEndDate}`
-              : `Matches existing course ${existing.courseId} with the same validity dates`,
+              ? `Changes the dates of course ${existing.courseId}: ${toDateKey(existing.validityStartDate)} → ${toDateKey(existing.validityEndDate)} becomes ${courseInput.validityStartDate} → ${courseInput.validityEndDate}`
+              : `Matches existing course ${existing.courseId}`,
           }],
           duplicateOfCourseId: existing.courseId,
           courseId: null,
@@ -543,7 +543,7 @@ export async function getCourseImportJob(actor: AuthSession, importJobId: string
   const job = await CourseImportJobModel.findOne({ importJobId });
 
   if (!job) {
-    throw new ApiError(404, "IMPORT_JOB_NOT_FOUND", "Import job not found");
+    throw new ApiError(404, "IMPORT_JOB_NOT_FOUND", "This file is not here any more. Upload it again");
   }
 
   return serializeImportJob(job);
@@ -562,7 +562,7 @@ export async function listCourseImportRows(
   const job = await CourseImportJobModel.findOne({ importJobId });
 
   if (!job) {
-    throw new ApiError(404, "IMPORT_JOB_NOT_FOUND", "Import job not found");
+    throw new ApiError(404, "IMPORT_JOB_NOT_FOUND", "This file is not here any more. Upload it again");
   }
 
   if (await importJobUsesExternalRows(importJobId)) {
@@ -617,11 +617,11 @@ export async function commitCourseImportJob(actor: AuthSession, importJobId: str
   const job = await CourseImportJobModel.findOne({ importJobId });
 
   if (!job) {
-    throw new ApiError(404, "IMPORT_JOB_NOT_FOUND", "Import job not found");
+    throw new ApiError(404, "IMPORT_JOB_NOT_FOUND", "This file is not here any more. Upload it again");
   }
 
   if (job.status === "committed") {
-    throw new ApiError(409, "IMPORT_ALREADY_COMMITTED", "This import job has already been committed");
+    throw new ApiError(409, "IMPORT_ALREADY_COMMITTED", "This file was already saved");
   }
 
   let committedRows = 0;
@@ -662,7 +662,7 @@ export async function commitCourseImportJob(actor: AuthSession, importJobId: str
                 validationErrors: [
                   ...readImportRowValidationErrors(row as Record<string, unknown>),
                   {
-                    message: error instanceof Error ? error.message : "Unable to commit row",
+                    message: error instanceof Error ? error.message : "Could not save this row",
                   },
                 ],
               },
@@ -695,7 +695,7 @@ export async function commitCourseImportJob(actor: AuthSession, importJobId: str
           errors: [
             ...readImportRowValidationErrors(row),
             {
-              message: error instanceof Error ? error.message : "Unable to commit row",
+              message: error instanceof Error ? error.message : "Could not save this row",
             },
           ],
         });

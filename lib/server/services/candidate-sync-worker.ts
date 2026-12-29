@@ -115,7 +115,7 @@ export type ProcessSyncJobsResult = {
 
 function ensureCanProcessSyncJobs(actor: SyncActor) {
   if (!canManageSync(actor.user.roles)) {
-    throw new ApiError(403, "FORBIDDEN", "You do not have access to process sync jobs");
+    throw new ApiError(403, "FORBIDDEN", "You are not allowed to send learners to SIDH");
   }
 }
 
@@ -174,7 +174,7 @@ function buildRegistrationPayload(candidate: WorkerCandidate): CandidateRegistra
 }
 
 function classifyMessage(error: unknown) {
-  return error instanceof Error ? error.message : "Unknown sync failure";
+  return error instanceof Error ? error.message : "Something went wrong. Send again";
 }
 
 async function claimNextSyncJob(now: Date) {
@@ -243,7 +243,7 @@ async function finalizeSuccess(actor: SyncActor, candidate: WorkerCandidate, job
     throw new SidhConnectorError({
       code: "SIDH_CANDIDATE_ID_MISSING",
       manualReview: true,
-      message: "Cannot finalize candidate sync without a SIDH candidate ID",
+      message: "SIDH gave no ID for this learner",
     });
   }
 
@@ -436,7 +436,7 @@ async function processClaimedJob(
     const error = new SidhConnectorError({
       code: "CANDIDATE_NOT_FOUND",
       manualReview: true,
-      message: "Candidate not found for sync job",
+      message: "This learner was deleted",
     });
     await finalizeManualReview(actor, null, job, attemptId, now, error, requestId, "dead_letter");
     await writeSyncEvent({
@@ -460,7 +460,7 @@ async function processClaimedJob(
     const error = new SidhConnectorError({
       code: "SYNC_NOT_REQUIRED",
       manualReview: true,
-      message: "Existing SIDH linked candidates do not require registration sync",
+      message: "This learner is already on SIDH",
     });
     await finalizeManualReview(actor, candidate, job, attemptId, now, error, requestId);
     return {
@@ -520,7 +520,7 @@ async function processClaimedJob(
     });
     return {
       candidateId: candidate.candidateId,
-      message: "Candidate already linked with Skill India",
+      message: "This learner is already on SIDH",
       remoteCandidateId: candidate.sidhCandidateId,
       status: "succeeded",
       syncJobId: job.syncJobId,
@@ -546,7 +546,7 @@ async function processClaimedJob(
     });
     return {
       candidateId: candidate.candidateId,
-      message: "Candidate recovered from prior SIDH transaction",
+      message: "Learner recovered from prior SIDH transaction",
       remoteCandidateId: recoveredRemoteId,
       status: "succeeded",
       syncJobId: job.syncJobId,
@@ -592,7 +592,7 @@ async function processClaimedJob(
 
     return {
       candidateId: candidate.candidateId,
-      message: "Candidate synced successfully",
+      message: "Learner synced",
       remoteCandidateId: result.remoteCandidateId,
       status: "succeeded",
       syncJobId: job.syncJobId,
@@ -630,7 +630,7 @@ async function processClaimedJob(
 
       return {
         candidateId: candidate.candidateId,
-        message: "Candidate reconciled from SIDH conflict response",
+        message: "Learner reconciled from SIDH conflict response",
         remoteCandidateId: connectorError.remoteCandidateId,
         status: "succeeded",
         syncJobId: job.syncJobId,

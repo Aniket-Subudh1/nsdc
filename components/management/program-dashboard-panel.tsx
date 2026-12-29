@@ -67,22 +67,21 @@ export default function ProgramDashboardPanel({
     <div className="space-y-4">
       <section className="rounded-3xl border border-rose-200 bg-linear-to-br from-rose-50 to-white p-5 shadow-sm sm:p-6">
         <p className="text-xs font-semibold uppercase tracking-wider text-rose-600">Program</p>
-        <h2 className="mt-1 text-xl font-bold text-neutral-900">Learners by reference program</h2>
+        <h2 className="mt-1 text-xl font-bold text-neutral-900">Learners by program</h2>
         <p className="mt-1 text-sm text-neutral-600">
-          Every learner program, such as Farmer, CSR and ITI. Pink bars are enrolled learners; green bars are synced to
-          SIDH.
+          Pink: learners in batches. Green: learners on SIDH.
         </p>
         {!loading ? (
           <div className="mt-4 flex flex-wrap gap-2">
-            <SummaryPill label="Enrolled" value={totals.enrolled} tone="rose" />
-            <SummaryPill label="Synced to SIDH" value={totals.synced} tone="emerald" />
-            <SummaryPill label="Sync rate" value={pct(totals.synced, totals.enrolled)} tone="slate" />
+            <SummaryPill label="In batches" value={totals.enrolled} tone="rose" />
+            <SummaryPill label="On SIDH" value={totals.synced} tone="emerald" />
+            <SummaryPill label="% on SIDH" value={pct(totals.synced, totals.enrolled)} tone="slate" />
           </div>
         ) : null}
       </section>
 
       <div className="min-w-0">
-      <SectionPanel title="Program-wise Enrollment — Bar Chart" badge={chartPrograms.length}>
+      <SectionPanel title="Learners by program (chart)" badge={chartPrograms.length}>
         {loading ? (
           <div className="h-80 animate-pulse p-4 sm:p-5">
             <div className="h-full rounded-2xl bg-slate-100" />
@@ -99,7 +98,7 @@ export default function ProgramDashboardPanel({
       </SectionPanel>
       </div>
 
-      <SectionPanel title="Program Enrollment Detail">
+      <SectionPanel title="Learners by program (list)">
         {loading ? (
           <div className="h-64 animate-pulse p-5">
             <div className="h-full rounded-2xl bg-slate-100" />
@@ -132,7 +131,7 @@ export default function ProgramDashboardPanel({
       </SectionPanel>
 
       <FullWidthSection>
-        <SectionPanel title="All Programs — Full Table" badge={chartPrograms.length}>
+        <SectionPanel title="All programs (table)" badge={chartPrograms.length}>
           {loading ? (
             <TableSkeleton cols={6} />
           ) : (
@@ -140,7 +139,7 @@ export default function ProgramDashboardPanel({
               <table className="w-full min-w-[760px] text-sm">
                 <thead className="bg-slate-50/70">
                   <tr className="border-b border-slate-100">
-                    {["Program", "Enrolled", "Synced to SIDH", "Training", "Completed", "Sync Rate"].map((heading) => (
+                    {["Program", "In batches", "On SIDH", "In training", "Completed", "% on SIDH"].map((heading) => (
                       <th
                         key={heading}
                         className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-wider text-slate-500"
@@ -258,12 +257,12 @@ function DetailedProgramBarChart({
                     <div
                       className="w-[42%] rounded-t-md bg-rose-500"
                       style={{ height: `${barHeight(enrolled, maxVal, PLOT_HEIGHT)}px` }}
-                      title={`${program.programName} — Enrolled: ${enrolled.toLocaleString("en-IN")}`}
+                      title={`${program.programName} — In batches: ${enrolled.toLocaleString("en-IN")}`}
                     />
                     <div
                       className="w-[42%] rounded-t-md bg-emerald-400"
                       style={{ height: `${barHeight(synced, maxVal, PLOT_HEIGHT)}px` }}
-                      title={`${program.programName} — Synced: ${synced.toLocaleString("en-IN")}`}
+                      title={`${program.programName} — On SIDH: ${synced.toLocaleString("en-IN")}`}
                     />
                   </div>
                   <p className="mt-2 w-full break-words text-center text-[10px] font-medium leading-snug text-neutral-700 sm:mt-3 sm:text-xs">
@@ -280,11 +279,11 @@ function DetailedProgramBarChart({
         <div className="flex flex-wrap items-center gap-4">
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-sm bg-rose-500" />
-            Enrolled
+            In batches
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-sm bg-emerald-400" />
-            Synced to SIDH
+            On SIDH
           </span>
         </div>
         <span>Max scale: {formatCompact(maxVal)}</span>

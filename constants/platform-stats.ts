@@ -1,5 +1,5 @@
 export const PLATFORM_STATS = [
-  { value: "5,00,000+", label: "Candidates trained" },
+  { value: "5,00,000+", label: "Learners trained" },
   { value: "20+", label: "Training Centers" },
   { value: "20+", label: "Sectors" },
   { value: "100+", label: "Courses" },
@@ -22,7 +22,7 @@ export const AUTH_BRAND_GALLERY_IMAGES = [
   },
   {
     src: "/login3.jpeg",
-    alt: "Candidates learning industry skills",
+    alt: "Learners learning industry skills",
     objectPosition: "center 38%",
     scale: 1.15,
   },

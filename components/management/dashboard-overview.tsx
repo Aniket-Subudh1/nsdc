@@ -16,6 +16,7 @@ import {
   IconUsers,
 } from "@tabler/icons-react";
 
+import { describeActivity, describeActivitySubject } from "@/lib/activity-labels";
 import { ClientApiError } from "@/lib/client/api";
 import { useApiSWR } from "@/lib/client/use-api-swr";
 import { cn } from "@/lib/utils";
@@ -172,11 +173,11 @@ type DashboardSummary = {
 
 const portalContent = {
   admin: {
-    subtitle: "Monitor every training center, batch, catalog item, and platform activity from one place.",
+    subtitle: "See all training centers, batches and learners in one place.",
     prefix: "/admin",
   },
   training_partner: {
-    subtitle: "Summary counts and quick access to your center's sectors, courses, and batches.",
+    subtitle: "See the learners, courses and batches of your center.",
     prefix: "/training-partner",
   },
 } as const;
@@ -222,52 +223,6 @@ const ENROLLMENT_COLORS: Record<string, string> = {
   not_enrolled: "bg-neutral-300",
 };
 
-const ACTIVITY_LABELS: Record<string, string> = {
-  "auth.login.success": "Someone signed in",
-  "auth.logout": "Someone signed out",
-  "batch.created": "A new training batch was created",
-  "batch.updated": "Training batch details were updated",
-  "batch.candidates.added": "Learners were added to a batch",
-  "batch.candidate.removed": "A learner was removed from a batch",
-  "batch.sync.queued": "Batch sync to NSDC_SIDH portal was started",
-  "batch.sync.succeeded": "Batch synced successfully to NSDC_SIDH portal",
-  "batch.enrollment_sync.queued": "Learner enrollment sync was started",
-  "attendance.import.staged": "An attendance file was uploaded",
-  "attendance.import.committed": "Attendance records were saved",
-  "candidate.created": "A new learner was registered",
-  "candidate.updated": "Learner details were updated",
-  "candidate.sync.queued": "Learner sync to NSDC_SIDH portal was started",
-  "candidate.sync.succeeded": "Learner synced successfully",
-  "candidate.import.committed": "Bulk learner import was completed",
-  "masters.program.created": "A new program was added",
-  "masters.scheme.created": "A new scheme was added",
-  "masters.scheme.verified": "A scheme was verified",
-};
-
-function formatActivityLabel(action: string) {
-  if (ACTIVITY_LABELS[action]) {
-    return ACTIVITY_LABELS[action];
-  }
-
-  return action
-    .replace(/\./g, " ")
-    .replace(/\b\w/g, (char) => char.toUpperCase());
-}
-
-function formatEntityType(entityType: string) {
-  const labels: Record<string, string> = {
-    batch: "Training batch",
-    candidate: "Learner",
-    program: "Program",
-    scheme: "Scheme",
-    course: "Course",
-    user: "User account",
-    training_center: "Training center",
-  };
-
-  return labels[entityType] ?? entityType.replace(/_/g, " ");
-}
-
 export default function DashboardOverview({ portal }: DashboardOverviewProps) {
   const router = useRouter();
   const content = portalContent[portal];
@@ -289,7 +244,7 @@ export default function DashboardOverview({ portal }: DashboardOverviewProps) {
     swrError instanceof ClientApiError
       ? swrError.message
       : swrError
-        ? "Unable to load dashboard"
+        ? "Could not load dashboard"
         : null;
 
   async function loadStats() {
@@ -367,13 +322,13 @@ export default function DashboardOverview({ portal }: DashboardOverviewProps) {
           onClick={() => router.push(`${base}/candidates?course=include`)}
         />
         <StatCard
-          label="Active batches"
+          label="Running batches"
           value={loading ? null : stats?.totals.activeBatches ?? 0}
           icon={<IconSchool className="h-5 w-5" />}
           onClick={() => router.push(`${base}/batches?status=active`)}
         />
         <StatCard
-          label={isTrainingPartner ? "Assigned programs" : "Training centers"}
+          label={isTrainingPartner ? "Your programs" : "Training centers"}
           value={
             loading
               ? null
@@ -385,7 +340,7 @@ export default function DashboardOverview({ portal }: DashboardOverviewProps) {
           onClick={() => router.push(isTrainingPartner ? `${base}/master-data` : `${base}/training-centers?status=active`)}
         />
         <StatCard
-          label="Enrolled in batches"
+          label="Learners in batches"
           value={loading ? null : stats?.totals.enrolledInBatches ?? 0}
           icon={<IconClipboardList className="h-5 w-5" />}
           onClick={() => router.push(`${base}/batches`)}
@@ -398,20 +353,20 @@ export default function DashboardOverview({ portal }: DashboardOverviewProps) {
         items={[
           {
             key: "batchesNeedingAttention",
-            label: "Batches needing attention",
-            detail: "The batch push or the learner enrollment on NSDC_SIDH failed or needs review. Each batch shows why.",
+            label: "Batches with a problem",
+            detail: "The batch or its learners did not reach SIDH. Open the batch to see why.",
             href: `${base}/batches?sync=attention`,
           },
           {
             key: "learnersNeedingAttention",
-            label: "Learners whose NSDC_SIDH registration failed",
-            detail: "Each learner shows what went wrong and what to change before sending again.",
+            label: "Learners who did not reach SIDH",
+            detail: "Open the learner to see what to correct.",
             href: `${base}/candidates?sync=needs_attention&course=include`,
           },
           {
             key: "learnersSharingSidhId",
-            label: "Learners sharing an NSDC_SIDH ID with another record",
-            detail: "NSDC_SIDH sees each pair as one person, so a batch holding both is rejected.",
+            label: "Learners with the same SIDH ID",
+            detail: "SIDH sees them as one person and refuses a batch that has both.",
             href: `${base}/candidates?duplicate=sidh&course=include`,
           },
         ]}
@@ -435,7 +390,7 @@ export default function DashboardOverview({ portal }: DashboardOverviewProps) {
       <>
       <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
         <StatusCard
-          label="Currently training"
+          label="In training now"
           value={loading ? null : stats?.highlights.currentlyTraining ?? 0}
           icon={<IconClock className="h-4 w-4 text-emerald-600" />}
           color="green"
@@ -449,7 +404,7 @@ export default function DashboardOverview({ portal }: DashboardOverviewProps) {
           onClick={() => router.push(`${base}/candidates?training=completed`)}
         />
         <StatusCard
-          label="Pending NSDC_SIDH sync"
+          label="Not on SIDH yet"
           value={loading ? null : stats?.highlights.pendingGovernmentSync ?? 0}
           icon={<IconAlertCircle className="h-4 w-4 text-amber-600" />}
           color="amber"
@@ -457,7 +412,7 @@ export default function DashboardOverview({ portal }: DashboardOverviewProps) {
           onClick={() => router.push(`${base}/candidates?sync=pending_sync&course=include`)}
         />
         <StatusCard
-          label="Assessments in next 30 days"
+          label="Assessments in the next 30 days"
           value={loading ? null : stats?.highlights.upcomingAssessments ?? 0}
           icon={<IconCalendarEvent className="h-4 w-4 text-blue-600" />}
           color="blue"
@@ -466,25 +421,25 @@ export default function DashboardOverview({ portal }: DashboardOverviewProps) {
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <ChartPanel title="Where are your batches?">
-          <BarChart items={batchChartItems} loading={loading} emptyMessage="No batches in your scope yet." onSelect={(href) => router.push(href)} />
+        <ChartPanel title="Your batches">
+          <BarChart items={batchChartItems} loading={loading} emptyMessage="No batches yet." onSelect={(href) => router.push(href)} />
         </ChartPanel>
-        <ChartPanel title="How are learners progressing?">
-          <BarChart items={progressChartItems} loading={loading} emptyMessage="No learner progress data yet." onSelect={(href) => router.push(href)} />
+        <ChartPanel title="Your learners">
+          <BarChart items={progressChartItems} loading={loading} emptyMessage="No learners yet." onSelect={(href) => router.push(href)} />
         </ChartPanel>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <ChartPanel title="Batch enrollment on NSDC_SIDH portal">
+        <ChartPanel title="Learners of batches on SIDH">
           <BarChart
-            items={enrollmentChartItems.length > 0 ? enrollmentChartItems : [{ label: "No enrollments yet", value: 0, colorClass: "bg-neutral-300" }]}
+            items={enrollmentChartItems.length > 0 ? enrollmentChartItems : [{ label: "No learners yet", value: 0, colorClass: "bg-neutral-300" }]}
             loading={loading}
-            emptyMessage="No enrollment activity yet."
+            emptyMessage="No learners yet."
             onSelect={(href) => router.push(href)}
           />
         </ChartPanel>
         {!isTrainingPartner ? (
-          <ChartPanel title={isAdmin ? "Leading centers by learners" : "Top centers by learners"}>
+          <ChartPanel title={isAdmin ? "Centers with most learners" : "Centers with most learners"}>
             <CenterLeaderboardChart
               centers={topCenterChartItems}
               loading={loading}
@@ -493,7 +448,7 @@ export default function DashboardOverview({ portal }: DashboardOverviewProps) {
             />
           </ChartPanel>
         ) : (
-          <ChartPanel title="Top sectors by enrollments">
+          <ChartPanel title="Sectors with most learners">
             {loading ? (
               <BarSkeleton rows={4} />
             ) : (centerOverview?.preview.sectors.length ?? 0) > 0 ? (
@@ -508,22 +463,22 @@ export default function DashboardOverview({ portal }: DashboardOverviewProps) {
                 maxItems={6}
               />
             ) : (
-              <EmptyState message="Sector breakdown appears once courses and batches are linked to your center." />
+              <EmptyState message="Sectors are shown here when your center has batches." />
             )}
           </ChartPanel>
         )}
       </div>
 
       <section>
-        <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-neutral-500">Quick actions</h2>
+        <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-neutral-500">Go to</h2>
         <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-5">
           <QuickAction
-            label="Register learner"
+            label="Add learner"
             icon={<IconUserPlus className="h-5 w-5" />}
             onClick={() => router.push(`${base}/candidates`)}
           />
           <QuickAction
-            label="Manage batches"
+            label="Batches"
             icon={<IconSchool className="h-5 w-5" />}
             onClick={() => router.push(`${base}/batches`)}
           />
@@ -540,13 +495,13 @@ export default function DashboardOverview({ portal }: DashboardOverviewProps) {
             />
           ) : (
             <QuickAction
-              label="Course catalog"
+              label="Courses"
               icon={<IconClipboardList className="h-5 w-5" />}
               onClick={() => router.push(`${base}/master-data`)}
             />
           )}
           <QuickAction
-            label={isTrainingPartner ? "View learners" : "Course catalog"}
+            label={isTrainingPartner ? "View learners" : "Courses"}
             icon={isTrainingPartner ? <IconUsers className="h-5 w-5" /> : <IconClipboardList className="h-5 w-5" />}
             onClick={() => router.push(`${base}/${isTrainingPartner ? "candidates" : "master-data"}`)}
           />
@@ -557,13 +512,13 @@ export default function DashboardOverview({ portal }: DashboardOverviewProps) {
 
       {!isAdmin ? (
         <section>
-          <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-neutral-500">Recent activity</h2>
+          <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-neutral-500">What happened last</h2>
           <div className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
             {loading ? (
-              <div className="p-4 text-sm text-neutral-500">Loading recent updates...</div>
+              <div className="p-4 text-sm text-neutral-500">Loading...</div>
             ) : (stats?.recentActivity.length ?? 0) === 0 ? (
               <div className="p-4 text-sm text-neutral-500">
-                Activity from registrations, batches, and attendance will show up here.
+                New learners, batches and attendance are shown here.
               </div>
             ) : (
               (isTrainingPartner ? stats?.recentActivity.slice(0, 4) : stats?.recentActivity)?.map((activity) => (
@@ -572,8 +527,8 @@ export default function DashboardOverview({ portal }: DashboardOverviewProps) {
                   className="flex flex-col gap-1 border-b border-neutral-100 px-4 py-3 text-sm last:border-0 md:flex-row md:items-center md:justify-between"
                 >
                   <div>
-                    <p className="font-medium text-neutral-900">{formatActivityLabel(activity.action)}</p>
-                    <p className="text-xs text-neutral-500">{formatEntityType(activity.entityType)}</p>
+                    <p className="font-medium text-neutral-900">{describeActivity(activity.action)}</p>
+                    <p className="text-xs text-neutral-500">{describeActivitySubject(activity.entityType)}</p>
                   </div>
                   <span className="text-xs text-neutral-500">
                     {new Date(activity.createdAt).toLocaleString(undefined, {
@@ -612,7 +567,7 @@ function ProblemsToFix({
     <section className="rounded-3xl border border-rose-200 bg-white p-4 shadow-sm sm:p-5">
       <div className="mb-3 flex items-center gap-2">
         <IconAlertCircle className="h-4 w-4 text-rose-600" />
-        <h2 className="text-sm font-semibold text-neutral-900">Problems to fix</h2>
+        <h2 className="text-sm font-semibold text-neutral-900">Please correct</h2>
       </div>
       <div className="divide-y divide-slate-100">
         {open.map((item) => (
@@ -757,7 +712,7 @@ function ChartPanel({ title, children }: { title: string; children: React.ReactN
 function formatCenterDisplayName(name: string) {
   const trimmed = name.trim();
   if (!trimmed || trimmed.startsWith("candidate_center_") || trimmed === "candidate_registration") {
-    return "Direct registration";
+    return "Added without a center";
   }
 
   return trimmed;
@@ -780,7 +735,7 @@ function CenterLeaderboardChart({
 
   const visibleCenters = centers.filter((center) => center.learnerCount > 0).slice(0, maxItems);
   if (visibleCenters.length === 0) {
-    return <EmptyState message="Learner counts will appear once centers have registrations." />;
+    return <EmptyState message="Centers are shown here when they have learners." />;
   }
 
   const max = Math.max(...visibleCenters.map((center) => center.learnerCount), 1);

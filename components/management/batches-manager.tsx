@@ -83,6 +83,7 @@ import {
 } from "@/lib/batch-list-filters";
 import { formatUserDateTime } from "@/lib/format-datetime";
 import { DEFAULT_BATCH_SIZE, LARGEST_SIZE_ACCEPTED_BY_SIDH, MAX_BATCH_SIZE } from "@/lib/batch-size";
+import { plainStatus } from "@/lib/status-labels";
 import { cn } from "@/lib/utils";
 import {
   BATCH_FEE_MIN_ERROR,
@@ -353,11 +354,11 @@ type BatchSyncStatus = PushStatus & { batchId: string };
 
 const portalContent = {
   admin: {
-    description: "Create training batches, sync them to the NSDC_SIDH portal, and enroll registered learners.",
+    description: "Make batches, send them to SIDH and add learners.",
     heading: "Training Batches",
   },
   training_partner: {
-    description: "Manage batches at your centers — create, sync, and enroll learners.",
+    description: "Make batches for your centers, send them to SIDH and add learners.",
     heading: "Training Batches",
   },
 } as const;
@@ -471,16 +472,16 @@ function canRemoveCandidate(batch: Pick<BatchListItem, "syncState">, candidate: 
 function describeNextEnrollmentStep(batch: Pick<BatchDetail, "batchSize" | "candidateCount" | "sidhBatchId" | "syncState">) {
   const enrollment = batch.syncState.enrollmentSync;
   if (isPushInProgress(enrollment)) {
-    return "The batch is full, so its learners are now being enrolled on NSDC_SIDH.";
+    return "The batch is full. Its learners are now being sent to SIDH.";
   }
   if (batch.candidateCount < batch.batchSize) {
-    return `NSDC_SIDH enrolls the whole batch at once, so nothing is sent until it has all ${batch.batchSize} learners (now ${batch.candidateCount}).`;
+    return `SIDH takes the whole batch together. Learners are sent when the batch has all ${batch.batchSize} (now ${batch.candidateCount}).`;
   }
   if (!batch.sidhBatchId) {
-    return "The batch is full. Push it to NSDC_SIDH and its learners are enrolled right after it.";
+    return "The batch is full. Press Send to SIDH. Its learners are sent right after it.";
   }
   const problem = explainSyncProblem({ area: "enrollment", code: enrollment.lastFailureCode, message: enrollment.lastFailureMessage });
-  return problem ? `The batch is full but was not sent to NSDC_SIDH. ${problem.title}. ${problem.fix}` : "The batch is full. Open it and press Push enrollments to SIDH.";
+  return problem ? `The batch is full but its learners are not on SIDH. ${problem.title}. ${problem.fix}` : "The batch is full. Open it and press Send learners to SIDH.";
 }
 
 function canPushEnrollments(batch: Pick<BatchDetail, "candidates" | "sidhBatchId" | "syncState">) {
@@ -503,16 +504,16 @@ function resolveFormBatchSize(size: string) {
 
 function getEnrollmentPushBlockReason(batch: Pick<BatchDetail, "batchSize" | "candidateCount" | "candidates">) {
   if (batch.candidateCount !== batch.batchSize) {
-    return `SIDH requires exactly ${batch.batchSize} learners in one enrollment. This batch has ${batch.candidateCount}.`;
+    return `SIDH needs exactly ${batch.batchSize} learners. This batch has ${batch.candidateCount}.`;
   }
 
   if (batch.candidates.some((candidate) => !candidate.sidhCandidateId)) {
-    return "Every learner needs a SIDH candidate ID before enrollment can be pushed.";
+    return "Every learner needs a SIDH ID first.";
   }
 
   const shared = findSharedSidhIdsInBatch(batch);
   if (shared.length > 0) {
-    return `Two learners have the same NSDC_SIDH ID: ${describeSharedSidhIdsInBatch(shared, batch.batchSize)}`;
+    return `Two learners have the same SIDH ID: ${describeSharedSidhIdsInBatch(shared, batch.batchSize)}`;
   }
 
   return null;
@@ -545,7 +546,7 @@ function classNames(...values: Array<string | false | null | undefined>) {
 }
 
 function formatStatusLabel(value: string | null | undefined) {
-  return value ? value.replace(/_/g, " ") : "Not available";
+  return value ? plainStatus(value) : "Not known";
 }
 
 function formatDate(value: string | null | undefined) {
@@ -687,9 +688,9 @@ function SidhPayloadPreview({ payload }: { payload: Record<string, unknown> }) {
   return (
     <div className="space-y-4">
       <div className="hidden gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600 sm:grid sm:grid-cols-[minmax(0,180px)_minmax(0,1fr)_minmax(0,1fr)]">
-        <span className="font-semibold uppercase tracking-wide">Field</span>
-        <span className="font-semibold uppercase tracking-wide">Readable</span>
-        <span className="font-semibold uppercase tracking-wide">API Value</span>
+        <span className="font-semibold uppercase tracking-wide">Detail</span>
+        <span className="font-semibold uppercase tracking-wide">Value</span>
+        <span className="font-semibold uppercase tracking-wide">Code for SIDH</span>
       </div>
 
       <PayloadPreviewSection title="Batch Details">
@@ -705,7 +706,7 @@ function SidhPayloadPreview({ payload }: { payload: Record<string, unknown> }) {
         <PayloadPreviewRow apiValue={String(payload.type ?? "")} label="Type" readableValue={String(payload.type ?? "")} />
       </PayloadPreviewSection>
 
-      <PayloadPreviewSection title="Schedule">
+      <PayloadPreviewSection title="Dates">
         <PayloadPreviewRow
           apiValue={String(payload.batchStartDate ?? "")}
           label="Start Date"
@@ -748,7 +749,7 @@ function SidhPayloadPreview({ payload }: { payload: Record<string, unknown> }) {
         <PayloadPreviewRow apiValue={String(payload.feePaidBy ?? "")} label="Fee Paid By" readableValue={String(payload.feePaidBy ?? "")} />
       </PayloadPreviewSection>
 
-      <PayloadPreviewSection title="Scheme & Skilling Category">
+      <PayloadPreviewSection title="Scheme and category">
         <PayloadPreviewRow apiValue={String(payload.schemeId ?? "")} label="Scheme ID" readableValue={String(payload.schemeId ?? "")} />
         <PayloadPreviewRow
           apiValue={String(payload.schemeReferenceId ?? "")}
@@ -756,19 +757,19 @@ function SidhPayloadPreview({ payload }: { payload: Record<string, unknown> }) {
           readableValue={String(payload.schemeReferenceId ?? "")}
         />
         <PayloadPreviewRow apiValue={String(payload.schemeType ?? "")} label="Scheme Type" readableValue={String(payload.schemeType ?? "")} />
-        <PayloadPreviewRow apiValue={String(skillingCategory?.name ?? "")} label="Skilling Category" readableValue={String(skillingCategory?.name ?? "")} />
+        <PayloadPreviewRow apiValue={String(skillingCategory?.name ?? "")} label="Category" readableValue={String(skillingCategory?.name ?? "")} />
         <PayloadPreviewRow apiValue={String(skillingCategory?.id ?? "")} label="Category ID" readableValue={String(skillingCategory?.id ?? "")} />
         <PayloadPreviewRow apiValue={String(skillingCategory?.scheme ?? "")} label="Category Scheme" readableValue={String(skillingCategory?.scheme ?? "")} />
       </PayloadPreviewSection>
 
       <PayloadPreviewSection title="Training Partner & Center">
-        <PayloadPreviewRow apiValue={String(payload.tpId ?? "")} label="TP ID" readableValue={String(payload.tpId ?? "")} />
-        <PayloadPreviewRow apiValue={String(payload.tcId ?? "")} label="TC ID" readableValue={String(payload.tcId ?? "")} />
-        <PayloadPreviewRow apiValue={String(payload.createdSource ?? "")} label="Created Source" readableValue={String(payload.createdSource ?? "")} />
+        <PayloadPreviewRow apiValue={String(payload.tpId ?? "")} label="Training partner ID (TP ID)" readableValue={String(payload.tpId ?? "")} />
+        <PayloadPreviewRow apiValue={String(payload.tcId ?? "")} label="Training center ID (TC ID)" readableValue={String(payload.tcId ?? "")} />
+        <PayloadPreviewRow apiValue={String(payload.createdSource ?? "")} label="Created by" readableValue={String(payload.createdSource ?? "")} />
       </PayloadPreviewSection>
 
       <details className="rounded-2xl border border-slate-200 bg-slate-950 text-slate-100">
-        <summary className="cursor-pointer px-4 py-3 text-sm font-semibold">Raw JSON payload</summary>
+        <summary className="cursor-pointer px-4 py-3 text-sm font-semibold">Technical details (for the developer)</summary>
         <pre className="max-h-96 overflow-auto border-t border-slate-800 p-4 text-xs leading-6">{JSON.stringify(payload, null, 2)}</pre>
       </details>
     </div>
@@ -781,7 +782,7 @@ function formatBatchEnrollmentLabel(input: { batchCode?: string | null; batchId?
   if (name && code && name !== code) {
     return `${name} (${code})`;
   }
-  return name || code || input.batchId || "unknown batch";
+  return name || code || input.batchId || "batch without a name";
 }
 
 function formatBatchOptionLabel(batch: BatchListItem) {
@@ -851,7 +852,7 @@ function SidhLifecycleBadge({ remoteStatus }: { remoteStatus?: string | null }) 
 /** One line saying why a batch needs attention, for the batch list. */
 function describeBatchRowProblem(batch: BatchListItem) {
   if (hasIncompleteSidhLink(batch)) {
-    return "Marked as pushed, but no NSDC_SIDH batch ID was saved. Push again or use Link SIDH ID.";
+    return "The batch was sent, but its SIDH ID is missing. Send it again, or press Enter SIDH ID.";
   }
 
   const batchSync = batch.syncState.batchSync;
@@ -863,7 +864,7 @@ function describeBatchRowProblem(batch: BatchListItem) {
   if (hasEnrollmentProblem(batch)) {
     return (
       explainSyncProblem({ area: "enrollment", code: enrollmentSync.lastFailureCode, message: enrollmentSync.lastFailureMessage })?.title ??
-      "Open the batch to see which learners need review."
+      "Open the batch to see which learners to check."
     );
   }
 
@@ -885,7 +886,7 @@ function EnrollmentProgressBadge({ batch }: { batch: Pick<BatchListItem, "enroll
 
   return (
     <span
-      title="Learner enrollment on the NSDC_SIDH portal"
+      title="Are the learners on SIDH?"
       className={cn("inline-flex whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold", tones[progress.tone])}
     >
       {progress.label}
@@ -902,7 +903,7 @@ function StatusBadge({ tone = "slate", value }: { tone?: "emerald" | "slate" | "
     slate: "border-slate-200 bg-slate-50 text-slate-700",
   } as const;
 
-  return <span className={classNames("inline-flex shrink-0 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold capitalize", tones[tone])}>{formatStatusLabel(value)}</span>;
+  return <span className={classNames("inline-flex shrink-0 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold", tones[tone])}>{formatStatusLabel(value)}</span>;
 }
 
 function StatCard({
@@ -1067,7 +1068,7 @@ async function downloadBatchList() {
   const response = await fetch("/api/v1/batches/exports", { credentials: "include" });
   if (!response.ok) {
     const payload = (await response.json().catch(() => null)) as { message?: string } | null;
-    throw new ClientApiError(payload?.message ?? "Unable to download the batch list", response.status);
+    throw new ClientApiError(payload?.message ?? "Could not download the batch list", response.status);
   }
 
   const url = URL.createObjectURL(await response.blob());
@@ -1200,7 +1201,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
   // The mode NSDC_SIDH holds for the course: recorded on the course itself, else its programme or scheme.
   const expectedAssessment = resolveCourseAssessmentMode({ course: selectedCourse, program: selectedProgram, scheme: selectedScheme });
   const expectedAssessmentMode = expectedAssessment?.mode ?? "";
-  const expectedAssessmentSource = expectedAssessment?.source === "course" ? "This course is recorded as" : "This course's programme uses";
+  const expectedAssessmentSource = expectedAssessment?.source === "course" ? "This course is recorded as" : "The program of this course uses";
 
   const sidhPayloadPreview = useMemo(() => {
     if (!selectedCourse || !batchForm.startDate || !batchForm.endDate) {
@@ -1480,7 +1481,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       return;
     }
 
-    toast.error(batchesSwrError instanceof ClientApiError ? batchesSwrError.message : "Unable to load batches");
+    toast.error(batchesSwrError instanceof ClientApiError ? batchesSwrError.message : "Could not load batches");
   }, [batchesSwrError]);
 
   useEffect(() => {
@@ -1507,7 +1508,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     try {
       await Promise.all([mutateBatches(), revalidateKeys(PORTAL_OPTIONS_KEY, "/api/v1/dashboard/summary")]);
     } catch (error) {
-      toastApiProblem(error, "Unable to load batch details", "batch");
+      toastApiProblem(error, "Could not load batch details", "batch");
     }
   }
 
@@ -1515,7 +1516,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     try {
       await mutateBatches();
     } catch (error) {
-      toastApiProblem(error, "Unable to refresh batches", "batch");
+      toastApiProblem(error, "Could not refresh batches", "batch");
     }
   }
 
@@ -1533,7 +1534,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
         setShowDetailModal(true);
       }
     } catch (error) {
-      toastApiProblem(error, "Unable to load batch details", "batch");
+      toastApiProblem(error, "Could not load batch details", "batch");
     } finally {
       setDetailLoadingId(null);
     }
@@ -1581,7 +1582,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       setEnrollmentScopeBatches(items);
     } catch (error) {
       if (enrollmentScopeRequestId.current === requestId) {
-        toastApiProblem(error, "Unable to load batches for enrollment", "batch");
+        toastApiProblem(error, "Could not show the batches", "batch");
       }
     }
   }
@@ -1635,7 +1636,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     setAssignFilters((current) => {
       const next = { ...current, ...patch };
       if (next.registeredFrom && next.registeredTo && next.registeredFrom > next.registeredTo) {
-        toast.error("Registered from date must be on or before registered to date");
+        toast.error("The first date must be before the second date");
         return current;
       }
       return next;
@@ -1719,7 +1720,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       });
     } catch (error) {
       if (requestId === assignCandidateRequestId.current) {
-        toastApiProblem(error, "Unable to load eligible learners", "batch");
+        toastApiProblem(error, "Could not show the learners", "batch");
       }
     } finally {
       if (requestId === assignCandidateRequestId.current) {
@@ -1803,7 +1804,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       setEnrollmentPagination({ page: rowPage.page, pageSize: rowPage.pageSize, total: rowPage.total });
     } catch (error) {
       if (isCurrentEnrollmentGeneration(generation)) {
-        toastApiProblem(error, "Unable to load staged enrollment rows", "batch");
+        toastApiProblem(error, "Could not show the checked list", "batch");
       }
     } finally {
       if (isCurrentEnrollmentGeneration(generation)) {
@@ -1879,7 +1880,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
 
   async function handleDownloadEnrollmentWorkbook() {
     if (!assignBatchId) {
-      toast.error("Select a course and batch first");
+      toast.error("Choose a course and a batch first");
       return;
     }
 
@@ -1902,7 +1903,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       }
       if (!response.ok) {
         throw new ClientApiError(
-          (await parseEnrollmentFileError(response, "Unable to download the learner list")).message,
+          (await parseEnrollmentFileError(response, "Could not download the learner list")).message,
           response.status,
         );
       }
@@ -1920,10 +1921,10 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
-      toast.success(`Downloaded ${eligibleCount} eligible learner${eligibleCount === 1 ? "" : "s"}`);
+      toast.success(`Downloaded ${eligibleCount} learner${eligibleCount === 1 ? "" : "s"}`);
     } catch (error) {
       if (isCurrentEnrollmentGeneration(generation)) {
-        toast.error(error instanceof Error ? error.message : "Unable to download the learner list");
+        toast.error(error instanceof Error ? error.message : "Could not download the learner list");
       }
     } finally {
       if (isCurrentEnrollmentGeneration(generation)) {
@@ -1938,11 +1939,11 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       return;
     }
     if (!file.name.toLowerCase().endsWith(".xlsx")) {
-      toast.error("Upload the .xlsx learner list downloaded for this batch");
+      toast.error("Upload the Excel list you downloaded for this batch");
       return;
     }
     if (file.size > 10 * 1024 * 1024) {
-      toast.error("Enrollment workbook must not exceed 10 MB");
+      toast.error("The file is too big. It can be up to 10 MB");
       return;
     }
 
@@ -1953,7 +1954,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
 
   async function handleUploadEnrollmentWorkbook(options: { retargetToSelectedBatch?: boolean } = {}) {
     if (!assignBatchId || !bulkEnrollmentFile) {
-      toast.error("Select a batch and completed learner list");
+      toast.error("Choose a batch and the filled Excel list");
       return;
     }
 
@@ -1974,7 +1975,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
         return;
       }
       if (!response.ok) {
-        const parsedError = await parseEnrollmentFileError(response, "Unable to stage the uploaded learner list");
+        const parsedError = await parseEnrollmentFileError(response, "Could not check the uploaded list");
         if (parsedError.canRetarget && parsedError.errorCode === "BATCH_ENROLLMENT_WORKBOOK_MISMATCH") {
           setRetargetPrompt(parsedError.message);
           return;
@@ -1992,11 +1993,11 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       setEnrollmentPagination((current) => ({ ...current, page: 1 }));
       await loadEnrollmentRows(assignBatchId, job.enrollmentJobId, 1, enrollmentPagination.pageSize, "");
       if (isCurrentEnrollmentGeneration(generation)) {
-        toast.success(`${job.validRows} of ${job.totalRows} selected learners are ready to enroll`);
+        toast.success(`${job.validRows} of ${job.totalRows} learners can be added`);
       }
     } catch (error) {
       if (isCurrentEnrollmentGeneration(generation)) {
-        toast.error(error instanceof Error ? error.message : "Unable to stage the uploaded learner list");
+        toast.error(error instanceof Error ? error.message : "Could not check the uploaded list");
       }
     } finally {
       if (isCurrentEnrollmentGeneration(generation)) {
@@ -2007,7 +2008,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
 
   async function handleDownloadDistributeWorkbook() {
     if (distributeBatchIds.length === 0) {
-      toast.error("Select at least one batch to fill");
+      toast.error("Choose at least one batch");
       return;
     }
 
@@ -2026,7 +2027,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       }
       if (!response.ok) {
         throw new ClientApiError(
-          (await parseEnrollmentFileError(response, "Unable to download the learner list")).message,
+          (await parseEnrollmentFileError(response, "Could not download the learner list")).message,
           response.status,
         );
       }
@@ -2044,10 +2045,10 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
-      toast.success(`Downloaded ${eligibleCount} eligible learner${eligibleCount === 1 ? "" : "s"}`);
+      toast.success(`Downloaded ${eligibleCount} learner${eligibleCount === 1 ? "" : "s"}`);
     } catch (error) {
       if (isCurrentEnrollmentGeneration(generation)) {
-        toast.error(error instanceof Error ? error.message : "Unable to download the learner list");
+        toast.error(error instanceof Error ? error.message : "Could not download the learner list");
       }
     } finally {
       if (isCurrentEnrollmentGeneration(generation)) {
@@ -2058,7 +2059,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
 
   async function handleUploadDistributeWorkbook() {
     if (distributeBatchIds.length === 0 || !bulkEnrollmentFile) {
-      toast.error("Select batches and the completed learner list");
+      toast.error("Choose the batches and the filled Excel list");
       return;
     }
 
@@ -2078,7 +2079,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       }
       if (!response.ok) {
         throw new ClientApiError(
-          (await parseEnrollmentFileError(response, "Unable to stage the uploaded learner list")).message,
+          (await parseEnrollmentFileError(response, "Could not check the uploaded list")).message,
           response.status,
         );
       }
@@ -2100,12 +2101,12 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       const staged = payload.data.allocations.reduce((sum, allocation) => sum + (allocation.job?.validRows ?? 0), 0);
       toast.success(
         payload.data.leftoverCount > 0
-          ? `${staged} learners are ready across selected batches. ${payload.data.leftoverCount} got no seat; the list shows who and why.`
-          : `${staged} learners are ready across selected batches`,
+          ? `${staged} learners can be added. ${payload.data.leftoverCount} got no seat. The list shows who and why.`
+          : `${staged} learners can be added`,
       );
     } catch (error) {
       if (isCurrentEnrollmentGeneration(generation)) {
-        toast.error(error instanceof Error ? error.message : "Unable to stage the uploaded learner list");
+        toast.error(error instanceof Error ? error.message : "Could not check the uploaded list");
       }
     } finally {
       if (isCurrentEnrollmentGeneration(generation)) {
@@ -2122,7 +2123,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
         enrollmentJobId: allocation.job!.enrollmentJobId,
       }));
     if (jobs.length === 0) {
-      toast.error("No valid learners are ready to enroll");
+      toast.error("No learner can be added");
       return;
     }
 
@@ -2160,13 +2161,13 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
         return;
       }
       if (result.failed.length === 0) {
-        toast.success(`${committedRows} learner${committedRows === 1 ? "" : "s"} enrolled across ${result.jobs.length} batch${result.jobs.length === 1 ? "" : "es"}`);
+        toast.success(`${committedRows} learner${committedRows === 1 ? "" : "s"} added to ${result.jobs.length} batch${result.jobs.length === 1 ? "" : "es"}`);
       } else if (result.jobs.length > 0) {
         toast.warning(
-          `${result.jobs.length} batch${result.jobs.length === 1 ? "" : "es"} enrolled. ${result.failed.length} failed: ${result.failed.map((item) => item.message).join("; ")}`,
+          `${result.jobs.length} batch${result.jobs.length === 1 ? "" : "es"} filled. ${result.failed.length} failed: ${result.failed.map((item) => item.message).join("; ")}`,
         );
       } else {
-        toast.error(result.failed.map((item) => item.message).join("; ") || "Unable to commit multi-batch enrollment");
+        toast.error(result.failed.map((item) => item.message).join("; ") || "Could not add the learners to the batches");
       }
       if (selectedDistributeJob) {
         const committed = committedById.get(selectedDistributeJob.enrollmentJobId);
@@ -2182,7 +2183,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       }
     } catch (error) {
       if (isCurrentEnrollmentGeneration(generation)) {
-        toastApiProblem(error, "Unable to commit multi-batch enrollment", "enrollment");
+        toastApiProblem(error, "Could not add the learners to the batches", "enrollment");
       }
     } finally {
       if (isCurrentEnrollmentGeneration(generation)) {
@@ -2233,7 +2234,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
         method: "POST",
       });
 
-      toast.success("Batch saved locally. Review details and push to SIDH when ready.");
+      toast.success("Batch saved. Check the details, then press Send to SIDH.");
 
       setBatchForm(createEmptyBatchForm(referenceData?.enums));
       resetSectorCourseSelection();
@@ -2241,7 +2242,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       setBatches((current) => upsertBatchListItem(current, createdBatch));
       await handleViewBatch(createdBatch.batchId, true);
     } catch (error) {
-      toastApiProblem(error, "Unable to create batch", "batch");
+      toastApiProblem(error, "Could not save the batch", "batch");
     } finally {
       setIsSaving(false);
     }
@@ -2251,39 +2252,39 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     const schemeId = selectedSchemeId;
 
     if (!selectedSectorId) {
-      return "Select a sector before choosing a course";
+      return "Choose the sector first";
     }
 
     if (!batchForm.centerId || !batchForm.courseId || !batchForm.startDate || !batchForm.endDate || !batchForm.startTime || !batchForm.endTime) {
-      return "Select a training center, course, start date, and end date before saving the batch";
+      return "Choose the training center, course, start date and end date first";
     }
 
     if (!selectedCourse?.sidhCourseId && !selectedCourse?.courseCode) {
-      return "Selected course is missing a SIDH course ID";
+      return "This course has no SIDH course ID";
     }
 
     if (!selectedCenter?.sidhTcId) {
-      return "Selected training center is missing an approved SIDH TC ID";
+      return "This training center has no SIDH ID (TC ID)";
     }
 
     if (!selectedCenter.verifiedForSidh) {
-      return "Verify the training center before preparing a SIDH batch";
+      return "This training center is not checked yet. Press Mark as checked on the Training Centers page first";
     }
 
     if (!selectedProgram) {
-      return "Selected course is not linked to a program with SIDH payload defaults";
+      return "The program of this course is not set up for SIDH. Correct it in Courses & Setup";
     }
 
     if (!schemeId || !selectedScheme?.sidhSchemeId || !selectedScheme?.sidhSchemeReferenceId) {
-      return "Selected course is not linked to a SIDH-ready scheme with both Scheme ID and Reference ID";
+      return "The scheme of this course has no SIDH scheme ID. Correct it in Courses & Setup";
     }
 
     if (!batchForm.tpId.trim()) {
-      return "Select a SIDH TP ID before saving the batch";
+      return "Choose the training partner ID first";
     }
 
     if (!batchForm.assessmentDate) {
-      return "Set an assessment date before saving the batch";
+      return "Choose the assessment date first";
     }
 
     if (batchForm.endDate && batchForm.assessmentDate < minimumAssessmentDate) {
@@ -2301,7 +2302,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
   function openEditModal(batchId: string) {
     const batch = batches.find((item) => item.batchId === batchId);
     if (batch && !canEditBatch(batch)) {
-      toast.error("This batch can no longer be edited because it is synced or currently pushing to SIDH");
+      toast.error("This batch is on SIDH or being sent there, so it cannot be changed");
       return;
     }
 
@@ -2325,7 +2326,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
           setSectorCourses([]);
         }
       } catch (error) {
-        toastApiProblem(error, "Unable to load batch for editing", "batch");
+        toastApiProblem(error, "Could not open the batch", "batch");
         setShowEditModal(false);
         setEditingBatchId(null);
       }
@@ -2372,14 +2373,14 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
         method: "PATCH",
       });
 
-      toast.success("Batch updated. Push to SIDH when you are ready.");
+      toast.success("Batch saved. Press Send to SIDH when you are ready.");
       setShowEditModal(false);
       setEditingBatchId(null);
       setBatchForm(createEmptyBatchForm(referenceData?.enums));
       setSelectedBatch(updatedBatch);
       setBatches((current) => upsertBatchListItem(current, updatedBatch));
     } catch (error) {
-      toastApiProblem(error, "Unable to update batch", "batch");
+      toastApiProblem(error, "Could not save the batch", "batch");
     } finally {
       setIsSaving(false);
     }
@@ -2409,7 +2410,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     const toastId = `push-${key}`;
     const batch = batchesRef.current.find((item) => item.batchId === batchId);
     const name = batch?.batchName ?? batch?.batchCode ?? "this batch";
-    const working = kind === "batch" ? `Creating ${name} on NSDC_SIDH` : `Enrolling the learners of ${name} on NSDC_SIDH`;
+    const working = kind === "batch" ? `Sending ${name} to SIDH` : `Sending the learners of ${name} to SIDH`;
     let shownStage: PushStage = "sending";
     toast.loading(working, { id: toastId });
 
@@ -2422,13 +2423,13 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
         kind,
         onProgress: (stage, elapsedMs) => {
           if (stage === "retrying") {
-            toast.loading(`${working}: NSDC_SIDH did not answer properly`, {
-              description: "It will be tried again by itself in a moment. You can leave this page.",
+            toast.loading(`${working}: SIDH did not answer`, {
+              description: "It is tried again by itself soon. You can leave this page.",
               id: toastId,
             });
           } else if (stage === "sending" && elapsedMs >= 20_000) {
             toast.loading(working, {
-              description: `NSDC_SIDH is still working on it (${formatPushElapsed(elapsedMs)}). A full batch can take some minutes. You can leave this page.`,
+              description: `SIDH is still working on it (${formatPushElapsed(elapsedMs)}). A full batch can take some minutes. You can leave this page.`,
               id: toastId,
             });
           }
@@ -2446,19 +2447,19 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
 
       if (result.outcome === "done") {
         toast.success(
-          kind === "batch" ? `${name} is on NSDC_SIDH. Batch ID: ${result.status.sidhBatchId}` : `The learners of ${name} are enrolled on NSDC_SIDH`,
+          kind === "batch" ? `${name} is on SIDH. Batch ID: ${result.status.sidhBatchId}` : `The learners of ${name} are on SIDH`,
           { description: undefined, duration: 8000, id: toastId },
         );
       } else if (result.outcome === "stopped") {
         const state = kind === "batch" ? result.status.batchSync : result.status.enrollmentSync;
         const explanation = explainSyncProblem({ area: kind, code: state.lastFailureCode, message: state.lastFailureMessage });
         toast.error(
-          explanation?.title ?? (kind === "batch" ? `${name} was not created on NSDC_SIDH` : `The learners of ${name} were not enrolled on NSDC_SIDH`),
+          explanation?.title ?? (kind === "batch" ? `${name} is not on SIDH` : `The learners of ${name} are not on SIDH`),
           { description: explanation?.fix ?? "Open the batch to see its status.", duration: 15000, id: toastId },
         );
       } else {
-        toast.info(result.outcome === "unreachable" ? "The status of the push could not be loaded" : `${working} is taking longer than usual`, {
-          description: "Nothing is lost: it carries on by itself. Refresh this page later to see how it ended.",
+        toast.info(result.outcome === "unreachable" ? "Could not see how the sending is going" : `${working} is taking longer than usual`, {
+          description: "Nothing is lost. It continues by itself. Refresh this page later.",
           duration: 15000,
           id: toastId,
         });
@@ -2491,10 +2492,10 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     const name = batchesRef.current.find((item) => item.batchId === batchId)?.batchName ?? "this batch";
     const confirmNotOnPortal = () =>
       window.confirm(
-        `NSDC_SIDH may already have "${name}": it gave no clear answer to an earlier push. Pushing again could create the batch twice, and NSDC_SIDH cannot delete batches.\n\n` +
-          "First look for it on the NSDC_SIDH portal.\n" +
-          "• If it is there: press Cancel, then use Link SIDH with its number.\n" +
-          "• If it is not there: press OK to push it again.",
+        `"${name}" may already be on SIDH: SIDH gave no clear answer last time. Sending again could make the batch twice, and it cannot be deleted there.\n\n` +
+          "First look for the batch on the SIDH website.\n" +
+          "• If it is there: press Cancel, then press Enter SIDH ID and type its number.\n" +
+          "• If it is not there: press OK to send it again.",
       );
 
     try {
@@ -2514,7 +2515,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
   async function handlePushToSidh(batchId: string) {
     const batch = batches.find((item) => item.batchId === batchId) ?? selectedBatch;
     if (batch && !canPushBatch(batch) && !canRetryBatchSync(batch)) {
-      toast.error("This batch is already synced or currently pushing to SIDH");
+      toast.error("This batch is already on SIDH or being sent now");
       return;
     }
 
@@ -2527,7 +2528,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       await refreshAfterPushChange(batchId);
       void followPushToSidh("batch", batchId);
     } catch (error) {
-      toastApiProblem(error, "Unable to push batch to SIDH", "batch");
+      toastApiProblem(error, "Could not send the batch to SIDH", "batch");
     } finally {
       setSyncingBatchId(null);
     }
@@ -2541,14 +2542,14 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
         batchSync?: { remoteStatus?: string | null };
         sidhBatchId?: string | null;
       }>(`/api/v1/batches/${batchId}/status`, { method: "POST" });
-      const label = formatSidhLifecycleLabel(status.batchSync?.remoteStatus) ?? "Active on SIDH";
-      toast.success(`SIDH status refreshed: ${label}`);
+      const label = formatSidhLifecycleLabel(status.batchSync?.remoteStatus) ?? "Results not sent yet";
+      toast.success(`Status now: ${label}`);
       await refreshBatches();
       if (selectedBatch?.batchId === batchId) {
         await handleViewBatch(batchId, false);
       }
     } catch (error) {
-      toastApiProblem(error, "Unable to refresh SIDH batch status", "batch");
+      toastApiProblem(error, "Could not refresh the status", "batch");
     } finally {
       setRefreshingStatusBatchId(null);
     }
@@ -2601,7 +2602,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       await refreshBatches();
       await handlePushToSidh(batchId);
     } catch (error) {
-      toastApiProblem(error, "Unable to save batch before push", "batch");
+      toastApiProblem(error, "Could not save the batch", "batch");
     } finally {
       setIsSaving(false);
     }
@@ -2617,14 +2618,14 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       await refreshAfterPushChange(batchId);
       void followPushToSidh("batch", batchId);
     } catch (error) {
-      toastApiProblem(error, "Unable to queue SIDH retry", "batch");
+      toastApiProblem(error, "Could not send again", "batch");
     } finally {
       setSyncingBatchId(null);
     }
   }
 
   async function handleLinkSidhBatch(batchId: string) {
-    const value = window.prompt("Enter the existing SIDH batch ID from Postman/SIDH (e.g. 3873236)");
+    const value = window.prompt("Type the batch ID shown on the SIDH website, for example 3873236");
     if (!value?.trim()) {
       return;
     }
@@ -2636,13 +2637,13 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
         body: JSON.stringify({ sidhBatchId: value.trim() }),
         method: "POST",
       });
-      toast.success(`Batch linked to SIDH batch ID ${value.trim()}`);
+      toast.success(`Saved. This batch is ${value.trim()} on SIDH`);
       await refreshBatches();
       if (selectedBatch?.batchId === batchId) {
         await handleViewBatch(batchId, false);
       }
     } catch (error) {
-      toastApiProblem(error, "Unable to link SIDH batch ID", "batch");
+      toastApiProblem(error, "Could not save the SIDH batch ID", "batch");
     } finally {
       setSyncingBatchId(null);
     }
@@ -2666,7 +2667,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       await refreshAfterPushChange(batchId);
       void followPushToSidh("enrollment", batchId);
     } catch (error) {
-      toastApiProblem(error, "Unable to push enrollments to SIDH", "enrollment");
+      toastApiProblem(error, "Could not send the learners to SIDH", "enrollment");
     } finally {
       setSyncingEnrollmentBatchId(null);
     }
@@ -2674,12 +2675,12 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
 
   async function handleStageEnrollment() {
     if (!assignBatchId) {
-      toast.error("Select a batch before enrolling learners");
+      toast.error("Choose a batch first");
       return;
     }
 
     if (activeSelectedCandidateIds.length === 0) {
-      toast.error("Select at least one eligible learner");
+      toast.error("Tick at least one learner");
       return;
     }
 
@@ -2694,9 +2695,9 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       setEnrollmentRowStatusFilter("");
       setEnrollmentPagination((current) => ({ ...current, page: 1 }));
       await loadEnrollmentRows(assignBatchId, job.enrollmentJobId, 1, enrollmentPagination.pageSize, "");
-      toast.success(`${job.validRows} of ${job.totalRows} selected learners are ready to enroll`);
+      toast.success(`${job.validRows} of ${job.totalRows} learners can be added`);
     } catch (error) {
-      toastApiProblem(error, "Unable to stage batch enrollment", "batch");
+      toastApiProblem(error, "Could not check the learners", "batch");
     } finally {
       setIsAssigningCandidates(false);
     }
@@ -2746,7 +2747,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       );
     } catch (error) {
       if (isCurrentEnrollmentGeneration(generation)) {
-        toastApiProblem(error, "Unable to commit batch enrollment", "enrollment");
+        toastApiProblem(error, "Could not add the learners", "enrollment");
       }
     } finally {
       if (isCurrentEnrollmentGeneration(generation)) {
@@ -2758,17 +2759,17 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
   async function handleDeleteBatch(batchId: string) {
     const batch = batches.find((item) => item.batchId === batchId);
     if (batch && !canEditBatch(batch)) {
-      toast.error("Only unpushed batches can be deleted");
+      toast.error("Only a batch that is not on SIDH can be deleted");
       return;
     }
 
     const uncertain = Boolean(batch && mayBeOnSidh(batch));
     const question = uncertain
-      ? "NSDC_SIDH may already have this batch: it gave no clear answer when it was pushed. If it is there and you delete it here, the app loses track of it.\n\n" +
-        "First look for it on the NSDC_SIDH portal.\n" +
-        "• If it is there: press Cancel, then use Link SIDH with its number.\n" +
-        "• If it is not there: press OK to delete it here, with all of its learner assignments."
-      : "Delete this local batch and all of its learner assignments?";
+      ? "This batch may already be on SIDH: SIDH gave no clear answer. If you delete it here, you can no longer follow it.\n\n" +
+        "First look for the batch on the SIDH website.\n" +
+        "• If it is there: press Cancel, then press Enter SIDH ID and type its number.\n" +
+        "• If it is not there: press OK to delete it. Its learners stay saved."
+      : "Delete this batch? Its learners stay saved.";
     if (!window.confirm(question)) {
       return;
     }
@@ -2787,7 +2788,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       }
       setBatches((current) => removeBatchFromList(current, batchId));
     } catch (error) {
-      toastApiProblem(error, "Unable to delete batch", "batch");
+      toastApiProblem(error, "Could not delete batch", "batch");
     } finally {
       setDeletingBatchId(null);
     }
@@ -2795,11 +2796,11 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
 
   async function handleDeleteAllUnpushedBatches() {
     if (unpushedBatches.length === 0) {
-      toast.error("No unpushed batches to delete");
+      toast.error("There is no batch to delete");
       return;
     }
 
-    if (!window.confirm(`Delete all ${unpushedBatches.length} unpushed batch(es)? This cannot be undone.`)) {
+    if (!window.confirm(`Delete all ${unpushedBatches.length} batches that are not on SIDH? You cannot undo this.`)) {
       return;
     }
 
@@ -2823,11 +2824,11 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     await refreshBatches();
 
     if (deletedCount === unpushedBatches.length) {
-      toast.success(`Deleted ${deletedCount} unpushed batch(es)`);
+      toast.success(`${deletedCount} batches deleted`);
     } else if (deletedCount > 0) {
-      toast.warning(`Deleted ${deletedCount} of ${unpushedBatches.length} unpushed batch(es)`, { description: [...reasons].join("; "), duration: 15000 });
+      toast.warning(`${deletedCount} of ${unpushedBatches.length} batches deleted`, { description: [...reasons].join("; "), duration: 15000 });
     } else {
-      toast.error("Unable to delete unpushed batches", { description: [...reasons].join("; "), duration: 15000 });
+      toast.error("Could not delete the batches", { description: [...reasons].join("; "), duration: 15000 });
     }
   }
 
@@ -2846,7 +2847,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       setBatches((current) => upsertBatchListItem(current, detail));
       toast.success("Learner removed from batch");
     } catch (error) {
-      toastApiProblem(error, "Unable to remove learner from batch", "batch");
+      toastApiProblem(error, "Could not remove learner from batch", "batch");
     } finally {
       setRemovingCandidateId(null);
     }
@@ -2858,11 +2859,11 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       batch?.candidates.filter((candidate) => canRemoveCandidate(batch, candidate)).length ?? 0;
 
     if (removableCount === 0) {
-      toast.error("No removable learners in this batch");
+      toast.error("No learner of this batch can be removed");
       return;
     }
 
-    if (!window.confirm(`Remove ${removableCount} removable learner(s) from this batch?`)) {
+    if (!window.confirm(`Remove ${removableCount} learners from this batch? Learners already on SIDH stay.`)) {
       return;
     }
 
@@ -2874,9 +2875,9 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       });
       setSelectedBatch(detail);
       setBatches((current) => upsertBatchListItem(current, detail));
-      toast.success("Removable learners removed from batch");
+      toast.success("Learners removed from the batch");
     } catch (error) {
-      toastApiProblem(error, "Unable to remove learners from batch", "batch");
+      toastApiProblem(error, "Could not remove learners from batch", "batch");
     } finally {
       setIsRemovingAllCandidates(false);
     }
@@ -2901,7 +2902,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     try {
       await downloadBatchList();
     } catch (error) {
-      toastApiProblem(error, "Unable to download the batch list", "batch");
+      toastApiProblem(error, "Could not download the batch list", "batch");
     } finally {
       setIsExportingBatches(false);
     }
@@ -2909,7 +2910,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
 
   function getSyncLabel(batch: BatchListItem) {
     if (hasIncompleteSidhLink(batch)) {
-      return "missing sidh id";
+      return "SIDH ID missing";
     }
     return getEffectiveSyncStatus(batch);
   }
@@ -2931,16 +2932,16 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
             id="batchName"
             value={batchForm.batchName}
             onChange={(event) => updateBatchForm({ batchName: event.target.value })}
-            placeholder={selectedCourse ? `${selectedCourse.courseName} ${batchForm.startDate || "YYYY-MM-DD"}` : "Batch display name"}
+            placeholder={selectedCourse ? `${selectedCourse.courseName} ${batchForm.startDate || "YYYY-MM-DD"}` : "Name of the batch"}
           />
         </div>
         <div className="space-y-2">
           <Label htmlFor="centerId">Training center</Label>
           <FieldSelect id="centerId" value={batchForm.centerId} onChange={(value) => updateBatchForm({ centerId: value })}>
-            <option value="">{(referenceData?.trainingCenters.length ?? 0) > 0 ? "Select center" : "No centers available"}</option>
+            <option value="">{(referenceData?.trainingCenters.length ?? 0) > 0 ? "Choose the center" : "No center found"}</option>
             {(referenceData?.trainingCenters ?? []).map((center) => (
               <option key={center.centerId} value={center.centerId}>
-                {center.centerName} ({center.centerCode}){center.sidhTcId ? ` · TC Id: ${center.sidhTcId}` : ""}
+                {center.centerName} ({center.centerCode}){center.sidhTcId ? ` · TC ID: ${center.sidhTcId}` : ""}
               </option>
             ))}
           </FieldSelect>
@@ -2956,7 +2957,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
               void loadCoursesForSector(value);
             }}
           >
-            <option value="">{(referenceData?.sectors.length ?? 0) > 0 ? "Select sector" : "No sectors available"}</option>
+            <option value="">{(referenceData?.sectors.length ?? 0) > 0 ? "Choose the sector" : "No sector found"}</option>
             {(referenceData?.sectors ?? []).map((sector) => (
               <option key={sector.sectorId} value={sector.sectorId}>
                 {sector.name}
@@ -2966,7 +2967,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
           </FieldSelect>
         </div>
         <div className="space-y-2">
-          <Label htmlFor="courseId">Approved course</Label>
+          <Label htmlFor="courseId">Course</Label>
           <FieldSelect
             id="courseId"
             value={batchForm.courseId}
@@ -2998,12 +2999,12 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
           >
             <option value="">
               {!selectedSectorId
-                ? "Select a sector first"
+                ? "Choose the sector first"
                 : isLoadingSectorCourses
                   ? "Loading courses…"
                   : sectorCourses.length > 0
-                    ? "Select course"
-                    : "No approved courses in this sector"}
+                    ? "Choose the course"
+                    : "This sector has no course"}
             </option>
             {sectorCourses.map((course) => (
               <option key={course.courseId} value={course.courseId}>
@@ -3012,8 +3013,8 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
             ))}
           </FieldSelect>
         </div>
-        <ReadOnlyField label="NSDC_SIDH course ID" value={selectedCourse?.sidhCourseId || selectedCourse?.courseCode || ""} />
-        <ReadOnlyField label="Training center ID" value={selectedCenter?.sidhTcId ?? ""} />
+        <ReadOnlyField label="Course ID on SIDH" value={selectedCourse?.sidhCourseId || selectedCourse?.courseCode || ""} />
+        <ReadOnlyField label="Center ID on SIDH" value={selectedCenter?.sidhTcId ?? ""} />
         <div className="space-y-2">
           <Label htmlFor="startDate">Start date</Label>
           <Input
@@ -3063,7 +3064,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
           <Input id="endTime" type="time" value={batchForm.endTime} onChange={(event) => updateBatchForm({ endTime: event.target.value })} />
         </div>
         <div className="space-y-2">
-          <Label htmlFor="size">Batch size</Label>
+          <Label htmlFor="size">Number of learners</Label>
           <Input
             id="size"
             min={1}
@@ -3074,11 +3075,11 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
             placeholder={String(DEFAULT_BATCH_SIZE)}
           />
           <p className="text-xs text-slate-500">
-            Upload exactly this many learners (1–{MAX_BATCH_SIZE}). SIDH enrolls all of them in one request.
+            The batch must have exactly this many learners (1–{MAX_BATCH_SIZE}). SIDH takes them all together.
           </p>
           {Number(batchForm.size) > LARGEST_SIZE_ACCEPTED_BY_SIDH && Number(batchForm.size) <= MAX_BATCH_SIZE ? (
             <p className="text-xs text-amber-700">
-              SIDH has accepted at most {LARGEST_SIZE_ACCEPTED_BY_SIDH} learners in one batch so far, and a batch cannot be deleted there. Go up in steps: try 150 first, then 300.
+              Until now SIDH has taken at most {LARGEST_SIZE_ACCEPTED_BY_SIDH} learners in one batch, and a batch cannot be deleted there. Go up slowly: try 150 first, then 300.
             </p>
           ) : null}
         </div>
@@ -3105,15 +3106,15 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
           />
           {minimumAssessmentDate ? (
             <p className="text-xs text-slate-500">
-              Defaults to the next day after the batch end date. You can choose a later date, but not earlier than{" "}
+              This is the day after the batch ends. You can choose a later day, but not before{" "}
               {minimumAssessmentDate}.
             </p>
           ) : (
-            <p className="text-xs text-slate-500">Set the batch end date first to configure the assessment date.</p>
+            <p className="text-xs text-slate-500">Choose the end date of the batch first.</p>
           )}
         </div>
         <div className="space-y-2">
-          <Label htmlFor="trainingHoursPerDay">Training hours / day</Label>
+          <Label htmlFor="trainingHoursPerDay">Training hours per day</Label>
           <Input
             id="trainingHoursPerDay"
             min={1}
@@ -3133,12 +3134,12 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
             value={batchForm.fee}
             onChange={(event) => updateBatchForm({ fee: event.target.value })}
           />
-          <p className="text-xs text-slate-500">Sent to NSDC_SIDH with the batch and cannot be changed after the push.</p>
+          <p className="text-xs text-slate-500">This cannot be changed after the batch is sent to SIDH.</p>
         </div>
         <div className="space-y-2">
           <Label htmlFor="tpId">Training partner ID</Label>
           <FieldSelect id="tpId" value={batchForm.tpId} onChange={(value) => updateBatchForm({ tpId: value })}>
-            <option value="">Select TP ID</option>
+            <option value="">Choose</option>
             {[...new Set([referenceData?.sidhBatchContext?.tpId, batchForm.tpId].filter(Boolean))].map((tpId) => (
               <option key={tpId} value={tpId}>
                 {tpId}
@@ -3149,11 +3150,11 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       </div>
 
       <div className="mt-6 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
-        <h3 className="text-sm font-semibold text-slate-900">SIDH batch parameters</h3>
-        <p className="mt-1 text-xs text-slate-500">These values are sent to the NSDC_SIDH portal when you push the batch.</p>
+        <h3 className="text-sm font-semibold text-slate-900">Details for SIDH</h3>
+        <p className="mt-1 text-xs text-slate-500">These details go to SIDH with the batch. Usually you do not need to change them.</p>
         <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <div className="space-y-2">
-            <Label htmlFor="assessmentMode">Assessment mode</Label>
+            <Label htmlFor="assessmentMode">Who does the assessment</Label>
             <FieldSelect id="assessmentMode" value={batchForm.assessmentMode} onChange={(value) => updateBatchForm({ assessmentMode: value })}>
               {sidhFieldOptionLabels.assessmentMode.map((option) => (
                 <option key={option} value={option}>
@@ -3163,9 +3164,8 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
             </FieldSelect>
             {expectedAssessmentMode && batchForm.assessmentMode !== expectedAssessmentMode ? (
               <p role="alert" className="text-xs font-medium text-rose-700">
-                {expectedAssessmentSource} &quot;{expectedAssessmentMode}&quot;. The mode is chosen when the course is created on
-                NSDC_SIDH, and a batch sent with a different one is rejected. If the course really is &quot;{batchForm.assessmentMode}
-                &quot; on NSDC_SIDH, set that on the course in Master data.{" "}
+                {expectedAssessmentSource} &quot;{expectedAssessmentMode}&quot;. This is decided when the course is made on SIDH, and SIDH refuses a batch with a different one. If the course really is &quot;{batchForm.assessmentMode}
+                &quot; on SIDH, change it on the course in Courses & Setup.{" "}
                 <button
                   type="button"
                   className="underline"
@@ -3176,7 +3176,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
               </p>
             ) : expectedAssessmentMode ? (
               <p className="text-xs text-slate-500">
-                {expectedAssessmentSource} &quot;{expectedAssessmentMode}&quot;, as chosen when it was created on NSDC_SIDH.
+                {expectedAssessmentSource} &quot;{expectedAssessmentMode}&quot;, as on SIDH.
               </p>
             ) : null}
           </div>
@@ -3191,7 +3191,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
             </FieldSelect>
           </div>
           <div className="space-y-2">
-            <Label htmlFor="categoryType">Category type</Label>
+            <Label htmlFor="categoryType">Category</Label>
             <FieldSelect id="categoryType" value={batchForm.categoryType} onChange={(value) => updateBatchForm({ categoryType: value })}>
               {sidhFieldOptionLabels.categoryType.map((option) => (
                 <option key={option} value={option}>
@@ -3201,7 +3201,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
             </FieldSelect>
           </div>
           <div className="space-y-2">
-            <Label htmlFor="feePaidBy">Fee paid by</Label>
+            <Label htmlFor="feePaidBy">Who pays the fee</Label>
             <FieldSelect id="feePaidBy" value={batchForm.feePaidBy} onChange={(value) => updateBatchForm({ feePaidBy: value })}>
               {sidhFieldOptionLabels.feePaidBy.map((option) => (
                 <option key={option} value={option}>
@@ -3211,7 +3211,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
             </FieldSelect>
           </div>
           <div className="space-y-2 lg:col-span-2">
-            <Label htmlFor="createdSource">Created source</Label>
+            <Label htmlFor="createdSource">Created by</Label>
             <FieldSelect id="createdSource" value={batchForm.createdSource} onChange={(value) => updateBatchForm({ createdSource: value })}>
               {sidhFieldOptionLabels.createdSource.map((option) => (
                 <option key={option} value={option}>
@@ -3224,7 +3224,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
       </div>
       {sidhPayloadPreview ? (
         <details className="mt-4 rounded-xl border border-slate-200 bg-slate-50">
-          <summary className="cursor-pointer px-4 py-3 text-sm font-medium text-slate-700">Preview NSDC_SIDH portal payload</summary>
+          <summary className="cursor-pointer px-4 py-3 text-sm font-medium text-slate-700">See what will be sent to SIDH</summary>
           <div className="border-t border-slate-200 p-4">
             <SidhPayloadPreview payload={sidhPayloadPreview} />
           </div>
@@ -3237,7 +3237,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
     <div className="flex flex-1 flex-col gap-5 bg-slate-100 px-4 py-4 md:gap-6 md:px-8 md:py-8">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-sky-600">Operations</p>
+          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-sky-600">Daily work</p>
           <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">{content.heading}</h1>
           <p className="mt-1 max-w-2xl text-sm text-slate-600">{content.description}</p>
         </div>
@@ -3258,7 +3258,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
             className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:border-sky-300 disabled:opacity-60 sm:w-auto"
           >
             {isExportingBatches ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconDownload className="h-4 w-4" />}
-            Download all (Excel)
+            Download Excel
           </button>
           <button
             type="button"
@@ -3266,7 +3266,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
             className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:border-sky-300 sm:w-auto"
           >
             <IconUserPlus className="h-4 w-4" />
-            Enroll learners
+            Add learners
           </button>
           <button
             type="button"
@@ -3274,26 +3274,26 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
             className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-sm font-semibold text-white hover:bg-slate-800 sm:w-auto"
           >
             <IconPlus className="h-4 w-4" />
-            Create batch
+            New batch
           </button>
         </div>
       </div>
 
       <section className="rounded-3xl border border-sky-100 bg-sky-50/70 px-4 py-4 text-sm text-sky-950 sm:px-5">
-        <p className="font-medium">SIDH batch workflow</p>
+        <p className="font-medium">How it works</p>
         <ol className="mt-2 list-decimal space-y-1 pl-5 text-xs sm:text-sm">
-          <li>Create and save the batch locally.</li>
-          <li>Review or edit the batch details and SIDH payload preview.</li>
-          <li>Push the batch to SIDH and store the returned NSDC_SIDH batch ID.</li>
-          <li>Enroll learners after the batch is synced.</li>
+          <li>Press New batch, fill in the details and save.</li>
+          <li>Open the batch and check the details.</li>
+          <li>Press Send to SIDH. The batch gets its SIDH batch ID.</li>
+          <li>Press Add learners. When the batch is full, the learners go to SIDH by themselves.</li>
         </ol>
       </section>
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard active={activeListFilterCount === 0} icon={<IconStack2 className="h-5 w-5" />} label="All batches" value={batchStats.total} onClick={() => applySyncFilter("")} />
-        <StatCard active={syncFilter === "synced"} icon={<IconCalendar className="h-5 w-5" />} label="Synced" value={batchStats.synced} onClick={() => applySyncFilter("synced")} />
-        <StatCard active={syncFilter === "pending"} icon={<IconLoader2 className="h-5 w-5" />} label="Pending sync" value={batchStats.pending} onClick={() => applySyncFilter("pending")} />
-        <StatCard active={syncFilter === "attention"} icon={<IconRotateClockwise className="h-5 w-5" />} label="Needs attention" value={batchStats.attention} onClick={() => applySyncFilter("attention")} />
+        <StatCard active={syncFilter === "synced"} icon={<IconCalendar className="h-5 w-5" />} label="On SIDH" value={batchStats.synced} onClick={() => applySyncFilter("synced")} />
+        <StatCard active={syncFilter === "pending"} icon={<IconLoader2 className="h-5 w-5" />} label="Not on SIDH yet" value={batchStats.pending} onClick={() => applySyncFilter("pending")} />
+        <StatCard active={syncFilter === "attention"} icon={<IconRotateClockwise className="h-5 w-5" />} label="Has a problem" value={batchStats.attention} onClick={() => applySyncFilter("attention")} />
       </div>
 
       <section
@@ -3305,8 +3305,8 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
         <div className="border-b border-slate-100 px-4 py-4 sm:px-5">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div>
-              <h2 className="text-sm font-semibold text-slate-900">Saved batches</h2>
-              <p className="text-xs text-slate-500">View details, edit before push, push to SIDH, or enroll learners.</p>
+              <h2 className="text-sm font-semibold text-slate-900">Your batches</h2>
+              <p className="text-xs text-slate-500">Look at a batch, change it, send it to SIDH or add learners.</p>
             </div>
             {unpushedBatches.length > 0 ? (
               <button
@@ -3316,7 +3316,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                 className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-60 sm:w-auto"
               >
                 {isDeletingAllUnpushed ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconTrash className="h-4 w-4" />}
-                Delete all unpushed ({unpushedBatches.length})
+                Delete all not on SIDH ({unpushedBatches.length})
               </button>
             ) : null}
           </div>
@@ -3338,7 +3338,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
               onChange={(event) => updateListFilters({ status: event.target.value })}
               className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none focus:border-sky-300"
             >
-              <option value="">All batch statuses</option>
+              <option value="">Any batch status</option>
               {Object.entries(BATCH_STATUS_LABELS).map(([value, label]) => (
                 <option key={value} value={value}>
                   {label}
@@ -3346,15 +3346,15 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
               ))}
             </select>
             <select
-              aria-label="Learner enrollment on the NSDC_SIDH portal"
+              aria-label="Are the learners on SIDH?"
               value={listFilters.enrollmentStatus}
               onChange={(event) => updateListFilters({ enrollmentStatus: event.target.value as BatchEnrollmentStatus | "" })}
               className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none focus:border-sky-300"
             >
-              <option value="">Any learner enrollment</option>
+              <option value="">Learners: any</option>
               {BATCH_ENROLLMENT_STATUSES.map((status) => (
                 <option key={status} value={status}>
-                  Has learners: {BATCH_ENROLLMENT_STATUS_LABELS[status]}
+                  Learners: {BATCH_ENROLLMENT_STATUS_LABELS[status]}
                 </option>
               ))}
             </select>
@@ -3387,7 +3387,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
 
         {filteredBatches.length === 0 ? (
           <div className="px-4 py-16 text-center text-sm text-slate-500 sm:px-5">
-            {batches.length === 0 ? "No batches yet. Create your first batch to get started." : "No batches match this filter."}
+            {batches.length === 0 ? "No batches yet. Press New batch to make the first one." : "No batch found. Change the filters."}
           </div>
         ) : (
           <>
@@ -3398,10 +3398,10 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     <th className="min-w-[10rem] px-4 py-3">Batch</th>
                     <th className="min-w-[9rem] px-4 py-3">Course</th>
                     <th className="min-w-[7rem] px-4 py-3">SIDH batch ID</th>
-                    <th className="min-w-[6.5rem] px-4 py-3">Schedule</th>
-                    <th className="min-w-[4rem] px-4 py-3">Size</th>
-                    <th className="min-w-[6rem] px-4 py-3">Sync</th>
-                    <th className="min-w-[12rem] px-4 py-3 text-right">Actions</th>
+                    <th className="min-w-[6.5rem] px-4 py-3">Dates</th>
+                    <th className="min-w-[4rem] px-4 py-3">Learners</th>
+                    <th className="min-w-[6rem] px-4 py-3">Status</th>
+                    <th className="min-w-[12rem] px-4 py-3 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -3418,7 +3418,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                         </td>
                         <td className="min-w-0 px-4 py-3">
                           <p className="truncate text-slate-700" title={courseName ?? undefined}>{courseName ?? "—"}</p>
-                          {courseExpired ? <p className="truncate text-[11px] text-slate-400">Course validity expired</p> : null}
+                          {courseExpired ? <p className="truncate text-[11px] text-slate-400">The course has ended on SIDH</p> : null}
                         </td>
                         <td className="px-4 py-3">
                           {batch.sidhBatchId ? (
@@ -3429,7 +3429,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                               <SidhLifecycleBadge remoteStatus={batch.syncState.batchSync.remoteStatus} />
                             </div>
                           ) : (
-                            <span className="text-xs text-slate-400">Not pushed</span>
+                            <span className="text-xs text-slate-400">Not sent yet</span>
                           )}
                         </td>
                         <td className="px-4 py-3 text-xs text-slate-600">
@@ -3461,13 +3461,13 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                               <BatchActionButton
                                 disabled={syncingBatchId === batch.batchId}
                                 icon={syncingBatchId === batch.batchId ? <IconLoader2 className="h-3.5 w-3.5 animate-spin" /> : <IconCloudUpload className="h-3.5 w-3.5" />}
-                                label="Push"
+                                label="Send to SIDH"
                                 onClick={() => void handlePushToSidh(batch.batchId)}
                                 tone="primary"
                               />
                             ) : null}
                             {batch.sidhBatchId && !getClosedToLearnersReason(batch) ? (
-                              <BatchActionButton icon={<IconUserPlus className="h-3.5 w-3.5" />} label="Enroll" onClick={() => openAssignModal(batch.batchId)} />
+                              <BatchActionButton icon={<IconUserPlus className="h-3.5 w-3.5" />} label="Add learners" onClick={() => openAssignModal(batch.batchId)} />
                             ) : null}
                             {batch.sidhBatchId ? (
                               <BatchActionButton
@@ -3481,7 +3481,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                               <BatchActionButton
                                 disabled={syncingBatchId === batch.batchId}
                                 icon={syncingBatchId === batch.batchId ? <IconLoader2 className="h-3.5 w-3.5 animate-spin" /> : <IconRotateClockwise className="h-3.5 w-3.5" />}
-                                label="Retry"
+                                label="Send again"
                                 onClick={() => void handleRetrySync(batch.batchId)}
                               />
                             ) : null}
@@ -3489,7 +3489,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                               <BatchActionButton
                                 disabled={syncingBatchId === batch.batchId}
                                 icon={<IconLink className="h-3.5 w-3.5" />}
-                                label="Link SIDH"
+                                label="Enter SIDH ID"
                                 onClick={() => void handleLinkSidhBatch(batch.batchId)}
                               />
                             ) : null}
@@ -3521,14 +3521,14 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                         <p className="truncate font-medium text-slate-900">{batch.batchName ?? batch.batchCode}</p>
                         <p className="truncate text-xs text-slate-500">
                           {courseName ?? "—"}
-                          {isBatchCourseExpired(batch) ? " · course validity expired" : ""}
+                          {isBatchCourseExpired(batch) ? " · the course has ended on SIDH" : ""}
                         </p>
                       </div>
                       <StatusBadge tone={getSyncTone(batch)} value={getSyncLabel(batch)} />
                     </div>
                     <p className="mt-1 text-xs text-slate-500">
                       {formatDate(batch.startDate)} – {formatDate(batch.endDate)} · {batch.candidateCount} learners ·{" "}
-                      {batch.sidhBatchId ? `SIDH ${batch.sidhBatchId}` : "Not pushed"}
+                      {batch.sidhBatchId ? `SIDH ${batch.sidhBatchId}` : "Not sent yet"}
                     </p>
                     {batch.sidhBatchId || describeEnrollmentProgress(batch) ? (
                       <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -3548,13 +3548,13 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                         <BatchActionButton
                           disabled={syncingBatchId === batch.batchId}
                           icon={syncingBatchId === batch.batchId ? <IconLoader2 className="h-3.5 w-3.5 animate-spin" /> : <IconCloudUpload className="h-3.5 w-3.5" />}
-                          label="Push"
+                          label="Send to SIDH"
                           onClick={() => void handlePushToSidh(batch.batchId)}
                           tone="primary"
                         />
                       ) : null}
                       {batch.sidhBatchId && !getClosedToLearnersReason(batch) ? (
-                        <BatchActionButton icon={<IconUserPlus className="h-3.5 w-3.5" />} label="Enroll" onClick={() => openAssignModal(batch.batchId)} />
+                        <BatchActionButton icon={<IconUserPlus className="h-3.5 w-3.5" />} label="Add learners" onClick={() => openAssignModal(batch.batchId)} />
                       ) : null}
                       {batch.sidhBatchId ? (
                         <BatchActionButton
@@ -3568,7 +3568,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                         <BatchActionButton
                           disabled={syncingBatchId === batch.batchId}
                           icon={syncingBatchId === batch.batchId ? <IconLoader2 className="h-3.5 w-3.5 animate-spin" /> : <IconRotateClockwise className="h-3.5 w-3.5" />}
-                          label="Retry"
+                          label="Send again"
                           onClick={() => void handleRetrySync(batch.batchId)}
                         />
                       ) : null}
@@ -3576,7 +3576,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                         <BatchActionButton
                           disabled={syncingBatchId === batch.batchId}
                           icon={<IconLink className="h-3.5 w-3.5" />}
-                          label="Link SIDH"
+                          label="Enter SIDH ID"
                           onClick={() => void handleLinkSidhBatch(batch.batchId)}
                         />
                       ) : null}
@@ -3602,8 +3602,8 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
         <BatchModal
           icon={<IconPlus className="h-5 w-5 text-sky-600" />}
           iconBg="bg-sky-50"
-          title="Create batch"
-          subtitle="Save locally first, review the SIDH payload, then push when ready."
+          title="New batch"
+          subtitle="Fill in the details and save. You can check everything before you send it to SIDH."
           onClose={() => {
             resetSectorCourseSelection();
             setShowCreateModal(false);
@@ -3629,7 +3629,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
               className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60 sm:w-auto"
             >
               {isSaving ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconPlus className="h-4 w-4" />}
-              Save locally
+              Save batch
             </button>
           </div>
         </BatchModal>
@@ -3640,7 +3640,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
           icon={<IconEdit className="h-5 w-5 text-sky-600" />}
           iconBg="bg-sky-50"
           title="Edit batch"
-          subtitle="Update batch details and SIDH parameters before pushing to the NSDC_SIDH portal."
+          subtitle="Change the details before you send the batch to SIDH."
           onClose={() => {
             setShowEditModal(false);
             setEditingBatchId(null);
@@ -3679,7 +3679,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
               className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60 sm:w-auto"
             >
               {syncingBatchId === editingBatchId ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconCloudUpload className="h-4 w-4" />}
-              Save & push to SIDH
+              Save and send to SIDH
             </button>
           </div>
         </BatchModal>
@@ -3708,11 +3708,10 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                 </>
               ) : hasIncompleteSidhLink(selectedBatch) ? (
                 <p className="mt-1 text-sm text-amber-700">
-                  Sync marked complete but no SIDH batch ID was saved. Use <span className="font-semibold">Link SIDH ID</span> and
-                  enter the ID from Postman (e.g. 3873236).
+                  The batch was sent, but its SIDH batch ID is missing. Press <span className="font-semibold">Enter SIDH ID</span> and type the ID shown on the SIDH website, for example 3873236.
                 </p>
               ) : (
-                <p className="mt-1 text-sm text-amber-700">Not pushed yet. Edit the batch and push to SIDH to receive the NSDC_SIDH batch ID.</p>
+                <p className="mt-1 text-sm text-amber-700">Not sent yet. Press Send to SIDH to get the SIDH batch ID.</p>
               )}
             </div>
             <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
@@ -3732,7 +3731,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                   <BatchActionButton
                     disabled={syncingBatchId === selectedBatch.batchId}
                     icon={syncingBatchId === selectedBatch.batchId ? <IconLoader2 className="h-3.5 w-3.5 animate-spin" /> : <IconCloudUpload className="h-3.5 w-3.5" />}
-                    label="Push to SIDH"
+                    label="Send to SIDH"
                     onClick={() => void handlePushToSidh(selectedBatch.batchId)}
                     tone="primary"
                   />
@@ -3740,7 +3739,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                 {selectedBatch.sidhBatchId && !getClosedToLearnersReason(selectedBatch) ? (
                   <BatchActionButton
                     icon={<IconUserPlus className="h-3.5 w-3.5" />}
-                    label="Enroll learners"
+                    label="Add learners"
                     onClick={() => {
                       setShowDetailModal(false);
                       openAssignModal(selectedBatch.batchId);
@@ -3752,7 +3751,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                   <BatchActionButton
                     disabled={syncingEnrollmentBatchId === selectedBatch.batchId}
                     icon={syncingEnrollmentBatchId === selectedBatch.batchId ? <IconLoader2 className="h-3.5 w-3.5 animate-spin" /> : <IconCloudUpload className="h-3.5 w-3.5" />}
-                    label="Push enrollments to SIDH"
+                    label="Send learners to SIDH"
                     onClick={() => void handleRetryEnrollment(selectedBatch.batchId)}
                     tone="primary"
                   />
@@ -3769,7 +3768,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                   <BatchActionButton
                     disabled={syncingBatchId === selectedBatch.batchId}
                     icon={syncingBatchId === selectedBatch.batchId ? <IconLoader2 className="h-3.5 w-3.5 animate-spin" /> : <IconRotateClockwise className="h-3.5 w-3.5" />}
-                    label="Retry push"
+                    label="Send again"
                     onClick={() => void handleRetrySync(selectedBatch.batchId)}
                   />
                 ) : null}
@@ -3777,7 +3776,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                   <BatchActionButton
                     disabled={syncingBatchId === selectedBatch.batchId}
                     icon={<IconLink className="h-3.5 w-3.5" />}
-                    label="Link SIDH ID"
+                    label="Enter SIDH ID"
                     onClick={() => void handleLinkSidhBatch(selectedBatch.batchId)}
                   />
                 ) : null}
@@ -3795,17 +3794,16 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
           </div>
           {selectedSharedSidhIds.length > 0 ? (
             <div role="alert" className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-sm text-rose-900">
-              <p className="font-semibold">Two learners in this batch have the same NSDC_SIDH ID</p>
+              <p className="font-semibold">Two learners in this batch have the same SIDH ID</p>
               <p className="mt-1 text-slate-700">{describeSharedSidhIdsInBatch(selectedSharedSidhIds, selectedBatch.batchSize)}</p>
               <p className="mt-1 text-xs text-slate-500">
-                The learners are marked below. Use Remove on the extra row and add another learner so the batch is full again. If they
-                really are two different people, ask the NSDC_SIDH helpdesk to give the second person their own ID.
+                They are marked below. Press Remove on one of them and add another learner. If they really are two different people, ask the SIDH helpdesk to give the second person a new ID.
               </p>
             </div>
           ) : null}
           {selectedBatch.syncState.batchSync.lastFailureMessage || selectedBatch.syncState.batchSync.lastFailureCode ? (
             <div className="mb-4">
-              <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Batch push to NSDC_SIDH</p>
+              <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Batch on SIDH</p>
               <SyncProblemNotice
                 area="batch"
                 code={selectedBatch.syncState.batchSync.lastFailureCode}
@@ -3815,7 +3813,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
           ) : null}
           {selectedBatch.syncState.enrollmentSync.lastFailureMessage || selectedBatch.syncState.enrollmentSync.lastFailureCode ? (
             <div className="mb-4">
-              <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Learner enrollment on NSDC_SIDH</p>
+              <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Learners on SIDH</p>
               <SyncProblemNotice
                 area="enrollment"
                 code={selectedBatch.syncState.enrollmentSync.lastFailureCode}
@@ -3824,7 +3822,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
             </div>
           ) : null}
           {selectedBatch.candidates.length === 0 ? (
-            <p className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">No learners enrolled yet.</p>
+            <p className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">No learners in this batch yet.</p>
           ) : (
             <>
               {removableCandidates.length > 0 ? (
@@ -3836,7 +3834,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-60"
                   >
                     {isRemovingAllCandidates ? <IconLoader2 className="h-3.5 w-3.5 animate-spin" /> : <IconTrash className="h-3.5 w-3.5" />}
-                    Delete all removable ({removableCandidates.length})
+                    Remove all not on SIDH ({removableCandidates.length})
                   </button>
                 </div>
               ) : null}
@@ -3846,9 +3844,9 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     <tr className="border-b border-slate-100 bg-slate-50 text-left text-[10px] font-bold uppercase tracking-wider text-slate-500">
                       <th className="px-3 py-2">Learner</th>
                       <th className="px-3 py-2">Mobile</th>
-                      <th className="px-3 py-2">NSDC_SIDH ID</th>
-                      <th className="px-3 py-2">Enrollment</th>
-                      <th className="px-3 py-2 text-right">Actions</th>
+                      <th className="px-3 py-2">SIDH ID</th>
+                      <th className="px-3 py-2">Status</th>
+                      <th className="px-3 py-2 text-right">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -3897,7 +3895,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                             </div>
                           ) : (
                             <p className="text-right text-xs text-slate-400">
-                              {isEnrolledOnSidh(candidate) ? "Enrolled in SIDH" : "Being sent to SIDH"}
+                              {isEnrolledOnSidh(candidate) ? "Cannot be removed" : "Being sent to SIDH"}
                             </p>
                           )}
                         </td>
@@ -3916,8 +3914,8 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
         <BatchModal
           icon={<IconUsers className="h-5 w-5 text-sky-600" />}
           iconBg="bg-sky-50"
-          title="Enroll learners"
-          subtitle="Choose learners manually, upload one batch list, or fill many same-center batches from one Excel file."
+          title="Add learners"
+          subtitle="Tick learners, upload an Excel list for one batch, or fill many batches from one Excel file."
           onClose={() => {
             beginEnrollmentRequestScope();
             resetEnrollmentLoadingFlags();
@@ -3929,9 +3927,9 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
             <div className="inline-flex flex-wrap rounded-xl border border-slate-200 bg-slate-50 p-1">
               {(
                 [
-                  { label: "Manual selection", mode: "manual" },
-                  { label: "Bulk upload", mode: "bulk" },
-                  { label: "Fill multiple batches", mode: "distribute" },
+                  { label: "Tick learners", mode: "manual" },
+                  { label: "Excel for one batch", mode: "bulk" },
+                  { label: "Excel for many batches", mode: "distribute" },
                 ] as const
               ).map((item) => (
                 <button
@@ -3968,7 +3966,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                       resetStagedEnrollment();
                     }}
                   >
-                    <option value="">Select course</option>
+                    <option value="">Choose the course</option>
                     {bulkCourseOptions.map((course) => (
                       <option key={course.courseId} value={course.courseId}>
                         {formatCourseOptionLabel(course)}
@@ -3992,7 +3990,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     }}
                     disabled={!bulkCourseId}
                   >
-                    <option value="">{bulkCourseId ? "Select training center" : "Select course first"}</option>
+                    <option value="">{bulkCourseId ? "Choose the training center" : "Choose the course first"}</option>
                     {distributeCenterIds.map((centerId) => (
                       <option key={centerId} value={centerId}>
                         {centerMap.get(centerId)?.centerName ?? centerId}
@@ -4009,7 +4007,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     onChange={selectEnrollmentBatch}
                     disabled={enrollmentMode === "bulk" && !bulkCourseId}
                   >
-                    <option value="">{enrollmentMode === "bulk" && !bulkCourseId ? "Select course first" : "Select batch"}</option>
+                    <option value="">{enrollmentMode === "bulk" && !bulkCourseId ? "Choose the course first" : "Choose the batch"}</option>
                     {(enrollmentMode === "bulk" ? bulkCourseBatches : batches).map((batch) => (
                       <option key={batch.batchId} value={batch.batchId} disabled={Boolean(getClosedToLearnersReason(batch))}>
                         {formatBatchOptionLabel(batch)}
@@ -4026,7 +4024,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                   className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 text-sm font-semibold text-white disabled:opacity-60 sm:w-auto"
                 >
                   {isAssigningCandidates ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconUserPlus className="h-4 w-4" />}
-                  Stage {activeSelectedCandidateIds.length > 0 ? activeSelectedCandidateIds.length : ""} selected
+                  Check {activeSelectedCandidateIds.length > 0 ? activeSelectedCandidateIds.length : ""} ticked
                 </button>
               ) : null}
               {enrollmentMode === "distribute" && distributePreview ? (
@@ -4037,7 +4035,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                   className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 text-sm font-semibold text-emerald-700 disabled:opacity-60 sm:w-auto"
                 >
                   {isCommittingEnrollment ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconCircleCheck className="h-4 w-4" />}
-                  Enroll {distributeReadyCount} ready
+                  Add {distributeReadyCount} learners
                 </button>
               ) : enrollmentMode !== "distribute" && currentEnrollmentJob ? (
                 <button
@@ -4047,7 +4045,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                   className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 text-sm font-semibold text-emerald-700 disabled:opacity-60 sm:w-auto"
                 >
                   {isCommittingEnrollment ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconCircleCheck className="h-4 w-4" />}
-                  Enroll {currentEnrollmentJob.validRows} ready
+                  Add {currentEnrollmentJob.validRows} learners
                 </button>
               ) : null}
             </div>
@@ -4069,11 +4067,11 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                   <p className="mt-0.5 font-semibold text-slate-900">{centerMap.get(assignBatch.centerId)?.centerName ?? assignBatch.centerId}</p>
                 </div>
                 <div>
-                  <p className="text-xs font-medium text-slate-500">Schedule</p>
+                  <p className="text-xs font-medium text-slate-500">Dates</p>
                   <p className="mt-0.5 font-semibold text-slate-900">{formatDate(assignBatch.startDate)} – {formatDate(assignBatch.endDate)}</p>
                 </div>
                 <div>
-                  <p className="text-xs font-medium text-slate-500">Remaining capacity</p>
+                  <p className="text-xs font-medium text-slate-500">Free seats</p>
                   <p className="mt-0.5 font-semibold text-slate-900">{Math.max(assignBatch.batchSize - assignBatch.candidateCount, 0)} of {assignBatch.batchSize}</p>
                 </div>
                 <div>
@@ -4082,10 +4080,10 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                 </div>
                 <div>
                   <p className="text-xs font-medium text-slate-500">SIDH batch ID</p>
-                  <p className="mt-0.5 font-mono text-sm font-semibold text-slate-900">{assignBatch.sidhBatchId ?? "Not pushed"}</p>
+                  <p className="mt-0.5 font-mono text-sm font-semibold text-slate-900">{assignBatch.sidhBatchId ?? "Not sent yet"}</p>
                 </div>
                 <div>
-                  <p className="text-xs font-medium text-slate-500">Internal batch ID</p>
+                  <p className="text-xs font-medium text-slate-500">Our batch ID</p>
                   <p className="mt-0.5 break-all font-mono text-xs font-semibold text-slate-900">{assignBatch.batchId}</p>
                 </div>
               </div>
@@ -4095,11 +4093,11 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
               <div className="rounded-2xl border border-slate-200 bg-white p-4">
                 <p className="text-sm font-semibold text-slate-900">Batches to fill</p>
                 <p className="mt-1 text-xs text-slate-500">
-                  Select batches in the order they should be filled. Remaining seats are used first, usually 80 per batch.
+                  Tick the batches in the order you want to fill them.
                 </p>
                 <div className="mt-3 max-h-56 space-y-2 overflow-y-auto">
                   {distributeBatches.length === 0 ? (
-                    <p className="text-sm text-slate-500">No batches found for this course and center.</p>
+                    <p className="text-sm text-slate-500">No batch found for this course and center.</p>
                   ) : (
                     distributeBatches.map((batch) => {
                       const checked = distributeBatchIds.includes(batch.batchId);
@@ -4133,10 +4131,10 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                           <span className="min-w-0">
                             <span className="block font-medium text-slate-900">{formatBatchEnrollmentLabel(batch)}</span>
                             <span className="block text-xs text-slate-500">
-                              {remaining} of {batch.batchSize} remaining
-                              {batch.sidhBatchId ? ` · SIDH ${batch.sidhBatchId}` : " · not pushed"}
+                              {remaining} of {batch.batchSize} seats free
+                              {batch.sidhBatchId ? ` · SIDH ${batch.sidhBatchId}` : " · not sent yet"}
                               {closed ? ` · ${closed.label}` : ""}
-                              {checked ? ` · fill order ${distributeBatchIds.indexOf(batch.batchId) + 1}` : ""}
+                              {checked ? ` · number ${distributeBatchIds.indexOf(batch.batchId) + 1} to fill` : ""}
                             </span>
                           </span>
                         </label>
@@ -4181,7 +4179,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                   )}
                 >
                   <IconCertificate className="h-4 w-4" />
-                  Already completed a course
+                  Course completed
                 </button>
                 <button
                   type="button"
@@ -4194,7 +4192,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                   )}
                 >
                   <IconFilter className="h-4 w-4" />
-                  Advanced filters
+                  More filters
                   {activeAssignFilterCount > 0 ? (
                     <span className="rounded-full bg-sky-600 px-2 py-0.5 text-[10px] font-semibold text-white">
                       {activeAssignFilterCount}
@@ -4231,9 +4229,8 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
             {showAdvancedAssignFilters ? (
               <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
                 <p className="mb-3 text-xs text-slate-500">
-                  Training center eligibility is fixed by the selected batch
-                  {assignBatch ? ` (${centerMap.get(assignBatch.centerId)?.centerName ?? assignBatch.centerId})` : ""}.
-                  Direct-registration learners remain included.
+                  Only learners of this training center can join
+                  {assignBatch ? ` (${centerMap.get(assignBatch.centerId)?.centerName ?? assignBatch.centerId})` : ""}. Learners without a center can join too.
                 </p>
                 <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
                   <div className="space-y-2">
@@ -4270,7 +4267,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                       className={assignInputClassName}
                       disabled={!assignFilters.state}
                     >
-                      <option value="">{assignFilters.state ? "All districts" : "Select state first"}</option>
+                      <option value="">{assignFilters.state ? "All districts" : "Choose the state first"}</option>
                       {assignFilterDistrictOptions.map((district) => (
                         <option key={district} value={district}>{district}</option>
                       ))}
@@ -4278,7 +4275,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                   </div>
 
                   <div className="space-y-2">
-                    <Label>Sector (reference)</Label>
+                    <Label>Sector</Label>
                     <select
                       value={assignFilters.referenceSectorName}
                       onChange={(event) =>
@@ -4299,14 +4296,14 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                   </div>
 
                   <div className="space-y-2">
-                    <Label>Course (reference)</Label>
+                    <Label>Course</Label>
                     <select
                       value={assignFilters.referenceCourseId}
                       onChange={(event) => updateAssignFilters({ referenceCourseId: event.target.value })}
                       className={assignInputClassName}
                     >
                       <option value="">
-                        {assignFilters.referenceSectorName ? "All courses in sector" : "All courses"}
+                        {assignFilters.referenceSectorName ? "All courses of this sector" : "All courses"}
                       </option>
                       {filteredAssignCourses.map((course) => (
                         <option key={course.courseId} value={course.courseId}>
@@ -4333,15 +4330,15 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                   </div>
 
                   <div className="space-y-2">
-                    <Label>Registration type</Label>
+                    <Label>How the learner was added</Label>
                     <select
                       value={assignFilters.registrationMode}
                       onChange={(event) => updateAssignFilters({ registrationMode: event.target.value })}
                       className={assignInputClassName}
                     >
-                      <option value="">All registration types</option>
-                      <option value="internal_registration">Registered here</option>
-                      <option value="existing_sidh_link">Linked from Skill India</option>
+                      <option value="">Any</option>
+                      <option value="internal_registration">Added here</option>
+                      <option value="existing_sidh_link">Was already on SIDH</option>
                     </select>
                   </div>
 
@@ -4353,13 +4350,13 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                       className={assignInputClassName}
                     >
                       <option value="">All programs</option>
-                      <optgroup label="Registration programs">
+                      <optgroup label="Learner programs">
                         {learnerPrograms.map((program) => (
                           <option key={program} value={program}>{program}</option>
                         ))}
                       </optgroup>
                       {(referenceData?.programs.length ?? 0) > 0 ? (
-                        <optgroup label="Linked SIDH programs">
+                        <optgroup label="Programs from SIDH">
                           {(referenceData?.programs ?? []).map((program) => (
                             <option key={program.programId} value={program.programId}>{program.name}</option>
                           ))}
@@ -4369,13 +4366,13 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                   </div>
 
                   <div className="space-y-2">
-                    <Label>Sync status</Label>
+                    <Label>SIDH status</Label>
                     <select
                       value={assignFilters.syncStatus}
                       onChange={(event) => updateAssignFilters({ syncStatus: event.target.value })}
                       className={assignInputClassName}
                     >
-                      <option value="">All eligible sync statuses</option>
+                      <option value="">Any status</option>
                       {assignSyncStatusOptions.map((status) => (
                         <option key={status} value={status}>{formatStatusLabel(status)}</option>
                       ))}
@@ -4383,7 +4380,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                   </div>
 
                   <div className="space-y-2">
-                    <Label>Registered from</Label>
+                    <Label>Added from</Label>
                     <input
                       type="date"
                       value={assignFilters.registeredFrom}
@@ -4393,7 +4390,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                   </div>
 
                   <div className="space-y-2">
-                    <Label>Registered to</Label>
+                    <Label>Added up to</Label>
                     <input
                       type="date"
                       value={assignFilters.registeredTo}
@@ -4414,9 +4411,9 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                       <IconDownload className="h-5 w-5" />
                     </span>
                     <div className="min-w-0">
-                      <p className="font-semibold text-slate-900">1. Download eligible learners</p>
+                      <p className="font-semibold text-slate-900">1. Download the learner list</p>
                       <p className="mt-1 text-sm text-slate-500">
-                        One workbook for the selected course and center. Learners already in the chosen batches are excluded.
+                        One Excel file with all learners who can join these batches.
                       </p>
                     </div>
                   </div>
@@ -4427,7 +4424,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     className="mt-4 inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-4 text-sm font-semibold text-sky-700 transition hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {isDownloadingEnrollmentWorkbook ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconDownload className="h-4 w-4" />}
-                    Download learner list
+                    Download list
                   </button>
                 </div>
 
@@ -4437,9 +4434,9 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                       <IconCloudUpload className="h-5 w-5" />
                     </span>
                     <div className="min-w-0">
-                      <p className="font-semibold text-slate-900">2. Upload completed list</p>
+                      <p className="font-semibold text-slate-900">2. Upload the filled list</p>
                       <p className="mt-1 text-sm text-slate-500">
-                        Mark Enroll? to Yes. Learners fill remaining seats in the order you selected the batches.
+                        Write Yes in the column Enroll? for the learners you want. They fill the batches in your order.
                       </p>
                     </div>
                   </div>
@@ -4471,10 +4468,10 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                   >
                     <IconFileSpreadsheet className="h-7 w-7 text-slate-400" />
                     <span className="mt-2 text-sm font-semibold text-slate-700">
-                      {bulkEnrollmentFile?.name ?? "Drop .xlsx here or browse"}
+                      {bulkEnrollmentFile?.name ?? "Drop the Excel file here, or click to choose"}
                     </span>
                     <span className="mt-1 text-xs text-slate-400">
-                      {bulkEnrollmentFile ? `${(bulkEnrollmentFile.size / 1024).toFixed(1)} KB` : "Maximum file size 10 MB"}
+                      {bulkEnrollmentFile ? `${(bulkEnrollmentFile.size / 1024).toFixed(1)} KB` : "Up to 10 MB"}
                     </span>
                     <input
                       type="file"
@@ -4495,7 +4492,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     className="mt-3 inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {isUploadingEnrollmentWorkbook ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconCloudUpload className="h-4 w-4" />}
-                    Upload and allocate
+                    Upload and check
                   </button>
                 </div>
               </div>
@@ -4507,10 +4504,10 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                       <IconDownload className="h-5 w-5" />
                     </span>
                     <div className="min-w-0">
-                      <p className="font-semibold text-slate-900">1. Download eligible learners</p>
+                      <p className="font-semibold text-slate-900">1. Download the learner list</p>
                       <p className="mt-1 text-sm text-slate-500">
-                        The workbook includes all learners eligible for the selected batch, independent of the manual filters. Set Enroll? to Yes for the learners you want.
-                        {assignBatch ? ` This file is tied to ${assignBatch.batchCode}. Upload it only for that batch unless you confirm a same-course retarget.` : ""}
+                        The Excel file has all learners who can join this batch. Write Yes in the column Enroll? for the learners you want.
+                        {assignBatch ? ` This file is for batch ${assignBatch.batchCode}.` : ""}
                       </p>
                     </div>
                   </div>
@@ -4521,7 +4518,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     className="mt-4 inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-4 text-sm font-semibold text-sky-700 transition hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {isDownloadingEnrollmentWorkbook ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconDownload className="h-4 w-4" />}
-                    Download learner list
+                    Download list
                   </button>
                 </div>
 
@@ -4531,8 +4528,8 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                       <IconCloudUpload className="h-5 w-5" />
                     </span>
                     <div className="min-w-0">
-                      <p className="font-semibold text-slate-900">2. Upload completed list</p>
-                      <p className="mt-1 text-sm text-slate-500">Upload the same workbook after marking learners. You will review all validation before enrollment.</p>
+                      <p className="font-semibold text-slate-900">2. Upload the filled list</p>
+                      <p className="mt-1 text-sm text-slate-500">Upload the same file. You can check everything before the learners are added.</p>
                     </div>
                   </div>
 
@@ -4563,10 +4560,10 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                   >
                     <IconFileSpreadsheet className="h-7 w-7 text-slate-400" />
                     <span className="mt-2 text-sm font-semibold text-slate-700">
-                      {bulkEnrollmentFile?.name ?? "Drop .xlsx here or browse"}
+                      {bulkEnrollmentFile?.name ?? "Drop the Excel file here, or click to choose"}
                     </span>
                     <span className="mt-1 text-xs text-slate-400">
-                      {bulkEnrollmentFile ? `${(bulkEnrollmentFile.size / 1024).toFixed(1)} KB` : "Maximum file size 10 MB"}
+                      {bulkEnrollmentFile ? `${(bulkEnrollmentFile.size / 1024).toFixed(1)} KB` : "Up to 10 MB"}
                     </span>
                     <input
                       type="file"
@@ -4584,7 +4581,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3">
                       <p className="text-sm text-amber-950">{retargetPrompt}</p>
                       <p className="mt-1 text-xs text-amber-800">
-                        Enroll these learners into {assignBatch ? formatBatchEnrollmentLabel(assignBatch) : "the selected batch"}?
+                        Add these learners to {assignBatch ? formatBatchEnrollmentLabel(assignBatch) : "the chosen batch"}?
                       </p>
                       <div className="mt-3 flex flex-wrap gap-2">
                         <button
@@ -4593,7 +4590,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                           onClick={() => void handleUploadEnrollmentWorkbook({ retargetToSelectedBatch: true })}
                           className="inline-flex h-9 items-center justify-center rounded-lg bg-amber-900 px-3 text-xs font-semibold text-white disabled:opacity-60"
                         >
-                          Enroll into selected batch
+                          Add to the chosen batch
                         </button>
                         <button
                           type="button"
@@ -4613,7 +4610,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     className="mt-3 inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {isUploadingEnrollmentWorkbook ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconCloudUpload className="h-4 w-4" />}
-                    Upload and validate
+                    Upload and check
                   </button>
                 </div>
               </div>
@@ -4623,28 +4620,28 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
               <div className="rounded-2xl border border-slate-200 bg-white p-4">
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                   <div>
-                    <p className="text-sm font-semibold text-slate-900">Staged enrollment</p>
+                    <p className="text-sm font-semibold text-slate-900">Checked list</p>
                     <p className="text-xs text-slate-500">
                       {currentEnrollmentJob.status === "committed"
-                        ? `${currentEnrollmentJob.committedRows} learner${currentEnrollmentJob.committedRows === 1 ? "" : "s"} enrolled and queued for SIDH sync`
-                        : `${currentEnrollmentJob.validRows} of ${currentEnrollmentJob.totalRows} selected learners are ready to enroll`}
+                        ? `${currentEnrollmentJob.committedRows} learner${currentEnrollmentJob.committedRows === 1 ? "" : "s"} added to the batch`
+                        : `${currentEnrollmentJob.validRows} of ${currentEnrollmentJob.totalRows} learners can be added`}
                     </p>
                   </div>
                   {currentEnrollmentJob.status === "committed" ? (
                     <span className="inline-flex w-fit items-center rounded-full bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-700">
-                      Enrollment complete
+                      Finished
                     </span>
                   ) : null}
                 </div>
                 <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  <EnrollmentStat label="Selected" value={currentEnrollmentJob.totalRows} />
+                  <EnrollmentStat label="Chosen" value={currentEnrollmentJob.totalRows} />
                   {currentEnrollmentJob.status === "committed" ? (
                     <EnrollmentStat label="Added to the batch" value={currentEnrollmentJob.committedRows} tone="success" />
                   ) : (
-                    <EnrollmentStat label="Ready to enroll" value={currentEnrollmentJob.validRows} tone="success" />
+                    <EnrollmentStat label="Can be added" value={currentEnrollmentJob.validRows} tone="success" />
                   )}
-                  <EnrollmentStat label="Need fixes" value={currentEnrollmentJob.invalidRows} tone="danger" />
-                  <EnrollmentStat label="Already enrolled" value={currentEnrollmentJob.duplicateRows} tone="warning" />
+                  <EnrollmentStat label="Need correction" value={currentEnrollmentJob.invalidRows} tone="danger" />
+                  <EnrollmentStat label="Already in the batch" value={currentEnrollmentJob.duplicateRows} tone="warning" />
                 </div>
               </div>
             ) : null}
@@ -4653,9 +4650,9 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
               <div className="rounded-2xl border border-slate-200 bg-white p-4">
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                   <div>
-                    <p className="text-sm font-semibold text-slate-900">Allocation preview</p>
+                    <p className="text-sm font-semibold text-slate-900">Who goes into which batch</p>
                     <p className="text-xs text-slate-500">
-                      {distributeReadyCount} learners are ready across {distributePreview.allocations.filter((allocation) => allocation.job).length} batches
+                      {distributeReadyCount} learners can be added to {distributePreview.allocations.filter((allocation) => allocation.job).length} batches
                       {distributePreview.leftoverCount > 0 ? ` · ${distributePreview.leftoverCount} got no seat` : ""}
                     </p>
                   </div>
@@ -4666,7 +4663,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 text-sm font-semibold text-emerald-700 disabled:opacity-60"
                   >
                     {isCommittingEnrollment ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconCircleCheck className="h-4 w-4" />}
-                    Enroll {distributeReadyCount} ready
+                    Add {distributeReadyCount} learners
                   </button>
                 </div>
                 <div className="mt-3 overflow-hidden rounded-xl border border-slate-200">
@@ -4674,8 +4671,8 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     <thead>
                       <tr className="border-b border-slate-100 bg-slate-50 text-left text-[10px] font-bold uppercase tracking-wider text-slate-500">
                         <th className="px-3 py-2">Batch</th>
-                        <th className="px-3 py-2">Selected</th>
-                        <th className="px-3 py-2">Ready</th>
+                        <th className="px-3 py-2">Chosen</th>
+                        <th className="px-3 py-2">Can be added</th>
                         <th className="px-3 py-2">Status</th>
                       </tr>
                     </thead>
@@ -4712,10 +4709,10 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                           </td>
                           <td className="px-3 py-2.5 text-xs text-slate-500">
                             {allocation.job?.status === "committed"
-                              ? "Enrolled"
+                              ? "Added"
                               : allocation.job
-                                ? "Staged"
-                                : "No learners assigned"}
+                                ? "Ready to add"
+                                : "No learners"}
                           </td>
                         </tr>
                       ))}
@@ -4727,7 +4724,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     <p className="text-sm font-semibold text-amber-950">
                       {distributePreview.leftoverCount} learner{distributePreview.leftoverCount === 1 ? "" : "s"} got no seat
                     </p>
-                    <p className="mt-0.5 text-xs text-amber-800">They are not added to any batch. Correct the reason shown, or choose another batch for them.</p>
+                    <p className="mt-0.5 text-xs text-amber-800">They are not in any batch. Correct what is shown, or choose another batch.</p>
                     <div className="mt-2 max-h-64 overflow-y-auto rounded-lg border border-amber-200 bg-white">
                       <table className="w-full text-xs">
                         <thead>
@@ -4754,24 +4751,24 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
             ) : null}
 
             {enrollmentMode === "distribute" && !distributePreview ? null : enrollmentMode === "bulk" && !currentEnrollmentJob ? null : enrollmentMode === "distribute" && !selectedDistributeJob ? (
-              <p className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">Select a staged batch above to review rows.</p>
+              <p className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">Press a batch above to see its learners.</p>
             ) : enrollmentMode !== "distribute" && !assignBatchId ? (
-              <p className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">Select a batch to load learners.</p>
+              <p className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">Choose a batch to see the learners.</p>
             ) : enrollmentMode !== "distribute" && isLoadingCandidates && !currentEnrollmentJob ? (
               <div className="flex justify-center py-10 text-slate-400"><IconLoader2 className="h-6 w-6 animate-spin" /></div>
             ) : enrollmentMode !== "distribute" && !currentEnrollmentJob && assignableCandidates.length === 0 ? (
               <p className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">
                 {assignCompletedCourse === "only"
-                  ? "No learners who already completed a course are eligible for this batch."
-                  : "No eligible learners found. Learners must be registered on SIDH and not be in another batch that is still running or on the same days."}
+                  ? "No learner who completed a course can join this batch."
+                  : "No learner found. A learner must be on SIDH, and not in another batch that is running or on the same days."}
               </p>
             ) : enrollmentMode !== "distribute" && !currentEnrollmentJob ? (
               <div className="space-y-3">
               {assignCompletedCourse === "only" ? (
                 <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3">
-                  <p className="text-sm font-semibold text-amber-950">Already completed a course</p>
+                  <p className="text-sm font-semibold text-amber-950">Course completed</p>
                   <p className="mt-1 text-xs text-amber-800">
-                    These learners already finished a course. They stay hidden from the main list unless you open this section.
+                    These learners finished a course. They are shown only here, not in the main list.
                   </p>
                 </div>
               ) : null}
@@ -4797,8 +4794,8 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                       </th>
                       <th className="px-3 py-2">Learner</th>
                       <th className="px-3 py-2">Mobile</th>
-                      <th className="px-3 py-2">Registered on</th>
-                      <th className="px-3 py-2">Location</th>
+                      <th className="px-3 py-2">Added on</th>
+                      <th className="px-3 py-2">Place</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -4833,8 +4830,8 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                     {Math.min(
                       assignCandidatePagination.page * assignCandidatePagination.pageSize,
                       assignCandidatePagination.total,
-                    )} of {assignCandidatePagination.total} eligible learners
-                    {activeSelectedCandidateIds.length > 0 ? ` · ${activeSelectedCandidateIds.length} selected` : ""}
+                    )} of {assignCandidatePagination.total} learners
+                    {activeSelectedCandidateIds.length > 0 ? ` · ${activeSelectedCandidateIds.length} ticked` : ""}
                   </span>
                   <div className="flex items-center gap-2">
                     <button
@@ -4868,9 +4865,9 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                       { count: activeEnrollmentJob.totalRows, label: "All rows", value: "" },
                       activeEnrollmentJob.status === "committed"
                         ? { count: activeEnrollmentJob.committedRows, label: "Added to the batch", value: "committed" }
-                        : { count: activeEnrollmentJob.validRows, label: "Ready to enroll", value: "valid" },
-                      { count: activeEnrollmentJob.invalidRows, label: "Need fixes", value: "invalid" },
-                      { count: activeEnrollmentJob.duplicateRows, label: "Already enrolled", value: "duplicate" },
+                        : { count: activeEnrollmentJob.validRows, label: "Can be added", value: "valid" },
+                      { count: activeEnrollmentJob.invalidRows, label: "Need correction", value: "invalid" },
+                      { count: activeEnrollmentJob.duplicateRows, label: "Already in the batch", value: "duplicate" },
                     ] as const
                   ).map((pill) => (
                     <button
@@ -4897,7 +4894,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                 {isLoadingEnrollmentRows ? (
                   <div className="flex justify-center py-10 text-slate-400"><IconLoader2 className="h-6 w-6 animate-spin" /></div>
                 ) : enrollmentRows.length === 0 ? (
-                  <p className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">No rows match this filter.</p>
+                  <p className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">No row found.</p>
                 ) : (
                   <div className="overflow-hidden rounded-xl border border-slate-200">
                     <table className="w-full table-fixed text-sm">
@@ -4906,7 +4903,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                           <th className="px-3 py-2">Learner</th>
                           <th className="px-3 py-2">Mobile</th>
                           <th className="px-3 py-2">Status</th>
-                          <th className="px-3 py-2">Details</th>
+                          <th className="px-3 py-2">What to correct</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -4921,7 +4918,7 @@ export default function BatchesManager({ portal }: BatchesManagerProps) {
                               />
                             </td>
                             <td className="px-3 py-2.5 text-xs text-slate-500">
-                              {row.errors.length > 0 ? row.errors.map((error) => error.message).join("; ") : row.status === "committed" ? "Added to the batch" : "Ready for batch enrollment"}
+                              {row.errors.length > 0 ? row.errors.map((error) => error.message).join("; ") : row.status === "committed" ? "Added to the batch" : "Can be added"}
                             </td>
                           </tr>
                         ))}

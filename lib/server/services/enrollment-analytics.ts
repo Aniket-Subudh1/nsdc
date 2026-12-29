@@ -239,7 +239,7 @@ export async function computeDashboardEnrollmentAnalytics(
   const isPlatformAdmin = actor.user.roles.includes("platform_admin");
   if (!isPlatformAdmin) {
     if (actor.user.centerIds.length === 0) {
-      throw new ApiError(403, "FORBIDDEN", "No training center scope");
+      throw new ApiError(403, "FORBIDDEN", "No training center is given to you yet. Ask the admin");
     }
   }
 
@@ -477,7 +477,7 @@ export async function computeDashboardEnrollmentAnalytics(
   >();
   for (const batch of filteredBatches) {
     const center = centerById.get(batch.centerId);
-    const centerName = center?.centerName ?? "Direct Registration";
+    const centerName = center?.centerName ?? "Added without a center";
     const district = center?.district ?? "—";
     const state = center?.state ?? "—";
     const enrollment = countEnrollments(batch.batchId);

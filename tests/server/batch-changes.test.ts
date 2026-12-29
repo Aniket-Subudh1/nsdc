@@ -224,8 +224,8 @@ describe("filling several batches from one file", () => {
     expect(preview.allocations.map((allocation) => allocation.job?.validRows)).toEqual([1, 1]);
     expect(preview.leftovers).toEqual([
       { candidateId: "cand_14", candidateName: "Learner 14", reason: expect.stringContaining("center"), rowNumber: 3 },
-      { candidateId: "cand_gone", candidateName: null, reason: "Learner does not exist", rowNumber: 4 },
-      { candidateId: "cand_13", candidateName: "Learner 13", reason: "No seat left in the selected batches", rowNumber: 6 },
+      { candidateId: "cand_gone", candidateName: null, reason: "This learner is not saved here", rowNumber: 4 },
+      { candidateId: "cand_13", candidateName: "Learner 13", reason: "No free seat in the chosen batches", rowNumber: 6 },
     ]);
   });
 

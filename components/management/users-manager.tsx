@@ -84,13 +84,13 @@ const ADMIN_USER_TYPE_OPTIONS: Array<{
     label: "Admin",
     value: "admin",
     role: "platform_admin",
-    description: "Full access to all training centers and platform management",
+    description: "Can see and change everything",
   },
   {
     label: "Training Center",
     value: "training_partner",
     role: "center_manager",
-    description: "Creates and monitors candidates and batches for an assigned training center",
+    description: "Works with learners and batches of one training center",
   },
 ];
 
@@ -102,11 +102,11 @@ const TRAINING_PARTNER_ROLES: RoleKey[] = [
 ];
 
 const ROLE_OPTIONS: Array<{ description: string; label: string; value: RoleKey }> = [
-  { label: "Platform Admin", value: "platform_admin", description: "Full platform-wide access" },
-  { label: "Training Partner Admin", value: "training_partner_admin", description: "Scoped management access" },
-  { label: "Center Manager", value: "center_manager", description: "Operates assigned centers" },
-  { label: "Trainer Data Entry", value: "trainer_data_entry", description: "Operational data entry only" },
-  { label: "Auditor Viewer", value: "auditor_viewer", description: "Read-only audit visibility" },
+  { label: "Admin", value: "platform_admin", description: "Can see and change everything" },
+  { label: "Training Partner Admin", value: "training_partner_admin", description: "Manages the given centers" },
+  { label: "Center Manager", value: "center_manager", description: "Works for the given centers" },
+  { label: "Data Entry", value: "trainer_data_entry", description: "Can only fill in data" },
+  { label: "Viewer", value: "auditor_viewer", description: "Can only look, not change" },
 ];
 
 function getAdminUserType(roles: RoleKey[]): AdminUserType {
@@ -148,11 +148,11 @@ const ROLE_CHART_COLORS: Record<RoleKey, string> = {
 
 const portalContent = {
   admin: {
-    description: "Create admins with platform-wide access or training center users scoped to a single center.",
+    description: "Add people who can use this website and choose what they can do.",
     heading: "Team & Users",
   },
   training_partner: {
-    description: "Manage people in your organization and keep their center access up to date.",
+    description: "Add people and choose their center.",
     heading: "Your Team",
   },
 } as const;
@@ -288,7 +288,7 @@ export default function UsersManager({ portal }: UsersManagerProps) {
     try {
       await mutateUsers();
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to load users");
+      toast.error(error instanceof ClientApiError ? error.message : "Could not load users");
     }
   }
 
@@ -297,7 +297,7 @@ export default function UsersManager({ portal }: UsersManagerProps) {
       return;
     }
 
-    toast.error(usersSwrError instanceof ClientApiError ? usersSwrError.message : "Unable to load users");
+    toast.error(usersSwrError instanceof ClientApiError ? usersSwrError.message : "Could not load users");
   }, [usersSwrError]);
 
   async function handleCreateUser(event: React.FormEvent<HTMLFormElement>) {
@@ -307,12 +307,12 @@ export default function UsersManager({ portal }: UsersManagerProps) {
     const centerIds = isAdminRole(roles) ? [] : createForm.centerIds;
 
     if (requiresTrainingCenter(roles) && centerIds.length === 0) {
-      toast.error("Training center users must be assigned to a center");
+      toast.error("Choose a center for this person");
       return;
     }
 
     if (isAdminPortal && roles.length === 1 && roles[0] === "center_manager" && centerIds.length !== 1) {
-      toast.error("Training center users must be assigned to exactly one center");
+      toast.error("Choose only one center for this person");
       return;
     }
 
@@ -331,10 +331,10 @@ export default function UsersManager({ portal }: UsersManagerProps) {
       });
       setCreateForm(makeCreateForm(portal));
       setShowCreateModal(false);
-      toast.success("User created successfully");
+      toast.success("User saved");
       await loadData(page);
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to create user");
+      toast.error(error instanceof ClientApiError ? error.message : "Could not save the user");
     } finally {
       setIsSaving(false);
     }
@@ -347,12 +347,12 @@ export default function UsersManager({ portal }: UsersManagerProps) {
     const centerIds = isAdminRole(roles) ? [] : editForm.centerIds;
 
     if (requiresTrainingCenter(roles) && centerIds.length === 0) {
-      toast.error("Training center users must be assigned to a center");
+      toast.error("Choose a center for this person");
       return;
     }
 
     if (isAdminPortal && roles.length === 1 && roles[0] === "center_manager" && centerIds.length !== 1) {
-      toast.error("Training center users must be assigned to exactly one center");
+      toast.error("Choose only one center for this person");
       return;
     }
 
@@ -379,10 +379,10 @@ export default function UsersManager({ portal }: UsersManagerProps) {
         body: JSON.stringify({ roles }),
       });
       setShowEditModal(false);
-      toast.success("User updated successfully");
+      toast.success("User updated");
       await loadData(page);
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to update user");
+      toast.error(error instanceof ClientApiError ? error.message : "Could not save the user");
     } finally {
       setIsSaving(false);
     }
@@ -446,28 +446,28 @@ export default function UsersManager({ portal }: UsersManagerProps) {
 
       <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
         <StatCard
-          label="Total team members"
+          label="All people"
           value={loadState.isInitialLoading ? null : stats.total}
           icon={<IconUsers className="h-5 w-5" />}
           onClick={() => setStatusFilter("all")}
           active={statusFilter === "all"}
         />
         <StatCard
-          label="Active accounts"
+          label="Can log in"
           value={loadState.isInitialLoading ? null : stats.active}
           icon={<IconUserCheck className="h-5 w-5" />}
           onClick={() => setStatusFilter("active")}
           active={statusFilter === "active"}
         />
         <StatCard
-          label="Inactive accounts"
+          label="Cannot log in"
           value={loadState.isInitialLoading ? null : stats.inactive}
           icon={<IconUserMinus className="h-5 w-5" />}
           onClick={() => setStatusFilter("inactive")}
           active={statusFilter === "inactive"}
         />
         <StatCard
-          label={isAdminPortal ? "Admins" : "Administrators"}
+          label={isAdminPortal ? "Admins" : "Admins"}
           value={loadState.isInitialLoading ? null : isAdminPortal ? stats.admins : stats.admins + stats.trainingPartners}
           icon={<IconShield className="h-5 w-5" />}
           onClick={() =>
@@ -480,29 +480,29 @@ export default function UsersManager({ portal }: UsersManagerProps) {
       </div>
 
       <div className="grid gap-4 lg:grid-cols-[1.2fr_0.8fr]">
-        <ChartPanel title="People by role">
+        <ChartPanel title="People by work">
           <BarChart
             items={roleChartItems}
             loading={loadState.isInitialLoading}
-            emptyMessage="Role breakdown will appear once users are added."
+            emptyMessage="People are shown here when you add them."
           />
         </ChartPanel>
         <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h3 className="text-sm font-semibold text-neutral-800">Quick tips</h3>
+          <h3 className="text-sm font-semibold text-neutral-800">Good to know</h3>
           <ul className="mt-4 space-y-3 text-sm leading-6 text-neutral-600">
             {isAdminPortal ? (
               <>
-                <li>Admins get full platform access across all training centers.</li>
-                <li>Training center users must be linked to a center for candidates and batches.</li>
-                <li>Training center users sign in via the Training Center login page.</li>
-                <li>Use inactive status instead of deleting accounts you may need again.</li>
+                <li>Admins can see and change everything.</li>
+                <li>A training center person needs a center.</li>
+                <li>Training center people use the Training Center login page.</li>
+                <li>If someone leaves, choose Cannot log in. Do not delete the person.</li>
               </>
             ) : (
               <>
-                <li>Tap a stat card above to filter the list instantly.</li>
-                <li>Assign training centers so each person only sees their scope.</li>
-                <li>Use inactive status instead of deleting accounts you may need again.</li>
-                <li>Force a password change when handing out temporary credentials.</li>
+                <li>Press a number above to see only those people.</li>
+                <li>Each person sees only the centers you give them.</li>
+                <li>If someone leaves, choose Cannot log in. Do not delete the person.</li>
+                <li>Let new people choose their own password at the first login.</li>
               </>
             )}
           </ul>
@@ -523,13 +523,13 @@ export default function UsersManager({ portal }: UsersManagerProps) {
                 type="button"
                 onClick={() => setStatusFilter(s)}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold capitalize transition",
+                  "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition",
                   statusFilter === s
                     ? "bg-sky-100 text-sky-700"
                     : "text-neutral-500 hover:bg-neutral-100 hover:text-neutral-700"
                 )}
               >
-                {s === "all" ? "Everyone" : s}
+                {s === "all" ? "Everyone" : s === "active" ? "Can log in" : "Cannot log in"}
                 <span
                   className={cn(
                     "rounded-full px-1.5 py-0.5 text-[10px] font-bold",
@@ -569,7 +569,7 @@ export default function UsersManager({ portal }: UsersManagerProps) {
                 onChange={(e) => setRoleFilter(e.target.value as RoleKey | "all")}
                 className="h-10 w-full appearance-none rounded-lg border border-slate-200 bg-slate-50 pl-9 pr-8 text-sm text-slate-700 outline-none transition focus:border-sky-300 focus:bg-white sm:w-44"
               >
-                <option value="all">All roles</option>
+                <option value="all">All kinds of work</option>
                 {roleFilterOptions.map((r) => (
                   <option key={r.value} value={r.value}>
                     {r.label}
@@ -584,7 +584,7 @@ export default function UsersManager({ portal }: UsersManagerProps) {
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-slate-100 bg-slate-50/80">
-                {["Person", "Mobile", "Roles", "Centers", "Status", "Last sign-in", ""].map((h) => (
+                {["Person", "Mobile", "Work", "Centers", "Status", "Last login", ""].map((h) => (
                   <th
                     key={h}
                     className="px-5 py-3 text-left text-[10px] font-bold uppercase tracking-widest text-slate-500 last:text-right"
@@ -599,18 +599,18 @@ export default function UsersManager({ portal }: UsersManagerProps) {
                 <tr>
                   <td colSpan={7} className="px-5 py-16 text-center text-sm text-slate-400">
                     <IconLoader2 className="mx-auto h-6 w-6 animate-spin" />
-                    <p className="mt-2">Loading team members…</p>
+                    <p className="mt-2">Loading…</p>
                   </td>
                 </tr>
               ) : filteredUsers.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-5 py-16 text-center">
                     <IconUsers className="mx-auto h-8 w-8 text-slate-300" />
-                    <p className="mt-2 text-sm font-medium text-slate-500">No users found</p>
+                    <p className="mt-2 text-sm font-medium text-slate-500">Nobody found</p>
                     <p className="mt-1 text-xs text-slate-400">
                       {searchQuery || statusFilter !== "all" || roleFilter !== "all"
-                        ? "Try adjusting your filters"
-                        : "Add your first team member to get started"}
+                        ? "Change the filters"
+                        : "Press Add user to add the first person"}
                     </p>
                   </td>
                 </tr>
@@ -632,12 +632,12 @@ export default function UsersManager({ portal }: UsersManagerProps) {
           {loadState.isInitialLoading ? (
             <div className="px-4 py-12 text-center text-sm text-slate-400">
               <IconLoader2 className="mx-auto h-6 w-6 animate-spin" />
-              <p className="mt-2">Loading team members…</p>
+              <p className="mt-2">Loading…</p>
             </div>
           ) : filteredUsers.length === 0 ? (
             <div className="px-4 py-12 text-center">
               <IconUsers className="mx-auto h-8 w-8 text-slate-300" />
-              <p className="mt-2 text-sm font-medium text-slate-500">No users found</p>
+              <p className="mt-2 text-sm font-medium text-slate-500">Nobody found</p>
             </div>
           ) : (
             pagedUsers.map((user) => (
@@ -658,7 +658,7 @@ export default function UsersManager({ portal }: UsersManagerProps) {
               <span className="font-semibold text-slate-700">{totalPages}</span>
               {" · "}
               <span className="font-semibold text-slate-700">{filteredUsers.length}</span>
-              {filteredUsers.length === total ? " total" : ` of ${total} team members`}
+              {filteredUsers.length === total ? " total" : ` of ${total} people`}
             </p>
             <div className="flex items-center gap-1.5">
               <button
@@ -703,8 +703,8 @@ export default function UsersManager({ portal }: UsersManagerProps) {
       {/* ── Create User Modal ────────────────────────────────────────── */}
       {showCreateModal && (
         <Modal
-          title="Create New User"
-          subtitle="Fill in the details below to add a new user to the platform."
+          title="Add User"
+          subtitle="Fill in the details of the person."
           icon={<IconUserPlus className="h-5 w-5" />}
           iconBg="bg-sky-100 text-sky-600"
           onClose={() => { setShowCreateModal(false); setCreateForm(makeCreateForm(portal)); }}
@@ -743,7 +743,7 @@ export default function UsersManager({ portal }: UsersManagerProps) {
                   placeholder="9876543210"
                 />
               </FormField>
-              <FormField label="Temporary Password">
+              <FormField label="First password">
                 <div className="relative">
                   <input
                     type={showPassword ? "text" : "password"}
@@ -840,7 +840,7 @@ export default function UsersManager({ portal }: UsersManagerProps) {
                 ) : (
                   <IconUserPlus className="h-4 w-4" />
                 )}
-                Create User
+                Save user
               </button>
             </div>
           </form>
@@ -851,7 +851,7 @@ export default function UsersManager({ portal }: UsersManagerProps) {
       {showEditModal && selectedUser && (
         <Modal
           title="Edit User"
-          subtitle={`Updating details for ${selectedUser.name}`}
+          subtitle={`Change ${selectedUser.name}`}
           icon={<IconShield className="h-5 w-5" />}
           iconBg="bg-violet-100 text-violet-600"
           onClose={() => setShowEditModal(false)}
@@ -885,7 +885,7 @@ export default function UsersManager({ portal }: UsersManagerProps) {
                   className={inputCls}
                 />
               </FormField>
-              <FormField label="Account Status">
+              <FormField label="Can this person log in?">
                 <select
                   value={editForm.status}
                   onChange={(e) =>
@@ -896,8 +896,8 @@ export default function UsersManager({ portal }: UsersManagerProps) {
                   }
                   className={inputCls}
                 >
-                  <option value="active">Active</option>
-                  <option value="inactive">Inactive</option>
+                  <option value="active">Can log in</option>
+                  <option value="inactive">Cannot log in</option>
                 </select>
               </FormField>
             </div>
@@ -912,9 +912,9 @@ export default function UsersManager({ portal }: UsersManagerProps) {
                 className="h-4 w-4 rounded border-slate-300 accent-slate-900"
               />
               <div>
-                <p className="font-medium text-slate-800">Force password change</p>
+                <p className="font-medium text-slate-800">New password at next login</p>
                 <p className="text-xs text-slate-500">
-                  User must reset their password on next sign-in
+                  The person must choose a new password at the next login
                 </p>
               </div>
             </label>
@@ -1003,7 +1003,7 @@ export default function UsersManager({ portal }: UsersManagerProps) {
                 ) : (
                   <Save className="h-4 w-4" />
                 )}
-                Save Changes
+                Save changes
               </button>
             </div>
           </div>
@@ -1206,8 +1206,8 @@ function UserMobileCard({
         </span>
         <span>
           {user.lastLoginAt
-            ? `Last sign-in ${new Date(user.lastLoginAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}`
-            : "Never signed in"}
+            ? `Last login ${new Date(user.lastLoginAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}`
+            : "Never logged in"}
         </span>
       </div>
     </button>
@@ -1263,7 +1263,7 @@ function StatusBadge({ status }: { status: "active" | "inactive" }) {
       )}
     >
       <span className={cn("h-1.5 w-1.5 rounded-full", status === "active" ? "bg-emerald-500" : "bg-slate-400")} />
-      {status === "active" ? "Active" : "Inactive"}
+      {status === "active" ? "Can log in" : "Cannot log in"}
     </span>
   );
 }
@@ -1331,7 +1331,7 @@ function ModalAdminUserTypeSelector({
 }) {
   return (
     <div className="space-y-2">
-      <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">User type</p>
+      <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Kind of user</p>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {ADMIN_USER_TYPE_OPTIONS.map((option) => {
           const isSelected = userType === option.value;
@@ -1372,7 +1372,7 @@ function ModalRoleSelector({
 }) {
   return (
     <div className="space-y-2">
-      <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Roles</p>
+      <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Work</p>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {ROLE_OPTIONS.map((role) => {
           const isChecked = roles.includes(role.value);
@@ -1425,11 +1425,11 @@ function ModalCenterSelector({
   return (
     <div className="space-y-2">
       <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-        {multiple ? "Center Scope" : "Training Center"}
+        {multiple ? "Training centers" : "Training Center"}
         {required ? <span className="ml-1 text-rose-500">*</span> : null}
         {multiple && selectedIds.length > 0 && (
           <span className="ml-1 rounded-full bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-600">
-            {selectedIds.length} selected
+            {selectedIds.length} chosen
           </span>
         )}
       </p>
@@ -1443,8 +1443,8 @@ function ModalCenterSelector({
         <span className={selectedCenters.length === 0 ? "text-slate-400" : "text-slate-800"}>
           {selectedCenters.length === 0
             ? multiple
-              ? "Select training centers…"
-              : "Select a training center…"
+              ? "Choose training centers…"
+              : "Choose a training center…"
             : selectedCenters.map((c) => c.centerName).join(", ")}
         </span>
         <IconChevronRight

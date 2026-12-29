@@ -142,13 +142,13 @@ const TABS: Array<{ icon: React.ReactNode; id: Tab; label: string }> = [
 const portalContent = {
   admin: {
     description:
-      "Set up programs, sectors, schemes, and courses — the building blocks used when creating training batches.",
-    heading: "Course Catalog",
+      "Add the courses, sectors, programs and schemes you need to make batches.",
+    heading: "Courses & Setup",
   },
   training_partner: {
     description:
-      "Browse programs, sectors, and schemes. Manage courses available for your training operations and batch setup.",
-    heading: "Course Catalog",
+      "See the programs, sectors and schemes, and look after your courses.",
+    heading: "Courses & Setup",
   },
 } as const;
 
@@ -270,7 +270,7 @@ async function downloadCourseExport(filters: Omit<CourseListFilters, "page" | "p
   });
 
   if (!response.ok) {
-    let message = "Unable to export courses";
+    let message = "Could not download the courses";
     try {
       const payload = (await response.json()) as { message?: string };
       if (payload.message) {
@@ -516,7 +516,7 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
       toast.success(`${label} deleted`);
       await loadData();
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : `Unable to delete ${label}`);
+      toast.error(error instanceof ClientApiError ? error.message : `Could not delete ${label}`);
     }
   }
 
@@ -528,10 +528,10 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
 
     try {
       await apiFetch(endpoint, { method: "POST" });
-      toast.success(`${label} verified for SIDH readiness`);
+      toast.success(`${label} is marked as checked`);
       await loadData();
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : `Unable to verify ${label}`);
+      toast.error(error instanceof ClientApiError ? error.message : `Could not mark ${label} as checked`);
     }
   }
 
@@ -543,11 +543,11 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
 
     try {
       await apiFetch(endpoint, { method: "POST" });
-      toast.success(`${label} marked ready for SIDH use`);
+      toast.success(`${label} is ready for SIDH`);
       await loadData();
     } catch (error) {
       toast.error(
-        error instanceof ClientApiError ? error.message : `Unable to mark ${label} ready for SIDH`,
+        error instanceof ClientApiError ? error.message : `Could not mark ${label} as ready for SIDH`,
       );
     }
   }
@@ -557,7 +557,7 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
       const sidhOptions = await apiFetch<SidhBatchFieldOptionsResponse>("/api/v1/masters/sidh-batch-field-options");
       setSidhFieldOptions(sidhOptions);
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to load SIDH batch field options");
+      toast.error(error instanceof ClientApiError ? error.message : "Could not show the choices");
     }
   }
 
@@ -584,7 +584,7 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
       await loadCourses();
       await revalidateKeys(PORTAL_OPTIONS_KEY, "/api/v1/dashboard/summary");
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to load master data");
+      toast.error(error instanceof ClientApiError ? error.message : "Could not show this page");
     } finally {
       loadState.end();
     }
@@ -597,11 +597,11 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
       await downloadCourseExport(courseListFilters);
       toast.success(
         activeCourseFilterCount > 0
-          ? `Exported ${courseTotal.toLocaleString()} filtered course${courseTotal === 1 ? "" : "s"} to Excel`
-          : `Exported ${courseTotal.toLocaleString()} course${courseTotal === 1 ? "" : "s"} to Excel`,
+          ? `Downloaded ${courseTotal.toLocaleString()} course${courseTotal === 1 ? "" : "s"} from your search`
+          : `Downloaded ${courseTotal.toLocaleString()} course${courseTotal === 1 ? "" : "s"}`,
       );
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to export courses");
+      toast.error(error instanceof ClientApiError ? error.message : "Could not download the courses");
     } finally {
       setIsExportingCourses(false);
     }
@@ -613,10 +613,10 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
         method: "POST",
         body: JSON.stringify({ field, label }),
       });
-      toast.success("Option added");
+      toast.success("Choice added");
       await loadSidhFieldOptions();
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to add option");
+      toast.error(error instanceof ClientApiError ? error.message : "Could not add the choice");
       throw error;
     }
   }
@@ -627,10 +627,10 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
         method: "PATCH",
         body: JSON.stringify({ status: "inactive" }),
       });
-      toast.success("Option removed");
+      toast.success("Choice removed");
       await loadSidhFieldOptions();
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to remove option");
+      toast.error(error instanceof ClientApiError ? error.message : "Could not remove the choice");
       throw error;
     }
   }
@@ -653,7 +653,7 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
         await loadCourses();
       } catch (error) {
         if (isMounted) {
-          toast.error(error instanceof ClientApiError ? error.message : "Unable to load courses");
+          toast.error(error instanceof ClientApiError ? error.message : "Could not load courses");
         }
       } finally {
         if (isMounted) {
@@ -773,21 +773,21 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
           method: "PATCH",
           body: JSON.stringify(payload),
         });
-        toast.success("Program updated");
+        toast.success("Program saved");
         setShowEditModal(false);
       } else {
         await apiFetch("/api/v1/masters/programs", {
           method: "POST",
           body: JSON.stringify(payload),
         });
-        toast.success("Program created");
+        toast.success("Program saved");
         setShowCreateModal(false);
       }
       setSelectedProgramId(null);
       setProgramForm(emptyProgramForm);
       await loadData();
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to save program");
+      toast.error(error instanceof ClientApiError ? error.message : "Could not save program");
     } finally {
       setIsSaving(false);
     }
@@ -802,21 +802,21 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
           method: "PATCH",
           body: JSON.stringify(sectorForm),
         });
-        toast.success("Sector updated");
+        toast.success("Sector saved");
         setShowEditModal(false);
       } else {
         await apiFetch("/api/v1/masters/sectors", {
           method: "POST",
           body: JSON.stringify(sectorForm),
         });
-        toast.success("Sector created");
+        toast.success("Sector saved");
         setShowCreateModal(false);
       }
       setSelectedSectorId(null);
       setSectorForm(emptySectorForm);
       await loadData();
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to save sector");
+      toast.error(error instanceof ClientApiError ? error.message : "Could not save sector");
     } finally {
       setIsSaving(false);
     }
@@ -831,21 +831,21 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
           method: "PATCH",
           body: JSON.stringify(schemeForm),
         });
-        toast.success("Scheme updated");
+        toast.success("Scheme saved");
         setShowEditModal(false);
       } else {
         await apiFetch("/api/v1/masters/schemes", {
           method: "POST",
           body: JSON.stringify(schemeForm),
         });
-        toast.success("Scheme created");
+        toast.success("Scheme saved");
         setShowCreateModal(false);
       }
       setSelectedSchemeId(null);
       setSchemeForm(emptySchemeForm);
       await loadData();
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to save scheme");
+      toast.error(error instanceof ClientApiError ? error.message : "Could not save scheme");
     } finally {
       setIsSaving(false);
     }
@@ -881,14 +881,14 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
           method: "PATCH",
           body: JSON.stringify(payload),
         });
-        toast.success("Course updated");
+        toast.success("Course saved");
         setShowEditModal(false);
       } else {
         await apiFetch("/api/v1/masters/courses", {
           method: "POST",
           body: JSON.stringify(payload),
         });
-        toast.success("Course created");
+        toast.success("Course saved");
         setShowCreateModal(false);
         setCoursePage(1);
       }
@@ -896,7 +896,7 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
       setCourseForm(emptyCourseForm);
       await loadData();
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to save course");
+      toast.error(error instanceof ClientApiError ? error.message : "Could not save course");
     } finally {
       setIsSaving(false);
     }
@@ -955,7 +955,7 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
                   courseViewMode === "bulk_import" ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-50",
                 )}
               >
-                Bulk import
+                Add from Excel
               </button>
             </div>
           ) : null}
@@ -1054,13 +1054,13 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
                       }
                     }}
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold capitalize transition",
+                      "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition",
                       statusFilter === s
                         ? "bg-sky-100 text-sky-700"
                         : "text-neutral-500 hover:bg-neutral-100 hover:text-neutral-700"
                     )}
                   >
-                    {s === "all" ? "All items" : s}
+                    {s === "all" ? "Everything" : s === "active" ? "In use" : "Not in use"}
                     <span
                       className={cn(
                         "rounded-full px-1.5 py-0.5 text-[10px] font-bold",
@@ -1115,7 +1115,7 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
                       )}
                     >
                       <IconFilter className="h-4 w-4" />
-                      Advanced filters
+                      More filters
                       {activeCourseFilterCount > 0 ? (
                         <span className="rounded-full bg-sky-600 px-2 py-0.5 text-[10px] font-semibold text-white">
                           {activeCourseFilterCount}
@@ -1133,7 +1133,7 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
                       ) : (
                         <IconDownload className="h-4 w-4" />
                       )}
-                      Export Excel
+                      Download Excel
                       {courseTotal > 0 ? (
                         <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
                           {courseTotal.toLocaleString()}
@@ -1194,7 +1194,7 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
                     </select>
                   </label>
                   <label className="block space-y-1.5 text-sm">
-                    <span className="font-medium text-slate-700">Approval status</span>
+                    <span className="font-medium text-slate-700">Approved?</span>
                     <select
                       value={courseApprovalFilter}
                       onChange={(event) => {
@@ -1203,15 +1203,15 @@ export default function MasterDataManager({ portal }: MasterDataManagerProps) {
                       }}
                       className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-800 outline-none transition focus:border-sky-300"
                     >
-                      <option value="">All approval statuses</option>
+                      <option value="">Any</option>
                       <option value="approved">Approved</option>
-                      <option value="pending">Pending</option>
+                      <option value="pending">Waiting</option>
                       <option value="rejected">Rejected</option>
                       <option value="expired">Expired</option>
                     </select>
                   </label>
                   <label className="block space-y-1.5 text-sm">
-                    <span className="font-medium text-slate-700">Valid on</span>
+                    <span className="font-medium text-slate-700">Open on this date</span>
                     <input
                       type="date"
                       value={courseValidOnFilter}
@@ -1499,7 +1499,7 @@ function ProgramsMobileList({
 }) {
   if (isLoading) return <MobileLoadingState />;
   if (programs.length === 0) {
-    return <MobileEmptyState icon={<IconBriefcase className="mx-auto h-8 w-8 text-slate-300" />} message="No programs found" />;
+    return <MobileEmptyState icon={<IconBriefcase className="mx-auto h-8 w-8 text-slate-300" />} message="No program found" />;
   }
 
   return (
@@ -1537,14 +1537,14 @@ function ProgramsMobileList({
                 </button>
                 <div className="mt-3 flex flex-wrap gap-2">
                   <RowActionButton
-                    label={workflow === "draft" ? "Verify" : workflow === "verified" ? "Verified" : "Ready"}
+                    label={workflow === "draft" ? "Mark as checked" : workflow === "verified" ? "Checked" : "Ready"}
                     onClick={() => onVerify("programs", program.programId, program.name)}
                     icon={<IconCircleCheck className="h-3.5 w-3.5" />}
                     tone={workflow === "draft" ? "primary" : "neutral"}
                     disabled={workflow !== "draft"}
                   />
                   <RowActionButton
-                    label={program.syncToSidh ? "Ready" : "Mark ready"}
+                    label={program.syncToSidh ? "Ready" : "Mark as ready"}
                     onClick={() => onSync("programs", program.programId, program.name)}
                     icon={<IconRefresh className="h-3.5 w-3.5" />}
                     tone={program.syncToSidh ? "neutral" : "primary"}
@@ -1582,7 +1582,7 @@ function SectorsMobileList({
 }) {
   if (isLoading) return <MobileLoadingState />;
   if (sectors.length === 0) {
-    return <MobileEmptyState icon={<IconStack2 className="mx-auto h-8 w-8 text-slate-300" />} message="No sectors found" />;
+    return <MobileEmptyState icon={<IconStack2 className="mx-auto h-8 w-8 text-slate-300" />} message="No sector found" />;
   }
 
   return (
@@ -1643,7 +1643,7 @@ function SchemesMobileList({
     return (
       <MobileEmptyState
         icon={<IconHierarchy className="mx-auto h-8 w-8 text-slate-300" />}
-        message="No schemes found"
+        message="No scheme found"
       />
     );
   }
@@ -1683,14 +1683,14 @@ function SchemesMobileList({
                 </button>
                 <div className="mt-3 flex flex-wrap gap-2">
                   <RowActionButton
-                    label={workflow === "draft" ? "Verify" : workflow === "verified" ? "Verified" : "Ready"}
+                    label={workflow === "draft" ? "Mark as checked" : workflow === "verified" ? "Checked" : "Ready"}
                     onClick={() => onVerify("schemes", scheme.schemeId, scheme.name)}
                     icon={<IconCircleCheck className="h-3.5 w-3.5" />}
                     tone={workflow === "draft" ? "primary" : "neutral"}
                     disabled={workflow !== "draft"}
                   />
                   <RowActionButton
-                    label={scheme.syncEnabled ? "Ready" : "Mark ready"}
+                    label={scheme.syncEnabled ? "Ready" : "Mark as ready"}
                     onClick={() => onSync("schemes", scheme.schemeId, scheme.name)}
                     icon={<IconRefresh className="h-3.5 w-3.5" />}
                     tone={scheme.syncEnabled ? "neutral" : "primary"}
@@ -1738,7 +1738,7 @@ function CoursesMobileList({
 
   if (isLoading) return <MobileLoadingState />;
   if (courses.length === 0) {
-    return <MobileEmptyState icon={<IconBook className="mx-auto h-8 w-8 text-slate-300" />} message="No courses found" />;
+    return <MobileEmptyState icon={<IconBook className="mx-auto h-8 w-8 text-slate-300" />} message="No course found" />;
   }
 
   return (
@@ -1878,7 +1878,7 @@ function ProgramsTable({
   onSync: (tab: "programs" | "schemes", id: string, label: string) => void;
   programs: ProgramRecord[];
 }) {
-  const headers = readOnly ? ["Program", "Code", "Setup status", "Status"] : ["Program", "Code", "Setup status", "Status", ""];
+  const headers = readOnly ? ["Program", "Code", "Ready?", "Status"] : ["Program", "Code", "Ready?", "Status", ""];
 
   return (
     <table className="w-full text-sm">
@@ -1901,7 +1901,7 @@ function ProgramsTable({
           <EmptyRow
             cols={headers.length}
             icon={<IconBriefcase className="mx-auto h-8 w-8 text-slate-300" />}
-            message="No programs found"
+            message="No program found"
           />
         ) : (
           programs.map((p) => {
@@ -1939,14 +1939,14 @@ function ProgramsTable({
                   <td className="px-4 py-4 text-right">
                     <div className="flex justify-end gap-2 opacity-0 transition group-hover:opacity-100">
                       <RowActionButton
-                        label={workflow === "draft" ? "Verify" : workflow === "verified" ? "Verified" : "Ready"}
+                        label={workflow === "draft" ? "Mark as checked" : workflow === "verified" ? "Checked" : "Ready"}
                         onClick={() => onVerify("programs", p.programId, p.name)}
                         icon={<IconCircleCheck className="h-3 w-3" />}
                         tone={workflow === "draft" ? "primary" : "neutral"}
                         disabled={workflow !== "draft"}
                       />
                       <RowActionButton
-                        label={p.syncToSidh ? "Ready" : "Mark Ready"}
+                        label={p.syncToSidh ? "Ready" : "Mark as ready"}
                         onClick={() => onSync("programs", p.programId, p.name)}
                         icon={<IconRefresh className="h-3 w-3" />}
                         tone={p.syncToSidh ? "neutral" : "primary"}
@@ -2007,7 +2007,7 @@ function SectorsTable({
           <EmptyRow
             cols={headers.length}
             icon={<IconStack2 className="mx-auto h-8 w-8 text-slate-300" />}
-            message="No sectors found"
+            message="No sector found"
           />
         ) : (
           sectors.map((s) => (
@@ -2070,8 +2070,8 @@ function SchemesTable({
   schemes: SchemeRecord[];
 }) {
   const headers = readOnly
-    ? ["Scheme", "Code", "NSDC_SIDH ID", "Setup status", "Valid until", "Status"]
-    : ["Scheme", "Code", "NSDC_SIDH ID", "Setup status", "Valid until", "Status", ""];
+    ? ["Scheme", "Code", "SIDH ID", "Ready?", "Open until", "Status"]
+    : ["Scheme", "Code", "SIDH ID", "Ready?", "Open until", "Status", ""];
 
   return (
     <table className="w-full text-sm">
@@ -2094,7 +2094,7 @@ function SchemesTable({
           <EmptyRow
             cols={headers.length}
             icon={<IconHierarchy className="mx-auto h-8 w-8 text-slate-300" />}
-            message="No schemes found"
+            message="No scheme found"
           />
         ) : (
           schemes.map((s) => {
@@ -2150,14 +2150,14 @@ function SchemesTable({
                   <td className="px-4 py-4 text-right">
                     <div className="flex justify-end gap-2 opacity-0 transition group-hover:opacity-100">
                       <RowActionButton
-                        label={workflow === "draft" ? "Verify" : workflow === "verified" ? "Verified" : "Ready"}
+                        label={workflow === "draft" ? "Mark as checked" : workflow === "verified" ? "Checked" : "Ready"}
                         onClick={() => onVerify("schemes", s.schemeId, s.name)}
                         icon={<IconCircleCheck className="h-3 w-3" />}
                         tone={workflow === "draft" ? "primary" : "neutral"}
                         disabled={workflow !== "draft"}
                       />
                       <RowActionButton
-                        label={s.syncEnabled ? "Ready" : "Mark Ready"}
+                        label={s.syncEnabled ? "Ready" : "Mark as ready"}
                         onClick={() => onSync("schemes", s.schemeId, s.name)}
                         icon={<IconRefresh className="h-3 w-3" />}
                         tone={s.syncEnabled ? "neutral" : "primary"}
@@ -2216,14 +2216,14 @@ function CoursesTable({
               "Sector Name",
               "Course Name",
               "Course ID",
-              "Associated QP/Job Role",
+              "Job role (QP)",
               "NSQF Level",
-              "Training Per Day",
+              "Hours per day",
               "Status",
               "Approval Date",
               "Total Hours",
-              "Validity",
-              "Short Form",
+              "Open from – until",
+              "Short name",
               "",
             ].map((h) => (
               <th
@@ -2242,7 +2242,7 @@ function CoursesTable({
             <EmptyRow
               cols={12}
               icon={<IconBook className="mx-auto h-8 w-8 text-slate-300" />}
-              message="No courses found"
+              message="No course found"
             />
           ) : (
             courses.map((course) => (
@@ -2319,11 +2319,11 @@ type SchemeForm = typeof emptySchemeForm;
 type CourseForm = typeof emptyCourseForm;
 
 const SIDH_BATCH_FIELD_LABELS: Record<SidhBatchFieldKey, string> = {
-  assessmentMode: "Assessment Mode",
+  assessmentMode: "Who does the assessment",
   batchType: "Batch Type",
-  categoryType: "Batch Category (type)",
+  categoryType: "Batch category",
   feePaidBy: "Fee Paid By",
-  createdSource: "Created Source",
+  createdSource: "Created by",
 };
 
 function SidhBatchFieldOptionEditor({
@@ -2363,7 +2363,7 @@ function SidhBatchFieldOptionEditor({
   }
 
   async function handleRemoveOption(referenceValueId: string, label: string) {
-    if (!window.confirm(`Remove "${label}" from ${SIDH_BATCH_FIELD_LABELS[field]} options?`)) {
+    if (!window.confirm(`Remove "${label}" from the choices for ${SIDH_BATCH_FIELD_LABELS[field]}?`)) {
       return;
     }
 
@@ -2381,7 +2381,7 @@ function SidhBatchFieldOptionEditor({
 
   return (
     <div className="mt-2 space-y-2 rounded-xl border border-violet-100 bg-white/80 p-3">
-      <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-violet-700">Manage options</p>
+      <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-violet-700">Change the choices</p>
       <div className="flex flex-wrap gap-2">
         {options.map((option) => (
           <span
@@ -2406,7 +2406,7 @@ function SidhBatchFieldOptionEditor({
           value={draftLabel}
           onChange={(event) => setDraftLabel(event.target.value)}
           className={inputCls}
-          placeholder={`Add ${SIDH_BATCH_FIELD_LABELS[field].toLowerCase()} option`}
+          placeholder={`New choice for ${SIDH_BATCH_FIELD_LABELS[field].toLowerCase()}`}
           disabled={isSaving || isUpdating}
         />
         <button
@@ -2449,8 +2449,8 @@ function ProgramModal({
     <Modal
       icon={<IconBriefcase className="h-5 w-5" />}
       iconBg="bg-violet-100 text-violet-600"
-      subtitle={isEdit ? "Update the program details below." : "Add a new program to the platform."}
-      title={isEdit ? "Edit Program" : "Create Program"}
+      subtitle={isEdit ? "Change the details of the program." : "Fill in the details of the program."}
+      title={isEdit ? "Edit Program" : "Add Program"}
       onClose={onClose}
     >
       <form onSubmit={onSubmit} className="flex flex-col gap-4">
@@ -2481,11 +2481,11 @@ function ProgramModal({
               }
               className={inputCls}
             >
-              <option value="active">Active</option>
-              <option value="inactive">Inactive</option>
+              <option value="active">In use</option>
+              <option value="inactive">Not in use</option>
             </select>
           </FormField>
-          <FormField label="Skilling Category ID">
+          <FormField label="Category ID on SIDH">
             <input
               type="number"
               min="1"
@@ -2496,7 +2496,7 @@ function ProgramModal({
               required
             />
           </FormField>
-          <FormField label="Skilling Category Name">
+          <FormField label="Category name on SIDH">
             <input
               value={form.skillingCategoryName}
               onChange={(e) => setForm((f) => ({ ...f, skillingCategoryName: e.target.value }))}
@@ -2504,7 +2504,7 @@ function ProgramModal({
               placeholder="NSDC Market led programme"
             />
           </FormField>
-          <FormField label="Skilling Category Scheme">
+          <FormField label="Category scheme on SIDH">
             <input
               value={form.skillingCategoryScheme}
               onChange={(e) => setForm((f) => ({ ...f, skillingCategoryScheme: e.target.value }))}
@@ -2515,13 +2515,12 @@ function ProgramModal({
         </div>
         {isEdit ? (
           <div className="rounded-2xl border border-violet-100 bg-violet-50/40 p-4">
-            <p className="mb-3 text-sm font-semibold text-slate-900">SIDH Batch Payload Defaults</p>
+            <p className="mb-3 text-sm font-semibold text-slate-900">Usual choices for new batches</p>
             <p className="mb-4 text-xs text-slate-500">
-              These values are used automatically when creating batches for courses linked to this program. You can also
-              add or remove dropdown options here.
+              New batches of this program start with these choices. You can also add or remove choices.
             </p>
             <div className="grid gap-4 sm:grid-cols-2">
-              <FormField label="Assessment Mode">
+              <FormField label="Who does the assessment">
                 <select
                   value={form.assessmentMode}
                   onChange={(e) => setForm((f) => ({ ...f, assessmentMode: e.target.value }))}
@@ -2569,7 +2568,7 @@ function ProgramModal({
                   />
                 ) : null}
               </FormField>
-              <FormField label="Batch Category (type)">
+              <FormField label="Batch category">
                 <select
                   value={form.batchCategoryType}
                   onChange={(e) => setForm((f) => ({ ...f, batchCategoryType: e.target.value }))}
@@ -2617,7 +2616,7 @@ function ProgramModal({
                   />
                 ) : null}
               </FormField>
-              <FormField label="Created Source">
+              <FormField label="Created by">
                 <select
                   value={form.createdSource}
                   onChange={(e) => setForm((f) => ({ ...f, createdSource: e.target.value }))}
@@ -2649,11 +2648,11 @@ function ProgramModal({
             value={form.description}
             onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
             className={`${inputCls} min-h-20 py-2.5`}
-            placeholder="Optional description…"
+            placeholder="Description (you can leave this empty)"
           />
         </FormField>
         <p className="text-xs text-slate-400">
-          Save the program in the local database first. Use the table action to mark it ready for SIDH after verification.
+          First save the program. Then press Mark as checked and Mark as ready in the list.
         </p>
         <ModalFooter isEdit={isEdit} isSaving={isSaving} onClose={onClose} />
       </form>
@@ -2680,8 +2679,8 @@ function SectorModal({
     <Modal
       icon={<IconStack2 className="h-5 w-5" />}
       iconBg="bg-sky-100 text-sky-600"
-      subtitle={isEdit ? "Update the sector details below." : "Add a new sector to organise courses and schemes."}
-      title={isEdit ? "Edit Sector" : "Create Sector"}
+      subtitle={isEdit ? "Change the details of the sector." : "Fill in the details of the sector."}
+      title={isEdit ? "Edit Sector" : "Add Sector"}
       onClose={onClose}
     >
       <form onSubmit={onSubmit} className="flex flex-col gap-4">
@@ -2712,8 +2711,8 @@ function SectorModal({
               }
               className={inputCls}
             >
-              <option value="active">Active</option>
-              <option value="inactive">Inactive</option>
+              <option value="active">In use</option>
+              <option value="inactive">Not in use</option>
             </select>
           </FormField>
         </div>
@@ -2722,7 +2721,7 @@ function SectorModal({
             value={form.description}
             onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
             className={`${inputCls} min-h-20 py-2.5`}
-            placeholder="Optional description…"
+            placeholder="Description (you can leave this empty)"
           />
         </FormField>
         <ModalFooter isEdit={isEdit} isSaving={isSaving} onClose={onClose} />
@@ -2750,8 +2749,8 @@ function SchemeModal({
     <Modal
       icon={<IconHierarchy className="h-5 w-5" />}
       iconBg="bg-emerald-100 text-emerald-600"
-      subtitle={isEdit ? "Update scheme eligibility and sync settings." : "Add a new SIDH-linked scheme."}
-      title={isEdit ? "Edit Scheme" : "Create Scheme"}
+      subtitle={isEdit ? "Change the details of the scheme." : "Fill in the details of the scheme."}
+      title={isEdit ? "Edit Scheme" : "Add Scheme"}
       onClose={onClose}
     >
       <form onSubmit={onSubmit} className="flex flex-col gap-4">
@@ -2774,7 +2773,7 @@ function SchemeModal({
               required
             />
           </FormField>
-          <FormField label="SIDH Scheme ID">
+          <FormField label="Scheme ID on SIDH">
             <input
               value={form.sidhSchemeId}
               onChange={(e) => {
@@ -2785,7 +2784,7 @@ function SchemeModal({
               placeholder="Scheme_2"
             />
           </FormField>
-          <FormField label="SIDH Scheme Reference ID">
+          <FormField label="Scheme reference ID on SIDH">
             <input
               value={form.sidhSchemeReferenceId}
               onChange={(e) => {
@@ -2812,8 +2811,8 @@ function SchemeModal({
               }
               className={inputCls}
             >
-              <option value="active">Active</option>
-              <option value="inactive">Inactive</option>
+              <option value="active">In use</option>
+              <option value="inactive">Not in use</option>
             </select>
           </FormField>
           <FormField label="Funding Type">
@@ -2821,7 +2820,7 @@ function SchemeModal({
               value={form.fundingType}
               onChange={(e) => setForm((f) => ({ ...f, fundingType: e.target.value }))}
               className={inputCls}
-              placeholder="Optional internal label"
+              placeholder="Only for you (can be empty)"
             />
           </FormField>
           <FormField label="Beneficiary Type">
@@ -2832,7 +2831,7 @@ function SchemeModal({
               placeholder="Individual"
             />
           </FormField>
-          <FormField label="Valid From">
+          <FormField label="From">
             <input
               type="date"
               value={form.validFrom}
@@ -2840,7 +2839,7 @@ function SchemeModal({
               className={inputCls}
             />
           </FormField>
-          <FormField label="Valid To">
+          <FormField label="Until">
             <input
               type="date"
               value={form.validTo}
@@ -2854,11 +2853,11 @@ function SchemeModal({
             value={form.description}
             onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
             className={`${inputCls} min-h-20 py-2.5`}
-            placeholder="Optional description…"
+            placeholder="Description (you can leave this empty)"
           />
         </FormField>
         <p className="text-xs text-slate-400">
-          Save the scheme in the local database first. After verification, use the table action to mark it ready for SIDH using the stored SIDH Scheme ID.
+          First save the scheme. Then press Mark as checked and Mark as ready in the list.
         </p>
         <ModalFooter isEdit={isEdit} isSaving={isSaving} onClose={onClose} />
       </form>
@@ -2893,7 +2892,7 @@ function CourseModal({
     <Modal
       icon={<IconBook className="h-5 w-5" />}
       iconBg="bg-indigo-100 text-indigo-600"
-      subtitle={isEdit ? "Update the course details below." : "Add a course to the local master data."}
+      subtitle={isEdit ? "Change the details of the course." : "Fill in the details of the course."}
       title={isEdit ? "Edit Course" : "Add Course"}
       wide
       onClose={onClose}
@@ -2907,7 +2906,7 @@ function CourseModal({
               className={inputCls}
               required
             >
-              <option value="">Select sector</option>
+              <option value="">Choose the sector</option>
               {sectors.map((sector) => (
                 <option key={sector.sectorId} value={sector.sectorId}>
                   {sector.name}
@@ -2915,14 +2914,14 @@ function CourseModal({
               ))}
             </select>
           </FormField>
-          <FormField label="Linked Program">
+          <FormField label="Program">
             <select
               value={form.programId}
               onChange={(e) => setForm((current) => ({ ...current, programId: e.target.value }))}
               className={inputCls}
               required
             >
-              <option value="">Select program</option>
+              <option value="">Choose the program</option>
               {programs.map((program) => (
                 <option key={program.programId} value={program.programId}>
                   {program.name}
@@ -2930,14 +2929,14 @@ function CourseModal({
               ))}
             </select>
           </FormField>
-          <FormField label="Linked Scheme">
+          <FormField label="Scheme">
             <select
               value={form.schemeId}
               onChange={(e) => setForm((current) => ({ ...current, schemeId: e.target.value }))}
               className={inputCls}
               required
             >
-              <option value="">Select scheme</option>
+              <option value="">Choose the scheme</option>
               {schemes.map((scheme) => (
                 <option key={scheme.schemeId} value={scheme.schemeId}>
                   {scheme.name}
@@ -2955,7 +2954,7 @@ function CourseModal({
               required
             />
           </FormField>
-          <FormField label="SIDH Course ID">
+          <FormField label="Course ID on SIDH">
             <input
               value={form.sidhCourseId}
               onChange={(e) => setForm((current) => ({ ...current, sidhCourseId: e.target.value }))}
@@ -2964,7 +2963,7 @@ function CourseModal({
               required
             />
           </FormField>
-          <FormField label="Associated QP/Job Role">
+          <FormField label="Job role (QP)">
             <input
               value={form.jobRole}
               onChange={(e) => setForm((current) => ({ ...current, jobRole: e.target.value }))}
@@ -2982,7 +2981,7 @@ function CourseModal({
               required
             />
           </FormField>
-          <FormField label="Training Per Day (Hours)">
+          <FormField label="Hours per day">
             <input
               type="number"
               min="0.1"
@@ -3005,7 +3004,7 @@ function CourseModal({
               }
               className={inputCls}
             >
-              <option value="pending">Pending</option>
+              <option value="pending">Waiting</option>
               <option value="approved">Approved</option>
             </select>
           </FormField>
@@ -3028,7 +3027,7 @@ function CourseModal({
               required
             />
           </FormField>
-          <FormField label="Valid From (SIDH)">
+          <FormField label="Open from (as on SIDH)">
             <input
               type="date"
               value={form.validFrom}
@@ -3038,7 +3037,7 @@ function CourseModal({
               required
             />
           </FormField>
-          <FormField label="Valid Until (SIDH)">
+          <FormField label="Open until (as on SIDH)">
             <input
               type="date"
               value={form.validUntil}
@@ -3048,11 +3047,10 @@ function CourseModal({
               required
             />
             <p className="mt-1 text-xs text-slate-500">
-              Copy both dates from the &quot;Duration&quot; on the SIDH course card. Update them whenever SIDH renews the course.
-              Batches can only be scheduled inside this window.
+              Copy both dates from &quot;Duration&quot; of this course on the SIDH website. Batches can only be made between these dates.
             </p>
           </FormField>
-          <FormField label="Short Form">
+          <FormField label="Short name">
             <input
               value={form.shortForm}
               onChange={(e) => setForm((current) => ({ ...current, shortForm: e.target.value }))}
@@ -3061,14 +3059,14 @@ function CourseModal({
               required
             />
           </FormField>
-          <FormField label="Assessment Mode (on NSDC_SIDH)">
+          <FormField label="Who does the assessment (as on SIDH)">
             <select
               value={form.assessmentMode}
               onChange={(e) => setForm((current) => ({ ...current, assessmentMode: e.target.value }))}
               className={inputCls}
             >
               <option value="">
-                Same as the programme
+                Same as the program
                 {programs.find((program) => program.programId === form.programId)?.assessmentMode
                   ? ` (${programs.find((program) => program.programId === form.programId)?.assessmentMode})`
                   : ""}
@@ -3080,8 +3078,7 @@ function CourseModal({
               ))}
             </select>
             <p className="mt-1 text-xs text-slate-500">
-              Choose what was selected (Self or Third Party) when this course was created on the NSDC_SIDH portal. Every batch of
-              this course is sent with it, and NSDC_SIDH rejects a batch sent with any other mode.
+              Choose what was selected (Self or Third Party) when this course was created on the SIDH website. Every batch of this course is sent with it, and SIDH rejects a batch sent with any other mode.
             </p>
           </FormField>
         </div>
@@ -3172,7 +3169,7 @@ function ModalFooter({
         ) : (
           <IconPlus className="h-4 w-4" />
         )}
-        {isEdit ? "Save Changes" : "Create"}
+        {isEdit ? "Save changes" : "Save"}
       </button>
     </div>
   );
@@ -3224,7 +3221,7 @@ function StatusBadge({ status }: { status: "active" | "inactive" }) {
       )}
     >
       <span className={cn("h-1.5 w-1.5 rounded-full", status === "active" ? "bg-emerald-500" : "bg-slate-400")} />
-      {status === "active" ? "Active" : "Inactive"}
+      {status === "active" ? "In use" : "Not in use"}
     </span>
   );
 }
@@ -3239,7 +3236,7 @@ function ApprovalBadge({ status }: { status: CourseRecord["approvalStatus"] }) {
       }`}
     >
       <span className={`h-1.5 w-1.5 rounded-full ${isApproved ? "bg-emerald-500" : "bg-amber-500"}`} />
-      {isApproved ? "Approved" : "Pending"}
+      {isApproved ? "Approved" : "Waiting"}
     </span>
   );
 }
@@ -3287,7 +3284,7 @@ function WorkflowBadge({ state }: { state: SidhWorkflowState }) {
         ? "bg-emerald-50 text-emerald-700"
         : "bg-slate-100 text-slate-500";
 
-  const label = state === "ready" ? "Ready for sync" : state === "verified" ? "Verified" : "Needs setup";
+  const label = state === "ready" ? "Ready for SIDH" : state === "verified" ? "Checked" : "Not checked yet";
 
   return (
     <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold ${className}`}>

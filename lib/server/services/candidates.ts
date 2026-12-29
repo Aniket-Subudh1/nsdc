@@ -16,6 +16,7 @@ import { createPrefixedId } from "@/lib/server/ids";
 import { connectToDatabase } from "@/lib/server/mongodb";
 import { readWorkbookSheetsFromArrayBuffer } from "@/lib/spreadsheet/node";
 import { excelRowNumber } from "@/lib/spreadsheet/shared";
+import { BatchCandidateModel } from "@/lib/server/models/batch-candidate";
 import { CandidateModel } from "@/lib/server/models/candidate";
 import { CourseModel } from "@/lib/server/models/course";
 import { CandidateImportRowModel } from "@/lib/server/models/candidate-import-row";
@@ -34,7 +35,7 @@ import {
 } from "@/lib/server/rbac";
 import { writeAuditLog } from "@/lib/server/services/audit";
 import { applyBatchEnrollmentEligibilityFilters } from "@/lib/server/services/batch-enrollment-jobs";
-import { applyCompletedCourseEligibility } from "@/lib/server/services/completed-course-learners";
+import { applyCompletedCourseEligibility, listCompletedCourseCandidateIds } from "@/lib/server/services/completed-course-learners";
 import { buildTrainingProgressCondition, loadTrainingProgressIds } from "@/lib/server/services/training-progress";
 import { applyCandidateSyncStatusFilter } from "@/lib/candidate-sync-groups";
 import { notifyCandidateSyncQueue } from "@/lib/server/services/candidate-sync-worker";
@@ -176,25 +177,25 @@ type SerializedCandidate = ReturnType<typeof serializeCandidate>;
 
 function ensureCanReadCandidates(actor: AuthSession) {
   if (!getPermissionsForRoles(actor.user.roles).includes("candidates:read")) {
-    throw new ApiError(403, "FORBIDDEN", "You do not have access to candidates");
+    throw new ApiError(403, "FORBIDDEN", "You are not allowed to see learners");
   }
 }
 
 export function ensureCanWriteCandidates(actor: AuthSession) {
   if (!canManageCandidates(actor.user.roles)) {
-    throw new ApiError(403, "FORBIDDEN", "You do not have access to manage candidates");
+    throw new ApiError(403, "FORBIDDEN", "You are not allowed to change learners");
   }
 }
 
 function ensureCanReadSyncJobs(actor: AuthSession) {
   if (!getPermissionsForRoles(actor.user.roles).includes("sync:read")) {
-    throw new ApiError(403, "FORBIDDEN", "You do not have access to sync jobs");
+    throw new ApiError(403, "FORBIDDEN", "You are not allowed to see what was sent to SIDH");
   }
 }
 
 function ensureCanWriteSyncJobs(actor: AuthSession) {
   if (!canManageSync(actor.user.roles)) {
-    throw new ApiError(403, "FORBIDDEN", "You do not have access to manage sync jobs");
+    throw new ApiError(403, "FORBIDDEN", "You are not allowed to send learners to SIDH");
   }
 }
 
@@ -297,7 +298,7 @@ export function resolveScopedCenterFilter(actor: AuthSession, centerId?: string)
 
   if (centerId) {
     if (!isPlatformAdmin && !canAccessCenters(actor.user.roles, actor.user.centerIds, [centerId])) {
-      throw new ApiError(403, "FORBIDDEN", "You do not have access to the requested center scope");
+      throw new ApiError(403, "FORBIDDEN", "You are not allowed to use this training center");
     }
 
     return centerId;
@@ -397,22 +398,22 @@ async function resolveCandidateRegistrationContext(
 
 function assertLearnerMutableBeforeSidh(candidate: CandidateLike) {
   if (candidate.registrationMode === "existing_sidh_link") {
-    throw new ApiError(409, "CANDIDATE_NOT_MUTABLE", "Linked NSDC_SIDH portal learners cannot be changed here");
+    throw new ApiError(409, "CANDIDATE_NOT_MUTABLE", "This learner was already on SIDH and cannot be changed here");
   }
 
   if (candidate.sidhCandidateId) {
-    throw new ApiError(409, "CANDIDATE_ALREADY_SYNCED", "Learner is already registered on the NSDC_SIDH portal");
+    throw new ApiError(409, "CANDIDATE_ALREADY_SYNCED", "This learner is already on SIDH");
   }
 
   const status = String(candidate.syncState?.status ?? "not_queued");
 
   if (status === "queued" || status === "processing") {
-    throw new ApiError(409, "CANDIDATE_SYNC_IN_PROGRESS", "Learner is already in the NSDC_SIDH sync queue");
+    throw new ApiError(409, "CANDIDATE_SYNC_IN_PROGRESS", "This learner is already waiting to be sent");
   }
 
   // Only treat as fully synced when we actually stored a SIDH candidate ID.
   if ((status === "synced" || status === "succeeded") && candidate.sidhCandidateId) {
-    throw new ApiError(409, "CANDIDATE_ALREADY_SYNCED", "Learner is already registered on the NSDC_SIDH portal");
+    throw new ApiError(409, "CANDIDATE_ALREADY_SYNCED", "This learner is already on SIDH");
   }
 }
 
@@ -453,7 +454,7 @@ async function resolveReferenceCourseDetails(
       throw new ApiError(
         400,
         "INVALID_REFERENCE_COURSE",
-        `Course "${course.courseName}" (${course.courseId}) is not an active approved course`,
+        `The course "${course.courseName}" (${course.courseId}) is not approved or not in use`,
       );
     }
 
@@ -486,7 +487,7 @@ async function resolveReferenceCourseDetails(
     }).select({ sectorId: 1, name: 1 });
 
     if (!sector) {
-      throw new ApiError(400, "INVALID_REFERENCE_SECTOR", `Sector "${sectorNameInput}" could not be resolved`);
+      throw new ApiError(400, "INVALID_REFERENCE_SECTOR", `The sector "${sectorNameInput}" is not known. Choose it from the list`);
     }
 
     sectorIdFilter = sector.sectorId;
@@ -504,8 +505,8 @@ async function resolveReferenceCourseDetails(
         400,
         "INVALID_REFERENCE_COURSE",
         sectorIdFilter
-          ? `Course "${courseId}" could not be resolved for sector "${sectorNameInput}"`
-          : `Course "${courseId}" could not be resolved`,
+          ? `The course "${courseId}" is not in the sector "${sectorNameInput}". Choose it from the list`
+          : `The course "${courseId}" is not known. Choose it from the list`,
       );
     }
 
@@ -529,8 +530,8 @@ async function resolveReferenceCourseDetails(
       400,
       "INVALID_REFERENCE_COURSE",
       sectorIdFilter
-        ? `Course "${courseNameInput}" could not be resolved for sector "${sectorNameInput}"`
-        : `Course "${courseNameInput}" could not be resolved`,
+        ? `The course "${courseNameInput}" is not in the sector "${sectorNameInput}". Choose it from the list`
+        : `The course "${courseNameInput}" is not known. Choose it from the list`,
     );
   }
 
@@ -538,7 +539,7 @@ async function resolveReferenceCourseDetails(
     throw new ApiError(
       400,
       "AMBIGUOUS_REFERENCE_COURSE",
-      `Multiple active approved courses match "${courseNameInput}". Select a sector or use the course id instead.`,
+      `More than one course has the name "${courseNameInput}". Choose the sector too.`,
       [
         {
           field: "referenceDetails.courseName",
@@ -779,7 +780,7 @@ const isDuplicateKeyError = (error: unknown) => (error as { code?: number } | nu
 /** For a write that found, a moment after the check, that someone else has just saved the same learner. */
 function rethrowDuplicate(error: unknown): never {
   if (isDuplicateKeyError(error)) {
-    throw new ApiError(409, "DUPLICATE_MOBILE_NUMBER", "A learner with this mobile number is already in the portal");
+    throw new ApiError(409, "DUPLICATE_MOBILE_NUMBER", "A learner with this mobile number is already saved");
   }
   throw error;
 }
@@ -810,10 +811,10 @@ async function loadImportCenterResolver(actor: AuthSession) {
     }
     const center = byName.get(name.toLowerCase());
     if (!center) {
-      return { problem: { field: "locationDetails.centerName", message: `Training center "${name}" is not in the list. Choose one from the dropdown in the template, or leave it blank` } };
+      return { problem: { field: "locationDetails.centerName", message: `The training center "${name}" is not known. Choose it from the list in the Excel form, or leave it empty` } };
     }
     if (!actor.user.roles.includes("platform_admin") && !canAccessCenters(actor.user.roles, actor.user.centerIds, [center.centerId])) {
-      return { problem: { field: "locationDetails.centerName", message: `You do not have access to the training center "${center.centerName}"` } };
+      return { problem: { field: "locationDetails.centerName", message: `You are not allowed to use the training center "${center.centerName}"` } };
     }
     return { centerId: center.centerId };
   };
@@ -950,11 +951,12 @@ function serializeSyncJob(job: SyncJobLike) {
     retryCount: job.retryCount,
     latestRemoteCandidateId: job.latestRemoteCandidateId ?? null,
     payloadSnapshot: job.payloadSnapshot ?? {},
-    attempts: Array.from(job.attempts ?? []).map((attempt) => ({
-      ...(attempt as Record<string, unknown>),
-      startedAt: toIsoDate((attempt as { startedAt?: Date | string | null }).startedAt),
-      finishedAt: toIsoDate((attempt as { finishedAt?: Date | string | null }).finishedAt),
-    })),
+    attempts: Array.from(job.attempts ?? []).map((stored) => {
+      // Spreading a database document gives its machinery, not its values: the status and the reason would be lost.
+      const document = stored as { toObject?: () => Record<string, unknown> };
+      const attempt = (document.toObject?.() ?? stored) as Record<string, unknown> & { finishedAt?: Date | string | null; startedAt?: Date | string | null };
+      return { ...attempt, startedAt: toIsoDate(attempt.startedAt), finishedAt: toIsoDate(attempt.finishedAt) };
+    }),
     nextRunAt: toIsoDate(job.nextRunAt),
     createdAt: toIsoDate(job.createdAt),
     updatedAt: toIsoDate(job.updatedAt),
@@ -1159,7 +1161,7 @@ async function ensureUniqueMobileNumber(
     const field =
       options.registrationField === "phone" ? "contactDetails.phone" : "contactDetails.mobileNumber";
 
-    throw new ApiError(409, "DUPLICATE_MOBILE_NUMBER", "A candidate with this mobile number already exists", [
+    throw new ApiError(409, "DUPLICATE_MOBILE_NUMBER", "A learner with this mobile number is already saved", [
       {
         field,
         message: `Mobile number already used by ${existing.candidateId}`,
@@ -1187,7 +1189,7 @@ function buildCandidateSyncIdempotencyKey(candidate: SerializedCandidate) {
 
 async function createQueuedSyncJob(actor: AuthSession, candidate: SerializedCandidate, requestId?: string) {
   if (candidate.sidhCandidateId) {
-    throw new ApiError(409, "SYNC_NOT_REQUIRED", "Candidate is already linked with Skill India");
+    throw new ApiError(409, "SYNC_NOT_REQUIRED", "This learner is already on SIDH");
   }
 
   const existingQueuedJob = await SyncJobModel.findOne({
@@ -1196,7 +1198,7 @@ async function createQueuedSyncJob(actor: AuthSession, candidate: SerializedCand
   }).select({ syncJobId: 1 });
 
   if (existingQueuedJob) {
-    throw new ApiError(409, "SYNC_ALREADY_QUEUED", "A sync job is already queued for this candidate");
+    throw new ApiError(409, "SYNC_ALREADY_QUEUED", "This learner is already waiting to be sent");
   }
 
   const syncJobId = createPrefixedId("sync");
@@ -1217,7 +1219,7 @@ async function createQueuedSyncJob(actor: AuthSession, candidate: SerializedCand
     });
   } catch (error) {
     if (error && typeof error === "object" && "code" in error && error.code === 11000) {
-      throw new ApiError(409, "SYNC_ALREADY_QUEUED", "A sync job is already queued for this candidate");
+      throw new ApiError(409, "SYNC_ALREADY_QUEUED", "This learner is already waiting to be sent");
     }
 
     throw error;
@@ -1480,7 +1482,7 @@ export async function updateCandidate(actor: AuthSession, candidateId: string, p
   const candidate = await CandidateModel.findOne({ candidateId });
 
   if (!candidate) {
-    throw new ApiError(404, "CANDIDATE_NOT_FOUND", "Candidate not found");
+    throw new ApiError(404, "CANDIDATE_NOT_FOUND", "This learner is not here any more");
   }
 
   resolveScopedCenterFilter(actor, candidate.centerId);
@@ -1544,7 +1546,7 @@ export async function deleteCandidate(actor: AuthSession, candidateId: string, r
   const candidate = await CandidateModel.findOne({ candidateId });
 
   if (!candidate) {
-    throw new ApiError(404, "CANDIDATE_NOT_FOUND", "Candidate not found");
+    throw new ApiError(404, "CANDIDATE_NOT_FOUND", "This learner is not here any more");
   }
 
   resolveScopedCenterFilter(actor, candidate.centerId);
@@ -1579,7 +1581,7 @@ export async function getCandidate(actor: AuthSession, candidateId: string) {
   const candidate = await CandidateModel.findOne({ candidateId });
 
   if (!candidate) {
-    throw new ApiError(404, "CANDIDATE_NOT_FOUND", "Candidate not found");
+    throw new ApiError(404, "CANDIDATE_NOT_FOUND", "This learner is not here any more");
   }
 
   resolveScopedCenterFilter(actor, candidate.centerId);
@@ -1789,6 +1791,8 @@ async function loadOtherSidhIdHolders(actor: AuthSession, items: Array<{ candida
   return holdersById;
 }
 
+type LearnerCourseStage = "completed" | "in_batch" | "none";
+
 export async function listCandidates(actor: AuthSession, query: CandidateListQuery) {
   await connectToDatabase();
   ensureCanReadCandidates(actor);
@@ -1799,7 +1803,14 @@ export async function listCandidates(actor: AuthSession, query: CandidateListQue
     CandidateModel.find(filter).sort({ createdAt: -1 }).skip(skip).limit(query.pageSize),
     CandidateModel.countDocuments(filter),
   ]);
-  const holdersById = await loadOtherSidhIdHolders(actor, items as Array<{ candidateId: string; sidhCandidateId?: string | null }>);
+  const learnerIds = items.map((item) => (item as { candidateId: string }).candidateId);
+  const [holdersById, completedIds, batchMemberIds] = await Promise.all([
+    loadOtherSidhIdHolders(actor, items as Array<{ candidateId: string; sidhCandidateId?: string | null }>),
+    learnerIds.length > 0 ? listCompletedCourseCandidateIds(learnerIds).then((ids) => new Set(ids)) : new Set<string>(),
+    learnerIds.length > 0
+      ? (BatchCandidateModel.distinct("candidateId", { candidateId: { $in: learnerIds }, enrollmentStatus: { $ne: "cancelled" } }) as Promise<string[]>).then((ids) => new Set(ids))
+      : new Set<string>(),
+  ]);
 
   return {
     items: items.map((item) => {
@@ -1809,12 +1820,15 @@ export async function listCandidates(actor: AuthSession, query: CandidateListQue
         ? (holdersById.get(sidhCandidateId) ?? []).filter((holder) => holder.candidateId !== serialized.candidateId)
         : [];
       // Other learner records with the same NSDC_SIDH ID; NSDC_SIDH sees them all as one person.
-      return { ...serialized, sharedSidhIdWith: others };
+      // So that the list does not ask to put someone in a batch who is in one or has finished.
+      const hasCompleted = (item as { trainingStatus?: string | null }).trainingStatus === "completed" || completedIds.has(serialized.candidateId);
+      const courseStage: LearnerCourseStage = hasCompleted ? "completed" : batchMemberIds.has(serialized.candidateId) ? "in_batch" : "none";
+      return { ...serialized, courseStage, sharedSidhIdWith: others };
     }),
     page: query.page,
     pageSize: query.pageSize,
     total,
-  } satisfies PagedList<SerializedCandidate & { sharedSidhIdWith: Array<{ candidateId: string; fullName: string; mobileNumber: string | null }> }>;
+  } satisfies PagedList<SerializedCandidate & { courseStage: LearnerCourseStage; sharedSidhIdWith: Array<{ candidateId: string; fullName: string; mobileNumber: string | null }> }>;
 }
 
 export async function exportCandidates(actor: AuthSession, query: CandidateExportQuery) {
@@ -1828,7 +1842,7 @@ export async function exportCandidates(actor: AuthSession, query: CandidateExpor
     throw new ApiError(
       400,
       "CANDIDATE_EXPORT_TOO_LARGE",
-      `Export is limited to ${CANDIDATE_EXPORT_MAX_ROWS.toLocaleString()} learners. Narrow your filters and try again.`,
+      `You can download up to ${CANDIDATE_EXPORT_MAX_ROWS.toLocaleString()} learners. Choose fewer with the filters.`,
     );
   }
 
@@ -1864,22 +1878,22 @@ export async function createCandidateImportJob(
       400,
       "IMPORT_WORKBOOK_UNREADABLE",
       error instanceof Error
-        ? `Unable to read the Excel file. Re-download the latest template and try again. (${error.message})`
-        : "Unable to read the Excel file. Re-download the latest template and try again.",
+        ? `Could not read the Excel file. Download the blank Excel form and try again. (${error.message})`
+        : "Could not read the Excel file. Download the blank Excel form and try again.",
     );
   }
 
   const importSheet = selectCandidateImportSheet(workbookSheets);
 
   if (!importSheet) {
-    throw new ApiError(400, "IMPORT_EMPTY_WORKBOOK", "Workbook does not contain any sheets");
+    throw new ApiError(400, "IMPORT_EMPTY_WORKBOOK", "The Excel file is empty");
   }
 
   if (!sheetHasCandidateImportHeaders(importSheet)) {
     throw new ApiError(
       400,
       "IMPORT_SHEET_INVALID",
-      'Could not find a Candidates sheet with the expected columns (Full Name, Phone, Program, …). Use the downloaded template and fill the "Candidates" tab.',
+      "This is not our Excel form. Download the blank Excel form and fill in the sheet \"Learners\".",
     );
   }
 
@@ -1936,7 +1950,7 @@ export async function createCandidateImportJob(
           status: "duplicate",
           errors: [{
             field: "contactDetails.phone",
-            message: existing ? `Matches existing candidate ${existing.candidateId}` : "Matches another row in this import",
+            message: existing ? `Matches existing learner ${existing.candidateId}` : "Matches another row in this import",
           }],
           duplicateOfCandidateId: existing?.candidateId ?? null,
           candidateId: null,
@@ -2019,7 +2033,7 @@ export async function getCandidateImportJob(actor: AuthSession, importJobId: str
   const job = await ImportJobModel.findOne({ importJobId });
 
   if (!job) {
-    throw new ApiError(404, "IMPORT_JOB_NOT_FOUND", "Import job not found");
+    throw new ApiError(404, "IMPORT_JOB_NOT_FOUND", "This file is not here any more. Upload it again");
   }
 
   resolveScopedCenterFilter(actor, job.centerId);
@@ -2040,7 +2054,7 @@ export async function listCandidateImportRows(
   const job = await ImportJobModel.findOne({ importJobId });
 
   if (!job) {
-    throw new ApiError(404, "IMPORT_JOB_NOT_FOUND", "Import job not found");
+    throw new ApiError(404, "IMPORT_JOB_NOT_FOUND", "This file is not here any more. Upload it again");
   }
 
   resolveScopedCenterFilter(actor, job.centerId);
@@ -2139,13 +2153,13 @@ export async function commitCandidateImportJob(
   const job = await ImportJobModel.findOne({ importJobId });
 
   if (!job) {
-    throw new ApiError(404, "IMPORT_JOB_NOT_FOUND", "Import job not found");
+    throw new ApiError(404, "IMPORT_JOB_NOT_FOUND", "This file is not here any more. Upload it again");
   }
 
   resolveScopedCenterFilter(actor, job.centerId);
 
   if (job.status === "committed") {
-    throw new ApiError(409, "IMPORT_ALREADY_COMMITTED", "This import job has already been committed");
+    throw new ApiError(409, "IMPORT_ALREADY_COMMITTED", "This file was already saved");
   }
 
   const programs = await listLearnerProgramNames();
@@ -2208,7 +2222,7 @@ export async function commitCandidateImportJob(
     throw new ApiError(
       400,
       "IMPORT_FILTER_NO_ROWS",
-      "No ready-to-save rows match the selected sector/course filters",
+      "No row of this sector or course can be saved",
     );
   }
 
@@ -2259,13 +2273,13 @@ export async function queueCandidateSync(actor: AuthSession, candidateId: string
   const candidate = await CandidateModel.findOne({ candidateId });
 
   if (!candidate) {
-    throw new ApiError(404, "CANDIDATE_NOT_FOUND", "Candidate not found");
+    throw new ApiError(404, "CANDIDATE_NOT_FOUND", "This learner is not here any more");
   }
 
   resolveScopedCenterFilter(actor, candidate.centerId);
 
   if (candidate.registrationMode === "existing_sidh_link") {
-    throw new ApiError(409, "SYNC_NOT_REQUIRED", "Existing SIDH linked candidates do not require registration sync");
+    throw new ApiError(409, "SYNC_NOT_REQUIRED", "This learner is already on SIDH");
   }
 
   return createQueuedSyncJob(actor, serializeCandidate(candidate), requestId);
@@ -2288,7 +2302,7 @@ export async function queueCandidateSyncBulk(actor: AuthSession, input: BulkQueu
     const candidate = candidateById.get(candidateId);
 
     if (!candidate) {
-      items.push({ candidateId, message: "Candidate not found", status: "skipped" });
+      items.push({ candidateId, message: "This learner is not here any more", status: "skipped" });
       continue;
     }
 
@@ -2298,7 +2312,7 @@ export async function queueCandidateSyncBulk(actor: AuthSession, input: BulkQueu
     }
 
     if (candidate.registrationMode === "existing_sidh_link" || candidate.sidhCandidateId) {
-      items.push({ candidateId, message: "Already linked with Skill India", status: "skipped" });
+      items.push({ candidateId, message: "Already on SIDH", status: "skipped" });
       continue;
     }
 
@@ -2315,7 +2329,7 @@ export async function queueCandidateSyncBulk(actor: AuthSession, input: BulkQueu
 
     const toQueue = eligible.filter((entry) => {
       if (alreadyQueuedIds.has(entry.candidate.candidateId)) {
-        items.push({ candidateId: entry.candidate.candidateId, message: "Already queued for delivery", status: "skipped" });
+        items.push({ candidateId: entry.candidate.candidateId, message: "Already waiting to be sent", status: "skipped" });
         return false;
       }
 
@@ -2435,8 +2449,15 @@ export async function listSyncJobs(actor: AuthSession, query: SyncJobsQuery) {
     ]),
   ]);
 
+  const learners = (await CandidateModel.find({ candidateId: { $in: items.map((item) => item.candidateId) } }).select({ candidateId: 1, fullName: 1, mobileNumber: 1 })) as Array<{ candidateId: string; fullName: string; mobileNumber: string }>;
+  const learnerById = new Map(learners.map((learner) => [learner.candidateId, learner]));
+
   return {
-    items: items.map((item) => serializeSyncJob(item)),
+    items: items.map((item) => ({
+      ...serializeSyncJob(item),
+      learnerMobile: learnerById.get(item.candidateId)?.mobileNumber ?? null,
+      learnerName: learnerById.get(item.candidateId)?.fullName ?? null,
+    })),
     page: query.page,
     pageSize: query.pageSize,
     statusCounts: buildSyncJobStatusCounts(statusRows),
@@ -2468,12 +2489,12 @@ export async function getSyncJob(actor: AuthSession, syncJobId: string) {
   const job = await SyncJobModel.findOne({ syncJobId });
 
   if (!job) {
-    throw new ApiError(404, "SYNC_JOB_NOT_FOUND", "Sync job not found");
+    throw new ApiError(404, "SYNC_JOB_NOT_FOUND", "This entry is not here any more");
   }
 
-  const candidate = await CandidateModel.findOne({ candidateId: job.candidateId }).select({ centerId: 1 });
+  const candidate = await CandidateModel.findOne({ candidateId: job.candidateId });
   if (!candidate) {
-    throw new ApiError(404, "CANDIDATE_NOT_FOUND", "Candidate not found for sync job");
+    throw new ApiError(404, "CANDIDATE_NOT_FOUND", "This learner was deleted");
   }
 
   resolveScopedCenterFilter(actor, candidate.centerId);
@@ -2482,6 +2503,7 @@ export async function getSyncJob(actor: AuthSession, syncJobId: string) {
 
   return {
     ...serializeSyncJob(job),
+    learner: serializeCandidate(candidate),
     transactions: transactions.map((transaction) => ({
       transactionId: transaction.transactionId,
       operation: transaction.operation,
@@ -2500,24 +2522,24 @@ export async function retrySyncJob(actor: AuthSession, syncJobId: string, reques
   const job = await SyncJobModel.findOne({ syncJobId });
 
   if (!job) {
-    throw new ApiError(404, "SYNC_JOB_NOT_FOUND", "Sync job not found");
+    throw new ApiError(404, "SYNC_JOB_NOT_FOUND", "This entry is not here any more");
   }
 
   const candidate = await CandidateModel.findOne({ candidateId: job.candidateId });
 
   if (!candidate) {
-    throw new ApiError(404, "CANDIDATE_NOT_FOUND", "Candidate not found");
+    throw new ApiError(404, "CANDIDATE_NOT_FOUND", "This learner is not here any more");
   }
 
   resolveScopedCenterFilter(actor, candidate.centerId);
 
   if (job.status === "processing") {
-    throw new ApiError(409, "SYNC_JOB_BUSY", "Sync job is currently processing");
+    throw new ApiError(409, "SYNC_JOB_BUSY", "This learner is being sent now. Please wait");
   }
 
   // A failed learner may have been linked to an existing SIDH ID since; retrying would register them twice.
   if (candidate.sidhCandidateId) {
-    throw new ApiError(409, "SYNC_NOT_REQUIRED", "Candidate is already linked with Skill India");
+    throw new ApiError(409, "SYNC_NOT_REQUIRED", "This learner is already on SIDH");
   }
 
   // A fresh start with every try, unless the worker has picked it up in the meantime.
@@ -2527,7 +2549,7 @@ export async function retrySyncJob(actor: AuthSession, syncJobId: string, reques
     { returnDocument: "after" },
   );
   if (!requeued) {
-    throw new ApiError(409, "SYNC_JOB_BUSY", "Sync job is currently processing");
+    throw new ApiError(409, "SYNC_JOB_BUSY", "This learner is being sent now. Please wait");
   }
 
   candidate.syncState = {

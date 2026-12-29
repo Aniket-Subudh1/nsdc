@@ -108,12 +108,12 @@ type LearnerRow = WithOwnNumbers & {
 
 const portalContent = {
   admin: {
-    description: "Send training, assessment and certification details to SIDH for the enrolled learners of a batch.",
-    heading: "Assessment Update",
+    description: "Fill in the results of a batch and send them to SIDH.",
+    heading: "Assessment",
   },
   training_partner: {
-    description: "Record assessment results and certification details for your batch learners and send them to SIDH.",
-    heading: "Assessment Update",
+    description: "Fill in the results of your batch and send them to SIDH.",
+    heading: "Assessment",
   },
 } as const;
 
@@ -223,7 +223,7 @@ function EntryFields({
         >
           <option value="">Choose</option>
           <option value="completed">Completed</option>
-          <option value="dropout">Dropout</option>
+          <option value="dropout">Dropout (left the training)</option>
         </select>,
       )}
       {field(
@@ -366,7 +366,7 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
       // Every batch, not just the newest 100, so older batches can still be picked.
       setBatches((await fetchAllPages<BatchListItem>("/api/v1/batches")).items);
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to load batches");
+      toast.error(error instanceof ClientApiError ? error.message : "Could not load batches");
     } finally {
       loadState.end();
     }
@@ -402,7 +402,7 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
       }
     } catch (error) {
       if (latestRequest.current === request) {
-        toast.error(error instanceof ClientApiError ? error.message : "Unable to load the learners of this batch");
+        toast.error(error instanceof ClientApiError ? error.message : "Could not load the learners of this batch");
       }
     } finally {
       if (latestRequest.current === request) {
@@ -442,7 +442,7 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
   function fillTicked() {
     const change = Object.fromEntries(Object.entries(fill).filter(([, value]) => value.trim() !== "")) as Partial<AssessmentEntry>;
     if (Object.keys(change).length === 0) {
-      toast.error("Enter at least one value to fill in");
+      toast.error("Fill in at least one box first");
       return;
     }
     setHasUnsentChanges(true);
@@ -466,16 +466,16 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
     }
     if (incompleteCount > 0) {
       showOnlyIncomplete(true);
-      toast.error(`${incompleteCount} learner${incompleteCount === 1 ? " still needs" : "s still need"} values. They are listed now, each with what is missing.`);
+      toast.error(`${incompleteCount} learner${incompleteCount === 1 ? " still needs" : "s still need"} something filled in. They are shown now, each with what is missing.`);
       return;
     }
     const missingShared = [
       ["assessor ID", shared.assessorID],
-      ["assessor name", shared.assessorName],
+      ["name of the assessor", shared.assessorName],
       ["assessment agency", shared.assessmentAgency],
-      ["assessment date", shared.assessmentDate],
-      ["certifying agency", shared.certifyingAgency],
-      ["certification date", shared.certificationDate],
+      ["date of the assessment", shared.assessmentDate],
+      ["agency that gives the certificate", shared.certifyingAgency],
+      ["date of the certificate", shared.certificationDate],
     ].filter(([, value]) => !value!.trim());
     if (missingShared.length > 0) {
       toast.error(`Fill in the ${missingShared.map(([label]) => label).join(", ")} first`);
@@ -486,9 +486,9 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
     const attendance = totals.lowestAttendance === totals.highestAttendance ? `${totals.lowestAttendance}%` : `${totals.lowestAttendance}% to ${totals.highestAttendance}%`;
     if (
       !window.confirm(
-        `Send the assessment of ${batchTitle(selectedBatch)} to NSDC_SIDH?\n\n` +
+        `Send the results of ${batchTitle(selectedBatch)} to SIDH?\n\n` +
           `Learners: ${rows.length}\nPass: ${totals.pass}\nFail: ${totals.fail}\nDropout: ${totals.dropout}\nCertified: ${totals.certified}\nAttendance: ${attendance}\n\n` +
-          "NSDC_SIDH takes one assessment per batch. After it is accepted, these values cannot be changed.",
+          "Please check once more. SIDH takes the results of a batch only one time. After that nothing can be changed.",
       )
     ) {
       return;
@@ -525,9 +525,9 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
         }),
         method: "POST",
       });
-      toast.success(`NSDC_SIDH accepted the assessment of ${result.learnerCount} learners`, { description: result.message });
+      toast.success(`SIDH has the results of ${result.learnerCount} learners`, { description: result.message });
     } catch (error) {
-      toastSyncProblem(error instanceof ClientApiError ? error.message : "The connection was lost while sending. Check the status of the batch below before sending again.", "assessment");
+      toastSyncProblem(error instanceof ClientApiError ? error.message : "The internet connection was lost. First look at the status below, then send again if needed.", "assessment");
     } finally {
       setIsSubmitting(false);
       // Whatever happened, show what the server knows now, and keep what was typed.
@@ -547,7 +547,7 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
     try {
       const excelRows = await parseAssessmentExcelFile(file);
       if (excelRows.length === 0) {
-        toast.error("The Excel file has no rows with values");
+        toast.error("The Excel file is empty");
         return;
       }
       const result = applyAssessmentExcelRows(rows, excelRows);
@@ -555,14 +555,14 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
       // A learner named in the file has the file's numbers; the others are as they were.
       setRows(result.rows.map((row, index) => (row === rows[index] ? row : markOwnNumbers(row, row.entry))));
       setExcelProblems(result.problems);
-      const applied = `${result.applied} of ${rows.length} learners filled in from the file`;
+      const applied = `${result.applied} of ${rows.length} learners filled in from the Excel file`;
       if (result.problems.length > 0) {
-        toast.warning(applied, { description: `${result.problems.length} problem${result.problems.length === 1 ? "" : "s"} found, listed above the learners.` });
+        toast.warning(applied, { description: `${result.problems.length} mistake${result.problems.length === 1 ? "" : "s"} found. They are shown above the learners.` });
       } else {
         toast.success(applied);
       }
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Unable to read the assessment Excel file");
+      toast.error(error instanceof Error ? error.message : "Could not read the Excel file");
     } finally {
       setIsImportingExcel(false);
     }
@@ -590,7 +590,7 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
     <div className="flex flex-1 flex-col gap-5 bg-slate-100 px-4 py-4 md:gap-6 md:px-8 md:py-8">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-sky-600">Operations</p>
+          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-sky-600">Daily work</p>
           <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">{content.heading}</h1>
           <p className="mt-1 max-w-2xl text-sm text-slate-600">{content.description}</p>
         </div>
@@ -614,21 +614,21 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
 
       <section className="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <div className="space-y-2">
-          <Label htmlFor="batchId">Training batch</Label>
+          <Label htmlFor="batchId">Batch</Label>
           <select id="batchId" className={selectClassName} value={selectedBatchId} onChange={(event) => selectBatch(event.target.value)}>
-            <option value="">Select a batch</option>
-            {groups.waiting.length > 0 ? <optgroup label="Waiting for assessment">{groups.waiting.map(batchOption)}</optgroup> : null}
-            {groups.done.length > 0 ? <optgroup label="Assessment already sent, or cancelled">{groups.done.map(batchOption)}</optgroup> : null}
-            {groups.notReady.length > 0 ? <optgroup label="No learners enrolled on SIDH yet">{groups.notReady.map(batchOption)}</optgroup> : null}
+            <option value="">Choose a batch</option>
+            {groups.waiting.length > 0 ? <optgroup label="Results not sent yet">{groups.waiting.map(batchOption)}</optgroup> : null}
+            {groups.done.length > 0 ? <optgroup label="Results sent, or batch cancelled">{groups.done.map(batchOption)}</optgroup> : null}
+            {groups.notReady.length > 0 ? <optgroup label="No learners on SIDH yet">{groups.notReady.map(batchOption)}</optgroup> : null}
           </select>
         </div>
         {selectedBatch && batchPage ? (
           <p className="mt-3 text-xs text-slate-600">
-            {formatSidhLifecycleLabel(batchPage.sidhStage) ?? "Not on SIDH yet"} · {rows.length} learners enrolled on SIDH
-            {leftOutCount > 0 ? ` · ${leftOutCount} in this batch are not enrolled there, so they are not part of the assessment` : ""}
+            {formatSidhLifecycleLabel(batchPage.sidhStage) ?? "Not on SIDH yet"} · {rows.length} learners on SIDH
+            {leftOutCount > 0 ? ` · ${leftOutCount} learners are not on SIDH, so they are left out` : ""}
             {batchPage.totalSessions > 0
-              ? ` · attendance recorded for ${batchPage.totalSessions} uploaded session${batchPage.totalSessions === 1 ? "" : "s"}`
-              : " · no attendance uploaded for this batch"}
+              ? ` · attendance uploaded for ${batchPage.totalSessions} day${batchPage.totalSessions === 1 ? "" : "s"}`
+              : " · no attendance uploaded"}
           </p>
         ) : null}
       </section>
@@ -643,12 +643,12 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
         assessment.status === "sending" ? (
           <div className="flex items-start gap-2 rounded-2xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-900">
             <IconLoader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin" />
-            <p>The assessment of this batch is being sent to NSDC_SIDH since {formatUserDateTime(assessment.requestedAt)}. Press Refresh to see how it ended.</p>
+            <p>The results are being sent to SIDH since {formatUserDateTime(assessment.requestedAt)}. Press Refresh to see if it is finished.</p>
           </div>
         ) : (
           <div className="space-y-1">
             <p className="text-xs text-slate-500">
-              Last try: {formatUserDateTime(assessment.requestedAt)}. The values sent then are filled in below.
+              Last try: {formatUserDateTime(assessment.requestedAt)}. What you sent then is filled in below.
             </p>
             <SyncProblemNotice area="assessment" code={assessment.status === "unconfirmed" ? "ASSESSMENT_UNCONFIRMED" : null} message={assessment.message} />
           </div>
@@ -661,14 +661,14 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
             <IconCircleCheck className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
             <div className="text-sm text-emerald-900">
               <p className="font-semibold">
-                {batchPage.sidhStage === "cancelled" ? "This batch is cancelled, so it takes no assessment" : "NSDC_SIDH has the assessment of this batch"}
+                {batchPage.sidhStage === "cancelled" ? "This batch is cancelled. No results can be sent" : "SIDH has the results of this batch"}
               </p>
               {assessment?.status === "accepted" ? (
                 <p className="mt-1 text-emerald-800">
-                  Sent on {formatUserDateTime(assessment.requestedAt)} for {assessment.learners.length} learners. NSDC_SIDH takes only one, so it cannot be changed here.
+                  Sent on {formatUserDateTime(assessment.requestedAt)} for {assessment.learners.length} learners. They cannot be changed any more.
                 </p>
               ) : batchPage.sidhStage === "cancelled" ? null : (
-                <p className="mt-1 text-emerald-800">It was sent before this app kept the values, so they can only be seen on the NSDC_SIDH portal.</p>
+                <p className="mt-1 text-emerald-800">You can see these results only on the SIDH website.</p>
               )}
             </div>
           </div>
@@ -678,7 +678,7 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
                 <table className="w-full min-w-[760px] text-sm">
                   <thead>
                     <tr className="border-b border-slate-100 bg-slate-50 text-left text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                      {["Learner", "NSDC_SIDH ID", "Training", "Attendance", "Result", "Score", "Grade", "Certified"].map((heading) => (
+                      {["Learner", "SIDH ID", "Training", "Attendance", "Result", "Score", "Grade", "Certified"].map((heading) => (
                         <th key={heading} className="px-3 py-2">
                           {heading}
                         </th>
@@ -692,7 +692,7 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
                           {batchPage.candidates.find((candidate) => candidate.candidateId === learner.candidateId)?.candidateName ?? learner.candidateId}
                         </td>
                         <td className="px-3 py-2 text-slate-600">{learner.sidhCandidateId}</td>
-                        <td className="px-3 py-2 text-slate-600">{learner.trainingStatus === "dropout" ? "Dropout" : "Completed"}</td>
+                        <td className="px-3 py-2 text-slate-600">{learner.trainingStatus === "dropout" ? "Dropout (left the training)" : "Completed"}</td>
                         <td className="px-3 py-2 text-slate-600">{learner.attendance}%</td>
                         <td className="px-3 py-2 text-slate-600">{learner.result}</td>
                         <td className="px-3 py-2 text-slate-600">{learner.score}%</td>
@@ -712,7 +712,7 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
       {batchPage && !closed && rows.length === 0 ? (
         <div className="flex items-start gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
           <IconAlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          <p>No learner of this batch is enrolled on NSDC_SIDH yet, so there is nobody to assess. Push the batch and its learners from the Batches page first.</p>
+          <p>The learners of this batch are not on SIDH yet. Open the Batches page and send the batch first.</p>
         </div>
       ) : null}
 
@@ -720,16 +720,16 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
         <>
           <section className="rounded-3xl border border-slate-200 bg-white shadow-sm">
             <div className="border-b border-slate-100 px-4 py-4 sm:px-5">
-              <h2 className="text-sm font-semibold text-slate-900">Batch defaults and shared details</h2>
+              <h2 className="text-sm font-semibold text-slate-900">Same for every learner</h2>
               <p className="text-xs text-slate-500">
-                New entries start with 100% attendance, 100% score and grade A. Change the batch defaults here or edit individual learners below.
+                The boxes start with 100% attendance, 100% score and grade A. Type the real numbers here for all learners, or below for one learner.
               </p>
             </div>
             <div className="grid gap-4 p-4 sm:grid-cols-2 sm:p-5 lg:grid-cols-4">
               {(
                 [
-                  ["attendance", "Attendance % of the learners"],
-                  ["score", "Score % of the learners"],
+                  ["attendance", "Attendance % for all"],
+                  ["score", "Score % for all"],
                 ] as const
               ).map(([name, label]) => (
                 <div key={name} className="space-y-2">
@@ -740,11 +740,11 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
               {(
                 [
                   ["assessorID", "Assessor ID", "text", "ASSR_001"],
-                  ["assessorName", "Assessor name", "text", "Assessor One"],
-                  ["assessmentAgency", "Assessment agency", "text", ""],
-                  ["assessmentDate", "Assessment uploaded on", "date", ""],
-                  ["certifyingAgency", "Certifying agency", "text", ""],
-                  ["certificationDate", "Certification date", "date", ""],
+                  ["assessorName", "Name of the assessor", "text", "Assessor One"],
+                  ["assessmentAgency", "Agency that did the assessment", "text", ""],
+                  ["assessmentDate", "Date of the assessment", "date", ""],
+                  ["certifyingAgency", "Agency that gives the certificate", "text", ""],
+                  ["certificationDate", "Date of the certificate", "date", ""],
                 ] as const
               ).map(([name, label, type, placeholder]) => (
                 <div key={name} className="space-y-2">
@@ -758,7 +758,7 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
           <section className="rounded-3xl border border-slate-200 bg-white shadow-sm">
             <div className="border-b border-slate-100 px-4 py-4 sm:px-5">
               <h2 className="text-sm font-semibold text-slate-900">Change several learners at once</h2>
-              <p className="text-xs text-slate-500">For a group that differs from the rest: tick them in the list below, enter their values, then change them. Boxes left blank here change nothing.</p>
+              <p className="text-xs text-slate-500">For some learners who are different: tick them below, fill in the boxes here and press the button. Empty boxes change nothing.</p>
             </div>
             <div className="grid gap-3 p-4 sm:grid-cols-3 sm:p-5 lg:grid-cols-7">
               <EntryFields entry={fill} idPrefix="fill" onChange={(change) => setFill((current) => ({ ...current, ...change }))} />
@@ -778,7 +778,7 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
           {excelProblems.length > 0 ? (
             <section role="alert" className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
               <p className="font-semibold">
-                {excelProblems.length} problem{excelProblems.length === 1 ? "" : "s"} in the Excel file. Correct them in the file and upload it again, or fill the values in below.
+                {excelProblems.length} mistake{excelProblems.length === 1 ? "" : "s"} in the Excel file. Correct the file and upload it again, or type it below.
               </p>
               <ul className="mt-2 max-h-48 list-disc space-y-0.5 overflow-y-auto pl-5 text-xs">
                 {excelProblems.slice(0, MAX_LISTED_PROBLEMS).map((problem) => (
@@ -795,8 +795,8 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
                 <h2 className="text-sm font-semibold text-slate-900">Learners</h2>
                 <p className={cn("text-xs", incompleteCount > 0 ? "text-amber-700" : "text-emerald-700")}>
                   {incompleteCount > 0
-                    ? `${incompleteCount} of ${rows.length} learners still need values. NSDC_SIDH takes one assessment per batch, so all are sent together.`
-                    : `All ${rows.length} learners are complete.`}
+                    ? `${incompleteCount} of ${rows.length} learners are not finished. All learners are sent together.`
+                    : `All ${rows.length} learners are finished.`}
                 </p>
               </div>
               <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
@@ -828,7 +828,7 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
                     onChange={(event) => showOnlyIncomplete(event.target.checked)}
                     className="rounded border-slate-300"
                   />
-                  Only learners with something missing
+                  Show only learners who are not finished
                 </label>
                 <button
                   type="button"
@@ -837,13 +837,13 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
                   className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
                 >
                   {isSubmitting ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconSend className="h-4 w-4" />}
-                  {isSubmitting ? "Sending to SIDH, this can take some minutes" : `Send all ${rows.length} to SIDH`}
+                  {isSubmitting ? "Sending to SIDH. This can take some minutes" : `Send all ${rows.length} to SIDH`}
                 </button>
               </div>
             </div>
 
             {matchingRows.length === 0 ? (
-              <p className="px-4 py-12 text-center text-sm text-slate-500">Nothing is missing: every learner is complete.</p>
+              <p className="px-4 py-12 text-center text-sm text-slate-500">Every learner is finished.</p>
             ) : (
               <>
                 <label className="flex items-center gap-2 border-b border-slate-100 bg-slate-50 px-4 py-2.5 text-xs font-medium text-slate-600 sm:px-5">
@@ -866,15 +866,15 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
                             }
                             aria-label={`Tick ${row.candidateName ?? row.candidateId}`}
                           />
-                          <p className="text-sm font-medium text-slate-900">{row.candidateName ?? "Unnamed learner"}</p>
+                          <p className="text-sm font-medium text-slate-900">{row.candidateName ?? "Learner without a name"}</p>
                           <p className="text-xs text-slate-500">{row.sidhCandidateId ?? "No SIDH ID"}</p>
                           {problems.length > 0 ? (
                             <p className="text-xs text-rose-700">{problems.join(", ")}</p>
                           ) : (
-                            <p className="text-xs text-emerald-700">Complete</p>
+                            <p className="text-xs text-emerald-700">Finished</p>
                           )}
                           {recordedAttendance !== null && recordedAttendance !== attendance ? (
-                            <p className="text-xs text-slate-500">Recorded attendance: {recordedAttendance}%</p>
+                            <p className="text-xs text-slate-500">Uploaded attendance: {recordedAttendance}%</p>
                           ) : null}
                           {attendance !== null && attendance < batchPage.assessmentEligibilityThreshold ? (
                             <p className="text-xs text-amber-700">Attendance is below {batchPage.assessmentEligibilityThreshold}%</p>
@@ -899,8 +899,8 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
           <span className="mx-auto inline-flex rounded-2xl bg-sky-50 p-3 text-sky-600">
             <IconClipboardCheck className="h-6 w-6" />
           </span>
-          <h2 className="mt-4 text-lg font-semibold text-slate-900">Choose a batch to begin</h2>
-          <p className="mx-auto mt-2 max-w-md text-sm text-slate-500">Select a batch whose learners are enrolled on SIDH, fill in their results and send them together.</p>
+          <h2 className="mt-4 text-lg font-semibold text-slate-900">Choose a batch</h2>
+          <p className="mx-auto mt-2 max-w-md text-sm text-slate-500">Then fill in the results and send them to SIDH.</p>
         </section>
       ) : null}
     </div>

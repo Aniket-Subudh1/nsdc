@@ -102,7 +102,7 @@ describe("batch enrollment workbook", () => {
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load(buffer);
 
-    expect(workbook.getWorksheet("Instructions")?.getCell("A1").value).toBe("Bulk batch enrollment");
+    expect(workbook.getWorksheet("Instructions")?.getCell("A1").value).toBe("Learners for one batch");
     expect(workbook.getWorksheet("Metadata")?.state).toBe("veryHidden");
     expect(workbook.getWorksheet("Learners")?.getCell("A2").dataValidation).toMatchObject({
       type: "list",
@@ -138,6 +138,6 @@ describe("batch enrollment workbook", () => {
     const ExcelJS = (await import("exceljs")).default;
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load(buffer);
-    expect(workbook.getWorksheet("Instructions")?.getCell("A1").value).toBe("Fill multiple batches");
+    expect(workbook.getWorksheet("Instructions")?.getCell("A1").value).toBe("Learners for many batches");
   });
 });

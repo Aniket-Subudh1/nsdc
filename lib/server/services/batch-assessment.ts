@@ -1,4 +1,4 @@
-import { type AssessmentEntry, gradeFromPercentage, listAssessmentEntryProblems, readWholePercentage } from "@/lib/assessment-entry";
+import { NO_RESULT, NO_TRAINING_STATUS, type AssessmentEntry, gradeFromPercentage, listAssessmentEntryProblems, readWholePercentage } from "@/lib/assessment-entry";
 import { extractSidhResponseMessage } from "@/lib/assessment-excel";
 import { bustDashboardCaches } from "@/lib/server/cache/invalidation";
 import { getEnv } from "@/lib/server/env";
@@ -88,7 +88,7 @@ export function checkAssessmentInput(enrolled: EnrolledLearner[], candidates: Tr
     const sidhCandidateId = candidate.candidateID.trim().toUpperCase();
     const learner = bySidhId.get(sidhCandidateId);
     if (!learner) {
-      problems.push({ field: sidhCandidateId, message: `${sidhCandidateId} is not enrolled in this batch on NSDC_SIDH` });
+      problems.push({ field: sidhCandidateId, message: `${sidhCandidateId} is not in this batch on SIDH` });
       continue;
     }
     if (seen.has(sidhCandidateId)) {
@@ -100,9 +100,9 @@ export function checkAssessmentInput(enrolled: EnrolledLearner[], candidates: Tr
     const entry = toEntry(candidate);
     // Say what came in, rather than calling a value nobody understands "missing".
     const wrong = listAssessmentEntryProblems(entry).map((problem) =>
-      problem === "training status is missing"
+      problem === NO_TRAINING_STATUS
         ? `training status "${candidate.trainingDetails.trainingStatus}" is not Completed or Dropout`
-        : problem === "result is missing"
+        : problem === NO_RESULT
           ? `result "${candidate.assessmentDetails.assessmentStatus}" is not Pass or Fail`
           : problem,
     );
@@ -203,7 +203,7 @@ async function settleInterruptedSubmission(batchId: string, actorUserId: string)
   }
   await BatchAssessmentSubmissionModel.updateOne(
     { status: "sending", submissionId: stuck.submissionId },
-    { $set: { finishedAt: new Date(), message: "The app was interrupted before NSDC_SIDH answered.", status: "unconfirmed" } },
+    { $set: { finishedAt: new Date(), message: "The website stopped before SIDH answered.", status: "unconfirmed" } },
   );
 }
 
@@ -212,28 +212,28 @@ const isDuplicateKeyError = (error: unknown) => (error as { code?: number } | nu
 export async function submitBatchAssessment(actor: AuthSession, batchId: string, input: TrainingAssessmentSubmissionInput, requestId: string) {
   await connectToDatabase();
   if (!canManageBatchSync(actor.user.roles)) {
-    throw new ApiError(403, "FORBIDDEN", "You do not have permission to submit batch assessment data");
+    throw new ApiError(403, "FORBIDDEN", "You are not allowed to send results");
   }
 
   const { batch, sidhBatchId } = await resolveSidhBatchIdForActor(actor, batchId);
   const remoteBatchId = String(sidhBatchId);
   if (input.batchId !== undefined && String(input.batchId) !== remoteBatchId) {
-    throw new ApiError(409, "ASSESSMENT_BATCH_MISMATCH", `This page was opened for SIDH batch ${input.batchId}, but the batch is now linked to ${remoteBatchId}. Refresh the page and check the learners.`);
+    throw new ApiError(409, "ASSESSMENT_BATCH_MISMATCH", `The SIDH ID of this batch was ${input.batchId} and is now ${remoteBatchId}. Refresh the page and check the learners.`);
   }
 
   await settleInterruptedSubmission(batch.batchId, actor.user.id);
   const syncState = await BatchSyncStateModel.findOne({ batchId: batch.batchId }).lean();
   const stage = syncState?.batchSync?.remoteStatus ?? "active";
   if (stage === "cancelled" || batch.status === "cancelled") {
-    throw new ApiError(409, "REMOTE_BATCH_CANCELLED", "This batch is cancelled, so no assessment can be sent for it");
+    throw new ApiError(409, "REMOTE_BATCH_CANCELLED", "This batch is cancelled. No results can be sent");
   }
   if (stage === "assessed" || stage === "certified") {
-    throw new ApiError(409, "ASSESSMENT_ALREADY_ACCEPTED", "NSDC_SIDH has already accepted the assessment of this batch and takes only one, so nothing was sent.");
+    throw new ApiError(409, "ASSESSMENT_ALREADY_ACCEPTED", "SIDH already has the results of this batch. Nothing was sent.");
   }
 
   const enrolled = await loadEnrolledLearners(batch.batchId);
   if (enrolled.length === 0) {
-    throw new ApiError(409, "ASSESSMENT_NO_ENROLLED_LEARNERS", "No learner of this batch is enrolled on NSDC_SIDH yet, so there is nobody to assess.");
+    throw new ApiError(409, "ASSESSMENT_NO_ENROLLED_LEARNERS", "The learners of this batch are not on SIDH yet.");
   }
   const { learners, problems } = checkAssessmentInput(enrolled, input.candidates);
   if (problems.length > 0) {
@@ -241,7 +241,7 @@ export async function submitBatchAssessment(actor: AuthSession, batchId: string,
     throw new ApiError(
       400,
       "ASSESSMENT_INCOMPLETE",
-      `Nothing was sent. NSDC_SIDH takes one assessment per batch, so all ${enrolled.length} enrolled learners must be complete`,
+      `Nothing was sent. First fill in all ${enrolled.length} learners`,
       rest > 0 ? [...problems.slice(0, MAX_NAMED_PROBLEMS), { message: `and ${rest} more` }] : problems,
     );
   }
@@ -270,7 +270,7 @@ export async function submitBatchAssessment(actor: AuthSession, batchId: string,
     await BatchAssessmentSubmissionModel.create(submission);
   } catch (error) {
     if (isDuplicateKeyError(error)) {
-      throw new ApiError(409, "ASSESSMENT_IN_PROGRESS", "The assessment of this batch is being sent to NSDC_SIDH right now. Wait for it to finish.");
+      throw new ApiError(409, "ASSESSMENT_IN_PROGRESS", "The results are being sent to SIDH now. Please wait.");
     }
     throw error;
   }
@@ -314,13 +314,13 @@ export async function submitBatchAssessment(actor: AuthSession, batchId: string,
         await bustDashboardCaches();
         throw toApiErrorFromSidh(error);
       }
-      accepted = { message: "NSDC_SIDH had already accepted the assessment sent before, so that one counts and not this one.", submission: earlierUnclear };
+      accepted = { message: "SIDH already had the results you sent before. Those count, not these.", submission: earlierUnclear };
     } else if (isAssessmentOutcomeUnclear(error)) {
       await finishSubmission(submission.submissionId, "unconfirmed", error.message);
       throw new ApiError(
         502,
         "ASSESSMENT_UNCONFIRMED",
-        `NSDC_SIDH gave no clear answer, so it may or may not have saved the assessment. (${error.message.slice(0, 160)})`,
+        `SIDH gave no clear answer, so it may or may not have saved the assessment. (${error.message.slice(0, 160)})`,
       );
     } else {
       await finishSubmission(submission.submissionId, "refused", error.message);
@@ -332,7 +332,7 @@ export async function submitBatchAssessment(actor: AuthSession, batchId: string,
     await recordAcceptedSubmission(accepted.submission, accepted.message, actor.user.id);
   } catch (error) {
     console.error(`[assessment] SIDH accepted it but saving failed for ${batch.batchId}`, error);
-    throw new ApiError(500, "ASSESSMENT_NOT_RECORDED", "NSDC_SIDH accepted the assessment, but saving that here failed. Do not send it again: press Refresh status on the batch in about ten minutes.");
+    throw new ApiError(500, "ASSESSMENT_NOT_RECORDED", "SIDH has the results, but they could not be saved here. Do not send again. Press Refresh status on the batch after ten minutes.");
   }
 
   await writeAuditLog({

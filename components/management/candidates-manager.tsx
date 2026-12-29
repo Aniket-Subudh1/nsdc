@@ -50,7 +50,6 @@ import {
 } from "@/lib/candidate-location-options";
 import {
   COMPLETED_COURSE_LIST_MODES,
-  DEFAULT_COMPLETED_COURSE_LIST_MODE,
   type CompletedCourseListMode,
 } from "@/lib/completed-course-list-filter";
 import { cn } from "@/lib/utils";
@@ -136,6 +135,8 @@ type CandidateRecord = {
   registrationMode: "internal_registration" | "existing_sidh_link";
   sidhCandidateId: string | null;
   /** Other learner records with the same NSDC_SIDH ID; NSDC_SIDH sees them all as one person. */
+  /** Whether the learner is in a batch or has finished a course; only the list says so. */
+  courseStage?: "completed" | "in_batch" | "none";
   sharedSidhIdWith?: Array<{ candidateId: string; fullName: string; mobileNumber: string | null }>;
   createdAt: string | null;
   syncState: {
@@ -184,6 +185,10 @@ type SyncJobRecord = {
   entityId: string;
   entityType: string;
   latestRemoteCandidateId: string | null;
+  /** The learner as saved here; only the details of one entry have it. */
+  learner?: Record<string, unknown>;
+  learnerMobile?: string | null;
+  learnerName?: string | null;
   nextRunAt?: string | null;
   payloadSnapshot: Record<string, unknown>;
   retryCount: number;
@@ -268,7 +273,7 @@ type ImportRowPreview = {
   state: string;
 };
 
-const EMPTY_FIELD = "Not provided";
+const EMPTY_FIELD = "Not filled in";
 
 function displayImportValue(value: string) {
   const trimmed = value.trim();
@@ -305,9 +310,9 @@ function extractImportRowPreview(normalized: Record<string, unknown>): ImportRow
 
 const IMPORT_FIELD_LABELS: Record<string, string> = {
   program: "Program",
-  duplicateHash: "Duplicate check",
+  duplicateHash: "Already saved?",
   "contactDetails.email": "Email",
-  "contactDetails.phone": "Phone",
+  "contactDetails.phone": "Mobile",
   "locationDetails.centerName": "Training center",
   "locationDetails.district": "District",
   "locationDetails.state": "State",
@@ -316,9 +321,9 @@ const IMPORT_FIELD_LABELS: Record<string, string> = {
   "personalDetails.firstName": "Full name",
   "personalDetails.gender": "Gender",
   "personalDetails.guardianName": "Guardian name",
-  "personalDetails.namePrefix": "Name prefix",
-  "referenceDetails.courseName": "Course (reference only)",
-  "referenceDetails.sectorName": "Sector (reference only)",
+  "personalDetails.namePrefix": "Title (Mr, Mrs, Ms)",
+  "referenceDetails.courseName": "Course",
+  "referenceDetails.sectorName": "Sector",
 };
 
 function formatImportError(error: { field?: string; message: string }) {
@@ -327,8 +332,8 @@ function formatImportError(error: { field?: string; message: string }) {
     : null;
   const message = error.message
     .replace(/Matches existing candidate (\S+)/, "Already saved as learner $1")
-    .replace(/Matches another row in this import/, "Same phone number appears again in this file")
-    .replace(/Mobile number already used by (\S+)/, "Phone already used by learner $1");
+    .replace(/Matches another row in this import/, "This mobile number is in the file twice")
+    .replace(/Mobile number already used by (\S+)/, "This mobile number belongs to learner $1");
 
   return fieldLabel ? `${fieldLabel}: ${message}` : message;
 }
@@ -336,8 +341,8 @@ function formatImportError(error: { field?: string; message: string }) {
 function formatImportStatusLabel(status: string) {
   const labels: Record<string, string> = {
     committed: "Saved",
-    duplicate: "Duplicate",
-    invalid: "Has errors",
+    duplicate: "Already there",
+    invalid: "Need correction",
     skipped: "Not saved",
     valid: "Ready to save",
   };
@@ -457,12 +462,12 @@ type CandidateWorkspaceTab = "all_candidates" | "bulk_upload" | "skill_india_que
 const portalContent = {
   admin: {
     description:
-      "Register learners one at a time or in bulk, then send them to the NSDC_SIDH portal when ready.",
+      "Add learners one by one or from Excel, then send them to SIDH.",
     heading: "Learners",
   },
   training_partner: {
     description:
-      "Manage learners at your centers — register, import from Excel, and track NSDC_SIDH portal sync.",
+      "Add the learners of your centers, send them to SIDH and see how it went.",
     heading: "Learners",
   },
 } as const;
@@ -472,8 +477,8 @@ const syncJobStatusOptions = ["queued", "processing", "succeeded", "failed", "ma
 const pageSizeOptions = [25, 50, 100];
 const candidateWorkspaceTabs: Array<{ icon: React.ReactNode; id: CandidateWorkspaceTab; label: string }> = [
   { icon: <IconUsers className="h-4 w-4" />, id: "all_candidates", label: "All learners" },
-  { icon: <IconFileSpreadsheet className="h-4 w-4" />, id: "bulk_upload", label: "Bulk import" },
-  { icon: <IconSend className="h-4 w-4" />, id: "skill_india_queue", label: "Sync queue" },
+  { icon: <IconFileSpreadsheet className="h-4 w-4" />, id: "bulk_upload", label: "Add from Excel" },
+  { icon: <IconSend className="h-4 w-4" />, id: "skill_india_queue", label: "Sending to SIDH" },
 ];
 
 type CenterOption = {
@@ -495,9 +500,12 @@ const emptyLinkForm = {
   sidhCandidateId: "",
 };
 
+/** The list shows all learners unless someone asks for fewer: a learner nobody can find looks like a lost one. */
+const EVERYONE: CompletedCourseListMode = "include";
+
 const initialCandidateFilters: CandidateFilters = {
   centerId: "",
-  completedCourse: DEFAULT_COMPLETED_COURSE_LIST_MODE,
+  completedCourse: EVERYONE,
   district: "",
   gender: "",
   page: 1,
@@ -797,7 +805,7 @@ function buildCandidateFilterQuery(filters: Pick<
     programId: filters.programId || undefined,
     registeredFrom: filters.registeredFrom || undefined,
     registeredTo: filters.registeredTo || undefined,
-    completedCourse: filters.completedCourse || DEFAULT_COMPLETED_COURSE_LIST_MODE,
+    completedCourse: filters.completedCourse || EVERYONE,
   });
 }
 
@@ -808,7 +816,7 @@ async function downloadCandidateExport(filters: CandidateFilters) {
   });
 
   if (!response.ok) {
-    let message = "Unable to export learners";
+    let message = "Could not download the learners";
     try {
       const payload = (await response.json()) as { message?: string };
       if (payload.message) {
@@ -863,7 +871,7 @@ function formatDateTime(value?: string | null) {
 
 function formatStatusLabel(value?: string | null) {
   if (!value) {
-    return "Unknown";
+    return "Not known";
   }
 
   if (isCandidateSyncGroupFilter(value)) {
@@ -871,15 +879,15 @@ function formatStatusLabel(value?: string | null) {
   }
 
   const labels: Record<string, string> = {
-    dead_letter: "Permanently failed",
-    failed: "Send failed",
-    linked: "Linked",
-    manual_review: "Needs review",
+    dead_letter: "Could not be sent",
+    failed: "Sending failed",
+    linked: "On SIDH",
+    manual_review: "Please check",
     not_queued: "Not sent",
     processing: "Sending now",
-    queued: "In queue",
-    succeeded: "Completed",
-    synced: "Registered",
+    queued: "Waiting to be sent",
+    succeeded: "Sent",
+    synced: "On SIDH",
   };
 
   return labels[value] ?? value.split("_").map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(" ");
@@ -895,6 +903,14 @@ type LearnerActionState = {
   statusLabel: string;
 };
 
+/** What is left to do for a learner who is on SIDH. */
+function afterSidhStep({ courseStage }: Pick<CandidateRecord, "courseStage">) {
+  if (courseStage === "completed") {
+    return "Nothing. The course is completed";
+  }
+  return courseStage === "in_batch" ? "Nothing. Already in a batch" : "Add this learner to a batch";
+}
+
 function getLearnerActionState(candidate: CandidateRecord): LearnerActionState {
   const status = candidate.syncState?.status ?? (candidate.sidhCandidateId ? "linked" : "not_queued");
 
@@ -903,10 +919,10 @@ function getLearnerActionState(candidate: CandidateRecord): LearnerActionState {
       canQueue: false,
       canSelect: false,
       canViewQueue: false,
-      disableReason: "This learner was linked from the NSDC_SIDH portal",
-      nextStep: "No sync needed — enroll in a batch when ready",
+      disableReason: "This learner was already on SIDH",
+      nextStep: afterSidhStep(candidate),
       status,
-      statusLabel: "Linked externally",
+      statusLabel: "On SIDH",
     };
   }
 
@@ -915,10 +931,10 @@ function getLearnerActionState(candidate: CandidateRecord): LearnerActionState {
       canQueue: false,
       canSelect: false,
       canViewQueue: false,
-      disableReason: "Already registered on the NSDC_SIDH portal",
-      nextStep: "Enroll this learner in a training batch",
+      disableReason: "Already on SIDH",
+      nextStep: afterSidhStep(candidate),
       status,
-      statusLabel: "Registered",
+      statusLabel: "On SIDH",
     };
   }
 
@@ -927,10 +943,10 @@ function getLearnerActionState(candidate: CandidateRecord): LearnerActionState {
       canQueue: false,
       canSelect: false,
       canViewQueue: true,
-      disableReason: "Already waiting in the sync queue",
-      nextStep: "Open Sync queue and run sync to submit",
+      disableReason: "Already waiting to be sent",
+      nextStep: "Nothing to do. It is sent by itself",
       status,
-      statusLabel: status === "processing" ? "Sending now" : "In queue",
+      statusLabel: status === "processing" ? "Sending now" : "Waiting to be sent",
     };
   }
 
@@ -939,9 +955,9 @@ function getLearnerActionState(candidate: CandidateRecord): LearnerActionState {
       canQueue: true,
       canSelect: true,
       canViewQueue: Boolean(candidate.syncState?.lastJobId),
-      nextStep: "Add to queue again, then run sync",
+      nextStep: "Correct the problem, then send again",
       status,
-      statusLabel: status === "failed" ? "Send failed" : "Needs review",
+      statusLabel: status === "failed" ? "Sending failed" : "Please check",
     };
   }
 
@@ -949,7 +965,7 @@ function getLearnerActionState(candidate: CandidateRecord): LearnerActionState {
     canQueue: true,
     canSelect: true,
     canViewQueue: false,
-    nextStep: "Select and add to NSDC_SIDH queue",
+    nextStep: "Send this learner to SIDH",
     status,
     statusLabel: "Ready to send",
   };
@@ -995,7 +1011,7 @@ async function uploadCandidateImport(form: ImportFormState) {
   const payload = (await response.json()) as ApiEnvelope<ImportJobRecord>;
 
   if (!response.ok || !payload.success) {
-    throw new ClientApiError(payload.message ?? "Import upload failed", response.status);
+    throw new ClientApiError(payload.message ?? "Could not upload the file", response.status);
   }
 
   return payload.data;
@@ -1086,33 +1102,13 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
       }),
     [candidateFilters.completedCourse, candidateFilters.page, candidateFilters.pageSize, sharedCandidateFilterQuery],
   );
-  const defaultLearnersCountKey = useMemo(
-    () =>
-      showingCompletedCourse
-        ? swrKey("/api/v1/candidates", {
-            ...sharedCandidateFilterQuery,
-            completedCourse: "exclude",
-            page: 1,
-            pageSize: 1,
-          })
-        : null,
-    [sharedCandidateFilterQuery, showingCompletedCourse],
-  );
-  const completedLearnersCountKey = useMemo(
-    () =>
-      showingCompletedCourse
-        ? null
-        : swrKey("/api/v1/candidates", {
-            ...sharedCandidateFilterQuery,
-            completedCourse: "only",
-            page: 1,
-            pageSize: 1,
-          }),
-    [sharedCandidateFilterQuery, showingCompletedCourse],
-  );
+  const showingNotCompleted = candidateFilters.completedCourse === "exclude";
+  /** How many learners a card would show; no request for the card that is open, the list itself knows. */
+  const countKeyFor = (mode: CompletedCourseListMode) =>
+    candidateFilters.completedCourse === mode ? null : swrKey("/api/v1/candidates", { ...sharedCandidateFilterQuery, completedCourse: mode, page: 1, pageSize: 1 });
   // Card totals come from the server, with the same filter the card applies when clicked,
   // so the number on the card is the number of learners the list then shows.
-  const isDefaultCourseMode = candidateFilters.completedCourse === DEFAULT_COMPLETED_COURSE_LIST_MODE;
+  const isDefaultCourseMode = candidateFilters.completedCourse === EVERYONE;
   const showingReadyToSend = isDefaultCourseMode && candidateFilters.syncStatus === "ready_to_send";
   const showingNeedsAttention = isDefaultCourseMode && candidateFilters.syncStatus === "needs_attention";
   const readyToSendCountKey = useMemo(
@@ -1122,7 +1118,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
         : swrKey("/api/v1/candidates", {
             ...sharedCandidateFilterQuery,
             syncStatus: "ready_to_send",
-            completedCourse: DEFAULT_COMPLETED_COURSE_LIST_MODE,
+            completedCourse: EVERYONE,
             page: 1,
             pageSize: 1,
           }),
@@ -1135,7 +1131,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
         : swrKey("/api/v1/candidates", {
             ...sharedCandidateFilterQuery,
             syncStatus: "needs_attention",
-            completedCourse: DEFAULT_COMPLETED_COURSE_LIST_MODE,
+            completedCourse: EVERYONE,
             page: 1,
             pageSize: 1,
           }),
@@ -1156,8 +1152,9 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
     isLoading: candidatesLoading,
     isValidating: candidatesValidating,
   } = useApiSWR<PagedCandidates>(candidatesKey);
-  const { data: defaultLearnersCountPage } = useApiSWR<PagedCandidates>(defaultLearnersCountKey);
-  const { data: completedLearnersCountPage } = useApiSWR<PagedCandidates>(completedLearnersCountKey);
+  const { data: everyoneCountPage } = useApiSWR<PagedCandidates>(countKeyFor(EVERYONE));
+  const { data: notCompletedCountPage } = useApiSWR<PagedCandidates>(countKeyFor("exclude"));
+  const { data: completedLearnersCountPage } = useApiSWR<PagedCandidates>(countKeyFor("only"));
   const { data: readyToSendCountPage } = useApiSWR<PagedCandidates>(readyToSendCountKey);
   // Every visible learner whose NSDC_SIDH ID another record also has, whatever the other filters say.
   const { data: sharedSidhIdCountPage } = useApiSWR<PagedCandidates>(
@@ -1179,9 +1176,8 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
     pageSize: candidatePage?.pageSize ?? candidateFilters.pageSize,
     total: candidatePage?.total ?? 0,
   };
-  const defaultLearnerTotal = showingCompletedCourse
-    ? (defaultLearnersCountPage?.total ?? null)
-    : candidatePagination.total;
+  const everyoneTotal = candidateFilters.completedCourse === EVERYONE ? candidatePagination.total : (everyoneCountPage?.total ?? null);
+  const notCompletedTotal = showingNotCompleted ? candidatePagination.total : (notCompletedCountPage?.total ?? null);
   const completedLearnerTotal = showingCompletedCourse
     ? candidatePagination.total
     : (completedLearnersCountPage?.total ?? null);
@@ -1324,7 +1320,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
     setActiveTab("all_candidates");
     setCandidateFilters((current) => ({
       ...current,
-      completedCourse: DEFAULT_COMPLETED_COURSE_LIST_MODE,
+      completedCourse: EVERYONE,
       page: 1,
       syncStatus: status,
     }));
@@ -1336,12 +1332,13 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
     setCandidateFilters({ ...initialCandidateFilters });
   }
 
-  function showCompletedCourseLearners() {
+  /** Opens the learners of one card; pressing it again goes back to everyone. */
+  function showByCourse(mode: CompletedCourseListMode) {
     setActiveTab("all_candidates");
     setSelectedCandidateIds([]);
     setCandidateFilters((current) => ({
       ...current,
-      completedCourse: current.completedCourse === "only" ? DEFAULT_COMPLETED_COURSE_LIST_MODE : "only",
+      completedCourse: current.completedCourse === mode ? EVERYONE : mode,
       page: 1,
     }));
   }
@@ -1350,7 +1347,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
     setCandidateFilters((current) => {
       const next = { ...current, page: 1, ...patch };
       if (next.registeredFrom && next.registeredTo && next.registeredFrom > next.registeredTo) {
-        toast.error("Registered from date must be on or before registered to date");
+        toast.error("The first date must be before the second date");
         return current;
       }
       return next;
@@ -1390,7 +1387,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
         setImportFilterOptions(rowData.filterOptions);
       }
     } catch (error) {
-      setErrorMessage(error instanceof ClientApiError ? error.message : "Unable to load import rows");
+      setErrorMessage(error instanceof ClientApiError ? error.message : "Could not show the rows of the file");
     } finally {
       setIsLoadingImportRows(false);
     }
@@ -1410,7 +1407,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
       setSelectedSyncJob(syncJob);
       setShowSyncDetailModal(true);
     } catch (error) {
-      setErrorMessage(error instanceof ClientApiError ? error.message : "Unable to load sync job details");
+      setErrorMessage(error instanceof ClientApiError ? error.message : "Could not show the sending details");
     } finally {
       setIsLoadingSyncDetail(false);
     }
@@ -1435,7 +1432,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
         setSelectedSyncJob(syncJob);
       }
     } catch (error) {
-      setErrorMessage(error instanceof ClientApiError ? error.message : "Unable to refresh candidate operations data");
+      setErrorMessage(error instanceof ClientApiError ? error.message : "Could not refresh the page. Please try again");
     }
   }
 
@@ -1445,7 +1442,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
       return;
     }
 
-    setErrorMessage(swrError instanceof ClientApiError ? swrError.message : "Unable to refresh candidate operations data");
+    setErrorMessage(swrError instanceof ClientApiError ? swrError.message : "Could not refresh the page. Please try again");
   }, [candidatesSwrError, syncJobsSwrError]);
 
   useEffect(() => {
@@ -1492,7 +1489,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
         }
       } catch (error) {
         if (isMounted) {
-          setErrorMessage(error instanceof ClientApiError ? error.message : "Unable to load import row review");
+          setErrorMessage(error instanceof ClientApiError ? error.message : "Could not show the rows of the file");
         }
       } finally {
         if (isMounted) {
@@ -1516,7 +1513,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
 
     try {
       if (!importForm.file) {
-        throw createApiError("Choose an Excel workbook before staging the import");
+        throw createApiError("Choose an Excel file first");
       }
 
       const importJob = await uploadCandidateImport(importForm);
@@ -1525,9 +1522,9 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
       setImportRowStatusFilter("");
       setImportReferenceFilters(initialImportReferenceFilters);
       setImportFilterOptions({ coursesBySector: {}, sectorNames: [] });
-      setSuccessMessage("File checked successfully");
+      setSuccessMessage("File checked");
     } catch (error) {
-      setErrorMessage(error instanceof ClientApiError ? error.message : "Unable to stage candidate import");
+      setErrorMessage(error instanceof ClientApiError ? error.message : "Could not check the file");
     } finally {
       setIsUploadingImport(false);
     }
@@ -1565,7 +1562,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
             ),
           ),
         });
-        setSuccessMessage("Learner updated successfully");
+        setSuccessMessage("Learner updated");
       } else {
         await apiFetch<CandidateRecord>("/api/v1/candidates", {
           method: "POST",
@@ -1573,14 +1570,14 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
             buildIndividualCandidatePayload(individualCandidateForm, centers, sortedCourses),
           ),
         });
-        setSuccessMessage("Learner registered successfully");
+        setSuccessMessage("Learner saved");
       }
 
       closeLearnerFormModal();
       await refreshVisibleData();
     } catch (error) {
       setErrorMessage(
-        error instanceof ClientApiError ? error.message : editingCandidateId ? "Unable to update learner" : "Unable to save candidate",
+        error instanceof ClientApiError ? error.message : editingCandidateId ? "Could not update learner" : "Could not save the learner",
       );
     } finally {
       setIsCreatingCandidate(false);
@@ -1605,7 +1602,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
       setSuccessMessage(`${fullName} deleted`);
       await refreshVisibleData();
     } catch (error) {
-      setErrorMessage(error instanceof ClientApiError ? error.message : "Unable to delete learner");
+      setErrorMessage(error instanceof ClientApiError ? error.message : "Could not delete learner");
     }
   }
 
@@ -1616,9 +1613,9 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
     try {
       await downloadCandidateImportTemplate();
 
-      setSuccessMessage("Sample upload sheet downloaded successfully");
+      setSuccessMessage("Blank Excel form downloaded");
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Unable to download sample import workbook");
+      setErrorMessage(error instanceof Error ? error.message : "Could not download the blank Excel form");
     }
   }
 
@@ -1631,11 +1628,11 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
       await downloadCandidateExport(candidateFilters);
       setSuccessMessage(
         activeCandidateFilterCount > 0
-          ? `Exported ${candidatePagination.total.toLocaleString()} filtered learner${candidatePagination.total === 1 ? "" : "s"} to Excel`
-          : `Exported ${candidatePagination.total.toLocaleString()} learner${candidatePagination.total === 1 ? "" : "s"} to Excel`,
+          ? `Downloaded ${candidatePagination.total.toLocaleString()} learner${candidatePagination.total === 1 ? "" : "s"} from your search`
+          : `Downloaded ${candidatePagination.total.toLocaleString()} learner${candidatePagination.total === 1 ? "" : "s"}`,
       );
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Unable to export learners");
+      setErrorMessage(error instanceof Error ? error.message : "Could not download the learners");
     } finally {
       setIsExportingCandidates(false);
     }
@@ -1667,7 +1664,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
           `${savedNow} learner${savedNow === 1 ? "" : "s"} saved.`,
           notSavedNow > 0 ? `${notSavedNow} could not be saved; the list below shows who and why.` : "",
           committedJob.status === "committed"
-            ? "Go to All learners to send them to the NSDC_SIDH portal."
+            ? "Open All learners to send them to SIDH."
             : hasReferenceFilter
               ? `${committedJob.validRows} rows of other sectors or courses are still ready to save.`
               : "",
@@ -1682,7 +1679,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
         setImportRowStatusFilter("skipped");
       }
     } catch (error) {
-      setErrorMessage(error instanceof ClientApiError ? error.message : "Unable to commit candidate import");
+      setErrorMessage(error instanceof ClientApiError ? error.message : "Could not save the learners");
       // Part of it may have been saved before it stopped.
       const job = await apiFetch<ImportJobRecord>(`/api/v1/candidates/imports/${currentImportJob.importJobId}`).catch(() => null);
       if (job) {
@@ -1703,7 +1700,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
       setDetailCandidate(candidate);
     } catch (error) {
       setShowDetailModal(false);
-      setErrorMessage(error instanceof ClientApiError ? error.message : "Unable to load learner details");
+      setErrorMessage(error instanceof ClientApiError ? error.message : "Could not load learner details");
     } finally {
       setIsLoadingDetail(false);
     }
@@ -1737,10 +1734,10 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
       });
       setShowLinkModal(false);
       setLinkForm(emptyLinkForm);
-      setSuccessMessage("Learner linked to existing NSDC_SIDH ID");
+      setSuccessMessage("Learner saved with the SIDH ID");
       await refreshVisibleData();
     } catch (error) {
-      setLinkError(error instanceof ClientApiError ? error.message : "Unable to link existing NSDC_SIDH ID");
+      setLinkError(error instanceof ClientApiError ? error.message : "Could not save the SIDH ID");
     } finally {
       setIsLinkingCandidate(false);
     }
@@ -1754,10 +1751,10 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
       await apiFetch<SyncJobRecord>(`/api/v1/candidates/${candidateId}/sync`, {
         method: "POST",
       });
-      setSuccessMessage("Learner added to the NSDC_SIDH queue. Open Sync queue and run sync to submit.");
+      setSuccessMessage("The learner will now be sent to SIDH. This happens by itself.");
       await refreshVisibleData();
     } catch (error) {
-      setErrorMessage(error instanceof ClientApiError ? error.message : "Unable to add candidate to the Skill India queue");
+      setErrorMessage(error instanceof ClientApiError ? error.message : "Could not send the learner to SIDH");
     }
   }
 
@@ -1775,12 +1772,12 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
       setSelectedCandidateIds([]);
       setSuccessMessage(
         result.queuedCount === 0
-          ? "No selected learners were added to the queue — they may already be queued or registered"
-          : `${result.queuedCount} learner${result.queuedCount === 1 ? "" : "s"} added to the NSDC_SIDH queue. Open Sync queue and run sync to submit.`,
+          ? "Nothing was sent. These learners are already on SIDH or already waiting."
+          : `${result.queuedCount} learner${result.queuedCount === 1 ? "" : "s"} will now be sent to SIDH. This happens by itself.`,
       );
       await refreshVisibleData();
     } catch (error) {
-      setErrorMessage(error instanceof ClientApiError ? error.message : "Unable to queue selected learners");
+      setErrorMessage(error instanceof ClientApiError ? error.message : "Could not send the chosen learners");
     } finally {
       setIsQueueingSelected(false);
     }
@@ -1801,12 +1798,12 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
       setSelectedCandidateIds([]);
       setSuccessMessage(
         result.queuedCount === 0
-          ? "No learners on this page were added to the queue"
-          : `${result.queuedCount} learner${result.queuedCount === 1 ? "" : "s"} on this page added to the queue. Open Sync queue and run sync.`,
+          ? "No learner on this page was sent"
+          : `${result.queuedCount} learner${result.queuedCount === 1 ? "" : "s"} on this page will now be sent to SIDH. This happens by itself.`,
       );
       await refreshVisibleData();
     } catch (error) {
-      setErrorMessage(error instanceof ClientApiError ? error.message : "Unable to queue learners on this page");
+      setErrorMessage(error instanceof ClientApiError ? error.message : "Could not send the learners on this page");
     } finally {
       setIsQueueingSelected(false);
     }
@@ -1820,10 +1817,10 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
       await apiFetch<SyncJobRecord>(`/api/v1/sync/jobs/${syncJobId}/retry`, {
         method: "POST",
       });
-      setSuccessMessage("Candidate returned to the Skill India queue");
+      setSuccessMessage("The learner will be sent again");
       await refreshVisibleData();
     } catch (error) {
-      setErrorMessage(error instanceof ClientApiError ? error.message : "Unable to retry sync job");
+      setErrorMessage(error instanceof ClientApiError ? error.message : "Could not send again");
     }
   }
 
@@ -1840,12 +1837,12 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
 
       setSuccessMessage(
         result.processedCount === 0
-          ? "No queued candidates were ready to submit"
-          : `Submitted ${result.processedCount} queued candidate${result.processedCount === 1 ? "" : "s"}: ${result.succeededCount} completed, ${result.retryScheduledCount} waiting to retry, ${result.manualReviewCount} need review, ${result.deadLetterCount} failed`,
+          ? "No learner is waiting to be sent"
+          : `Tried ${result.processedCount} learner${result.processedCount === 1 ? "" : "s"}: ${result.succeededCount} sent, ${result.retryScheduledCount} will be tried again, ${result.manualReviewCount} to check, ${result.deadLetterCount} failed`,
       );
       await refreshVisibleData();
     } catch (error) {
-      setErrorMessage(error instanceof ClientApiError ? error.message : "Unable to submit queued candidates");
+      setErrorMessage(error instanceof ClientApiError ? error.message : "Could not send the waiting learners");
     } finally {
       setIsProcessingSyncJobs(false);
     }
@@ -1856,7 +1853,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
       {/* Header */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-sky-600">Operations</p>
+          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-sky-600">Daily work</p>
           <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">{content.heading}</h1>
           <p className="mt-1 max-w-2xl text-sm text-slate-600">{content.description}</p>
         </div>
@@ -1876,7 +1873,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition hover:border-sky-300 hover:text-sky-700"
           >
             <IconLink className="h-4 w-4" />
-            Link NSDC_SIDH ID
+            Already on SIDH
           </button>
           <button
             type="button"
@@ -1884,7 +1881,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition hover:border-sky-300 hover:text-sky-700"
           >
             <IconFileSpreadsheet className="h-4 w-4" />
-            Bulk import
+            Add from Excel
           </button>
           <button
             type="button"
@@ -1898,19 +1895,26 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
             className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-sm font-semibold text-white transition hover:bg-slate-800"
           >
             <IconUserPlus className="h-4 w-4" />
-            Register learner
+            Add learner
           </button>
         </div>
       </div>
 
       {/* Stat cards */}
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
         <StatCard
-          active={activeTab === "all_candidates" && !candidateFilters.syncStatus && !candidateFilters.search && !showingCompletedCourse}
+          active={activeTab === "all_candidates" && !candidateFilters.syncStatus && !candidateFilters.search && isDefaultCourseMode}
           icon={<IconUsers className="h-5 w-5" />}
-          label={candidateFilters.completedCourse === "include" ? "All learners" : "Yet to complete a course"}
-          value={loadState.isInitialLoading ? null : defaultLearnerTotal}
+          label="All learners"
+          value={loadState.isInitialLoading ? null : everyoneTotal}
           onClick={clearLearnerFilters}
+        />
+        <StatCard
+          active={activeTab === "all_candidates" && showingNotCompleted}
+          icon={<IconUsers className="h-5 w-5" />}
+          label="Course not completed"
+          value={loadState.isInitialLoading ? null : notCompletedTotal}
+          onClick={() => showByCourse("exclude")}
         />
         <StatCard
           active={activeTab === "all_candidates" && showingReadyToSend}
@@ -1922,21 +1926,21 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
         <StatCard
           active={activeTab === "all_candidates" && showingNeedsAttention}
           icon={<IconRotateClockwise className="h-5 w-5" />}
-          label="Needs attention"
+          label="Has a problem"
           value={loadState.isInitialLoading ? null : needsAttentionTotal}
           onClick={() => applySyncFilter("needs_attention")}
         />
         <StatCard
           active={activeTab === "all_candidates" && showingCompletedCourse}
           icon={<IconCertificate className="h-5 w-5" />}
-          label="Already completed a course"
+          label="Course completed"
           value={loadState.isInitialLoading ? null : completedLearnerTotal}
-          onClick={showCompletedCourseLearners}
+          onClick={() => showByCourse("only")}
         />
         <StatCard
           active={activeTab === "skill_india_queue"}
           icon={<IconSend className="h-5 w-5" />}
-          label="Waiting in sync queue"
+          label="Waiting to be sent"
           value={loadState.isInitialLoading ? null : queuedJobs}
           onClick={() => switchTab("skill_india_queue")}
         />
@@ -1974,25 +1978,11 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
         <div className={cn("p-4 sm:p-5 md:p-6 transition-opacity", loadState.isRefreshing && "opacity-70")}>
           {activeTab === "all_candidates" ? (
             <div className="space-y-4">
-              {candidateFilters.completedCourse === "include" ? (
-                <div className="flex flex-col gap-2 rounded-2xl border border-sky-200 bg-sky-50/70 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-                  <p className="text-xs text-sky-900">
-                    Showing every learner, including those who already completed a course, to match the dashboard count.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => updateCandidateFilters({ completedCourse: DEFAULT_COMPLETED_COURSE_LIST_MODE })}
-                    className="shrink-0 text-xs font-medium text-sky-700 hover:underline"
-                  >
-                    Hide completed learners
-                  </button>
-                </div>
-              ) : null}
               {showingCompletedCourse ? (
                 <div className="rounded-2xl border border-amber-200 bg-amber-50/70 px-4 py-3">
-                  <p className="text-sm font-semibold text-amber-950">Already completed a course</p>
+                  <p className="text-sm font-semibold text-amber-950">Course completed</p>
                   <p className="mt-1 text-xs text-amber-800">
-                    These learners already finished a course. They stay hidden from the main list unless you open this section.
+                    These learners finished a course. They are shown only here, not in the main list.
                   </p>
                 </div>
               ) : null}
@@ -2003,19 +1993,17 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                 >
                   <div className="text-sm text-rose-900">
                     <p className="font-semibold">
-                      {sharedSidhIdTotal.toLocaleString()} learner records share an NSDC_SIDH ID with another record
+                      {sharedSidhIdTotal.toLocaleString()} learners have the same SIDH ID as another learner
                     </p>
                     <p className="mt-0.5 text-xs text-slate-700">
-                      NSDC_SIDH sees each shared ID as one person, so a batch holding two of them is rejected. Each row below names the
-                      other record. Keep only one of each pair in any batch; if they really are two different people, ask the NSDC_SIDH
-                      helpdesk to give the second person their own ID.
+                      SIDH sees each shared ID as one person, so a batch holding two of them is rejected. Each row below names the other record. Keep only one of each pair in any batch; if they really are two different people, ask the SIDH helpdesk to give the second person their own ID.
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() =>
                       showingSharedSidhIds
-                        ? updateCandidateFilters({ duplicateSidhId: "", completedCourse: DEFAULT_COMPLETED_COURSE_LIST_MODE })
+                        ? updateCandidateFilters({ duplicateSidhId: "", completedCourse: EVERYONE })
                         : setCandidateFilters({ ...initialCandidateFilters, duplicateSidhId: "only", completedCourse: "include" })
                     }
                     className="shrink-0 rounded-xl border border-rose-200 bg-white px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100"
@@ -2040,14 +2028,14 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                         }}
                         className="h-4 w-4 rounded border-slate-300 text-sky-600 focus:ring-sky-400 disabled:opacity-40"
                       />
-                      Select all ready on this page
+                      Tick all who are ready on this page
                       <span className="rounded-full bg-white px-2 py-0.5 text-xs font-semibold text-sky-700">
                         {queueableOnPageCount}
                       </span>
                     </label>
                     {activeSelectedCandidateIds.length > 0 ? (
                       <span className="text-sm text-slate-600">
-                        {activeSelectedCandidateIds.length} selected
+                        {activeSelectedCandidateIds.length} ticked
                         <button
                           type="button"
                           onClick={() => setSelectedCandidateIds([])}
@@ -2059,8 +2047,8 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                     ) : (
                       <span className="text-xs text-slate-500">
                         {queueableOnPageCount === 0
-                          ? "No learners on this page can be sent yet"
-                          : "Tick learners below, or use the row actions"}
+                          ? "Nobody on this page is ready to be sent"
+                          : "Tick learners below to send them together"}
                       </span>
                     )}
                   </div>
@@ -2070,8 +2058,8 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                       icon={isQueueingSelected ? <IconLoader2 className="h-3.5 w-3.5 animate-spin" /> : <IconSend className="h-3.5 w-3.5" />}
                       label={
                         activeSelectedCandidateIds.length > 0
-                          ? `Add ${activeSelectedCandidateIds.length} to queue`
-                          : "Add selected to queue"
+                          ? `Send ${activeSelectedCandidateIds.length} to SIDH`
+                          : "Send ticked to SIDH"
                       }
                       onClick={() => void handleQueueSelectedCandidates()}
                       tone="primary"
@@ -2080,13 +2068,13 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                       <LearnerActionButton
                         disabled={isQueueingSelected}
                         icon={<IconListCheck className="h-3.5 w-3.5" />}
-                        label={`Queue all ${queueableOnPageCount} ready`}
+                        label={`Send all ${queueableOnPageCount} ready`}
                         onClick={() => void handleQueueAllReadyOnPage()}
                       />
                     ) : null}
                     <LearnerActionButton
                       icon={<IconArrowRight className="h-3.5 w-3.5" />}
-                      label="Open sync queue"
+                      label="See sending status"
                       onClick={() => switchTab("skill_india_queue")}
                     />
                   </div>
@@ -2102,7 +2090,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                       value={searchDraft}
                       onChange={(event) => setSearchDraft(event.target.value)}
                       className={cn(inputClassName, "pl-9")}
-                      placeholder="Search name, mobile, email, or ID…"
+                      placeholder="Search by name, mobile, email or ID"
                     />
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -2117,7 +2105,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                       )}
                     >
                       <IconFilter className="h-4 w-4" />
-                      Advanced filters
+                      More filters
                       {activeCandidateFilterCount > 0 ? (
                         <span className="rounded-full bg-sky-600 px-2 py-0.5 text-[10px] font-semibold text-white">
                           {activeCandidateFilterCount}
@@ -2135,7 +2123,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                       ) : (
                         <IconDownload className="h-4 w-4" />
                       )}
-                      Export Excel
+                      Download Excel
                       {candidatePagination.total > 0 ? (
                         <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
                           {candidatePagination.total.toLocaleString()}
@@ -2192,7 +2180,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                           disabled={!candidateFilters.state}
                         >
                           <option value="">
-                            {candidateFilters.state ? "All districts" : "Select state first"}
+                            {candidateFilters.state ? "All districts" : "Choose the state first"}
                           </option>
                           {filterDistrictOptions.map((district) => (
                             <option key={district} value={district}>
@@ -2217,7 +2205,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                         </select>
                       </FormField>
 
-                      <FormField label="Sector (reference)">
+                      <FormField label="Sector">
                         <select
                           value={candidateFilters.referenceSectorName}
                           onChange={(event) =>
@@ -2237,14 +2225,14 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                         </select>
                       </FormField>
 
-                      <FormField label="Course (reference)">
+                      <FormField label="Course">
                         <select
                           value={candidateFilters.referenceCourseId}
                           onChange={(event) => updateCandidateFilters({ referenceCourseId: event.target.value })}
                           className={inputClassName}
                         >
                           <option value="">
-                            {candidateFilters.referenceSectorName ? "All courses in sector" : "All courses"}
+                            {candidateFilters.referenceSectorName ? "All courses of this sector" : "All courses"}
                           </option>
                           {filterCourseOptions.map((course) => (
                             <option key={course.courseId} value={course.courseId}>
@@ -2269,15 +2257,15 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                         </select>
                       </FormField>
 
-                      <FormField label="Registration type">
+                      <FormField label="How the learner was added">
                         <select
                           value={candidateFilters.registrationMode}
                           onChange={(event) => updateCandidateFilters({ registrationMode: event.target.value })}
                           className={inputClassName}
                         >
-                          <option value="">All registration types</option>
-                          <option value="internal_registration">Registered here</option>
-                          <option value="existing_sidh_link">Linked from Skill India</option>
+                          <option value="">Any</option>
+                          <option value="internal_registration">Added here</option>
+                          <option value="existing_sidh_link">Was already on SIDH</option>
                         </select>
                       </FormField>
 
@@ -2296,7 +2284,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                             ))}
                           </optgroup>
                           {programs.length > 0 ? (
-                            <optgroup label="Linked SIDH programs">
+                            <optgroup label="Programs from SIDH">
                               {programs.map((program) => (
                                 <option key={program.programId} value={program.programId}>
                                   {program.name}
@@ -2307,21 +2295,21 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                         </select>
                       </FormField>
 
-                      <FormField label="Sync status">
+                      <FormField label="SIDH status">
                         <select
                           value={candidateFilters.syncStatus}
                           onChange={(event) => updateCandidateFilters({ syncStatus: event.target.value })}
                           className={inputClassName}
                         >
-                          <option value="">All sync statuses</option>
-                          <optgroup label="Groups">
+                          <option value="">Any status</option>
+                          <optgroup label="Common choices">
                             {CANDIDATE_SYNC_GROUP_FILTERS.map((group) => (
                               <option key={group} value={group}>
                                 {CANDIDATE_SYNC_GROUP_LABELS[group]}
                               </option>
                             ))}
                           </optgroup>
-                          <optgroup label="Single status">
+                          <optgroup label="One status">
                             {candidateSyncStatusOptions.map((status) => (
                               <option key={status} value={status}>
                                 {formatStatusLabel(status)}
@@ -2337,14 +2325,12 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                           onChange={(event) =>
                             updateCandidateFilters({
                               trainingStatus: event.target.value,
-                              // Choosing a training status shows every learner with it, even those
-                              // who already completed a course; clearing it restores the default list.
-                              completedCourse: event.target.value ? "include" : DEFAULT_COMPLETED_COURSE_LIST_MODE,
+                              completedCourse: EVERYONE,
                             })
                           }
                           className={inputClassName}
                         >
-                          <option value="">All training statuses</option>
+                          <option value="">Any training status</option>
                           {CANDIDATE_TRAINING_STATUS_FILTERS.map((status) => (
                             <option key={status} value={status}>
                               {CANDIDATE_TRAINING_STATUS_LABELS[status]}
@@ -2353,24 +2339,23 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                         </select>
                       </FormField>
 
-                      <FormField label="NSDC_SIDH ID">
+                      <FormField label="SIDH ID">
                         <select
                           value={candidateFilters.duplicateSidhId}
                           onChange={(event) =>
                             updateCandidateFilters({
                               duplicateSidhId: event.target.value,
-                              // Shared IDs can be on any learner, including those who finished a course.
-                              completedCourse: event.target.value ? "include" : DEFAULT_COMPLETED_COURSE_LIST_MODE,
+                              completedCourse: EVERYONE,
                             })
                           }
                           className={inputClassName}
                         >
-                          <option value="">Any NSDC_SIDH ID</option>
+                          <option value="">Any SIDH ID</option>
                           <option value="only">Same ID as another learner</option>
                         </select>
                       </FormField>
 
-                      <FormField label="Registered from">
+                      <FormField label="Added from">
                         <input
                           type="date"
                           value={candidateFilters.registeredFrom}
@@ -2379,7 +2364,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                         />
                       </FormField>
 
-                      <FormField label="Registered to">
+                      <FormField label="Added up to">
                         <input
                           type="date"
                           value={candidateFilters.registeredTo}
@@ -2394,9 +2379,9 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                       {[
                         { label: "All", value: "" },
                         { label: "Ready to send", value: "ready_to_send" },
-                        { label: "In queue", value: "queued" },
-                        { label: "Registered", value: "synced" },
-                        { label: "Needs attention", value: "needs_attention" },
+                        { label: "Waiting to be sent", value: "queued" },
+                        { label: "On SIDH", value: "synced" },
+                        { label: "Has a problem", value: "needs_attention" },
                       ].map((pill) => (
                         <button
                           key={pill.value || "all"}
@@ -2426,8 +2411,8 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                 <EmptyState
                   message={
                     showingCompletedCourse
-                      ? "No learners who already completed a course match these filters."
-                      : "No learners match your filters. Register one, import from Excel, or link an existing NSDC_SIDH ID."
+                      ? "No learner who completed a course was found. Change the filters."
+                      : "No learner found. Change the filters, or add a learner."
                   }
                 />
               ) : (
@@ -2442,14 +2427,14 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                     <table className="w-full text-sm">
                       <thead>
                         <tr className="border-b border-slate-100 bg-slate-50/80 text-left text-[10px] font-bold uppercase tracking-widest text-slate-500">
-                          <th className="w-10 px-4 py-3">Select</th>
+                          <th className="w-10 px-4 py-3">Tick</th>
                           <th className="px-4 py-3">Learner</th>
                           <th className="px-4 py-3">Mobile</th>
-                          <th className="px-4 py-3">Registered on</th>
-                          <th className="px-4 py-3">NSDC_SIDH ID</th>
+                          <th className="px-4 py-3">Added on</th>
+                          <th className="px-4 py-3">SIDH ID</th>
                           <th className="px-4 py-3">Status</th>
-                          <th className="px-4 py-3">Next step</th>
-                          <th className="px-4 py-3 text-right">Actions</th>
+                          <th className="px-4 py-3">What to do next</th>
+                          <th className="px-4 py-3 text-right">Action</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -2471,7 +2456,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                                   type="checkbox"
                                   checked={isSelected}
                                   disabled={!actionState.canSelect}
-                                  title={actionState.disableReason ?? "Select to add to NSDC_SIDH queue"}
+                                  title={actionState.disableReason ?? "Tick to send to SIDH"}
                                   onChange={(event) => {
                                     setSelectedCandidateIds((current) =>
                                       event.target.checked
@@ -2489,7 +2474,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                               <td className="px-4 py-3 text-slate-600">{candidate.contactDetails.mobileNumber}</td>
                               <td className="px-4 py-3 text-slate-600">{formatUserDateTime(candidate.createdAt)}</td>
                               <td className="px-4 py-3 text-slate-600">
-                                {candidate.sidhCandidateId ?? <span className="text-slate-300">Not assigned</span>}
+                                {candidate.sidhCandidateId ?? <span className="text-slate-300">Not yet</span>}
                                 <SharedSidhIdNote learner={candidate} />
                               </td>
                               <td className="px-4 py-3">
@@ -2532,7 +2517,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                                   {actionState.canQueue ? (
                                     <LearnerActionButton
                                       icon={<IconSend className="h-3.5 w-3.5" />}
-                                      label="Add to queue"
+                                      label="Send to SIDH"
                                       onClick={() => void handleQueueSync(candidate.candidateId)}
                                       tone="primary"
                                     />
@@ -2540,7 +2525,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                                   {actionState.canViewQueue ? (
                                     <LearnerActionButton
                                       icon={<IconArrowRight className="h-3.5 w-3.5" />}
-                                      label="Sync queue"
+                                      label="See sending status"
                                       onClick={() => switchTab("skill_india_queue")}
                                     />
                                   ) : null}
@@ -2594,7 +2579,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                                     </div>
                                     <div className="text-xs text-slate-500">{candidate.contactDetails.mobileNumber}</div>
                                     <div className="text-xs text-slate-400">
-                                      Registered {formatUserDateTime(candidate.createdAt)}
+                                      Added {formatUserDateTime(candidate.createdAt)}
                                     </div>
                                   </div>
                                   <StatusPill status={actionState.status} label={actionState.statusLabel} />
@@ -2635,7 +2620,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                                 {actionState.canQueue ? (
                                   <LearnerActionButton
                                     icon={<IconSend className="h-3.5 w-3.5" />}
-                                    label="Add to queue"
+                                    label="Send to SIDH"
                                     onClick={() => void handleQueueSync(candidate.candidateId)}
                                     tone="primary"
                                   />
@@ -2643,7 +2628,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                                 {actionState.canViewQueue ? (
                                   <LearnerActionButton
                                     icon={<IconArrowRight className="h-3.5 w-3.5" />}
-                                    label="Sync queue"
+                                    label="See sending status"
                                     onClick={() => switchTab("skill_india_queue")}
                                   />
                                 ) : null}
@@ -2670,26 +2655,26 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
           {activeTab === "bulk_upload" ? (
             <div className="space-y-5">
               <div className="rounded-2xl border border-slate-200 bg-white p-4">
-                <p className="text-sm font-semibold text-slate-900">How bulk import works</p>
+                <p className="text-sm font-semibold text-slate-900">How to add learners from Excel</p>
                 <ol className="mt-2 list-inside list-decimal space-y-1 text-xs text-slate-600">
-                  <li>Download the template and fill in learner details</li>
+                  <li>Download the blank Excel form and fill in the learners</li>
                   <li>
-                    Use the dropdowns for <strong>Name prefix</strong>, <strong>Gender</strong>, <strong>Program</strong>,{" "}
+                    Choose from the lists for <strong>Name prefix</strong> (Mr, Mrs, Ms), <strong>Gender</strong>, <strong>Program</strong>,{" "}
                     <strong>Training center</strong>, optional <strong>Sector (reference only)</strong>, then{" "}
-                    <strong>Course (reference only)</strong> (courses unlock after sector is selected)
+                    <strong>Course (reference only)</strong> (choose the sector first)
                   </li>
-                  <li>Upload the file — we check every row and show errors in plain language</li>
+                  <li>Upload the file. Every row is checked and mistakes are shown</li>
                   <li>
-                    Filter by <strong>Sector</strong> and <strong>Course</strong>, then save only the matching ready rows
+                    To save only some rows, choose <strong>Sector</strong> and <strong>Course</strong>. Then press Save
                   </li>
-                  <li>Send saved learners to the NSDC_SIDH portal from All learners</li>
+                  <li>Open All learners and send the saved learners to SIDH</li>
                 </ol>
               </div>
 
               <div>
-                <h2 className="text-base font-semibold text-slate-900">Bulk import from Excel</h2>
+                <h2 className="text-base font-semibold text-slate-900">Add learners from Excel</h2>
                 <p className="mt-0.5 text-sm text-slate-500">
-                  Upload a spreadsheet, review validation results, then save valid rows as learners.
+                  Upload the file, look at the mistakes, then save the correct rows.
                 </p>
               </div>
 
@@ -2715,7 +2700,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                     className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:border-sky-300"
                   >
                     <IconDownload className="h-4 w-4" />
-                    Template
+                    Blank Excel form
                   </button>
                   <button
                     type="submit"
@@ -2727,7 +2712,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                     ) : (
                       <IconUpload className="h-4 w-4" />
                     )}
-                    Validate file
+                    Check file
                   </button>
                   {currentImportJob ? (
                     <button
@@ -2742,8 +2727,8 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                         <IconCircleCheck className="h-4 w-4" />
                       )}
                       {importReferenceFilters.sectorName || importReferenceFilters.courseName
-                        ? "Save filtered rows"
-                        : "Save valid rows"}
+                        ? "Save these rows"
+                        : "Save correct rows"}
                     </button>
                   ) : null}
                 </div>
@@ -2756,21 +2741,21 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                       <p className="text-sm font-semibold text-slate-900">{currentImportJob.fileName}</p>
                       <p className="text-xs text-slate-500">
                         {currentImportJob.status === "committed"
-                          ? `${currentImportJob.committedRows} learner${currentImportJob.committedRows === 1 ? "" : "s"} saved${currentImportJob.skippedRows > 0 ? `, ${currentImportJob.skippedRows} not saved` : ""}. Go to All learners to send them to the NSDC_SIDH portal`
+                          ? `${currentImportJob.committedRows} learner${currentImportJob.committedRows === 1 ? "" : "s"} saved${currentImportJob.skippedRows > 0 ? `, ${currentImportJob.skippedRows} not saved` : ""}. Open All learners to send them to SIDH`
                           : `${currentImportJob.validRows} of ${currentImportJob.totalRows} rows are ready to save`}
                       </p>
                     </div>
                     {currentImportJob.status === "committed" ? (
                       <span className="inline-flex w-fit items-center rounded-full bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-700">
-                        Import complete
+                        Finished
                       </span>
                     ) : null}
                   </div>
                   <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                    <ImportStat label="Total in file" value={currentImportJob.totalRows} />
+                    <ImportStat label="Rows in the file" value={currentImportJob.totalRows} />
                     <ImportStat label="Ready to save" value={currentImportJob.validRows} tone="success" />
-                    <ImportStat label="Need fixes" value={currentImportJob.invalidRows} tone="danger" />
-                    <ImportStat label="Duplicates" value={currentImportJob.duplicateRows} tone="warning" />
+                    <ImportStat label="Need correction" value={currentImportJob.invalidRows} tone="danger" />
+                    <ImportStat label="Already there" value={currentImportJob.duplicateRows} tone="warning" />
                     {currentImportJob.committedRows > 0 ? <ImportStat label="Saved" value={currentImportJob.committedRows} tone="success" /> : null}
                     {currentImportJob.skippedRows > 0 ? <ImportStat label="Not saved" value={currentImportJob.skippedRows} tone="danger" /> : null}
                   </div>
@@ -2780,9 +2765,9 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
               <div className="space-y-3">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <div>
-                    <h3 className="text-sm font-semibold text-slate-800">Imported learners list</h3>
+                    <h3 className="text-sm font-semibold text-slate-800">Learners in this file</h3>
                     <p className="text-xs text-slate-500">
-                      One row per spreadsheet line — scroll sideways to see every column.
+                      Every line here is one row of your Excel file.
                     </p>
                   </div>
                   {currentImportJob ? (
@@ -2806,7 +2791,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                   <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50/80 p-3 sm:flex-row sm:flex-wrap sm:items-end">
                     <div className="min-w-[180px] flex-1 space-y-1.5">
                       <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                        Sector (reference only)
+                        Sector
                       </label>
                       <select
                         value={importReferenceFilters.sectorName}
@@ -2830,7 +2815,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                     </div>
                     <div className="min-w-[180px] flex-1 space-y-1.5">
                       <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                        Course (reference only)
+                        Course
                       </label>
                       <select
                         value={importReferenceFilters.courseName}
@@ -2844,7 +2829,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                         className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-sky-300"
                       >
                         <option value="">
-                          {importReferenceFilters.sectorName ? "All courses in sector" : "All courses"}
+                          {importReferenceFilters.sectorName ? "All courses of this sector" : "All courses"}
                         </option>
                         {(importReferenceFilters.sectorName
                           ? importFilterOptions.coursesBySector[importReferenceFilters.sectorName] ?? []
@@ -2880,8 +2865,8 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                       [
                         { count: currentImportJob.totalRows, label: "All rows", value: "" },
                         { count: currentImportJob.validRows, label: "Ready to save", value: "valid" },
-                        { count: currentImportJob.invalidRows, label: "Need fixes", value: "invalid" },
-                        { count: currentImportJob.duplicateRows, label: "Duplicates", value: "duplicate" },
+                        { count: currentImportJob.invalidRows, label: "Need correction", value: "invalid" },
+                        { count: currentImportJob.duplicateRows, label: "Already there", value: "duplicate" },
                         { count: currentImportJob.committedRows, label: "Saved", value: "committed" },
                         { count: currentImportJob.skippedRows, label: "Not saved", value: "skipped" },
                       ] as const
@@ -2908,13 +2893,13 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                 ) : null}
 
                 {!currentImportJob ? (
-                  <EmptyState message="Upload your Excel file to see a list of learners with any errors highlighted." />
+                  <EmptyState message="Upload your Excel file to see the learners and the mistakes here." />
                 ) : importRows.length === 0 ? (
                   <EmptyState
                     message={
                       importRowStatusFilter || importReferenceFilters.sectorName || importReferenceFilters.courseName
-                        ? "No rows match these filters. Try another sector/course or clear filters."
-                        : "This file has no rows to review."
+                        ? "No row found. Choose another sector or course, or clear the filters."
+                        : "This file is empty."
                     }
                   />
                 ) : isLoadingImportRows ? (
@@ -2937,7 +2922,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                   <p className="text-center text-xs text-slate-500">
                     Showing {(importPagination.page - 1) * importPagination.pageSize + 1}–
                     {Math.min(importPagination.page * importPagination.pageSize, importPagination.total)} of{" "}
-                    {importPagination.total.toLocaleString()} rows · only this page is loaded for speed
+                    {importPagination.total.toLocaleString()} rows
                   </p>
                 ) : null}
               </div>
@@ -2947,14 +2932,14 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
           {activeTab === "skill_india_queue" ? (
             <div className="space-y-4">
               <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-                Learners must be added to this queue from the <strong>All learners</strong> tab first. Then use{" "}
-                <strong>Run sync</strong> below to submit them to the NSDC_SIDH portal.
+                To send learners, open <strong>All learners</strong>, tick them and press Send to SIDH. They are sent by themselves. Press{" "}
+                <strong>Send now</strong> only if you do not want to wait.
               </div>
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
-                  <h2 className="text-base font-semibold text-slate-900">NSDC_SIDH sync queue</h2>
+                  <h2 className="text-base font-semibold text-slate-900">Learners sent to SIDH</h2>
                   <p className="mt-0.5 text-sm text-slate-500">
-                    Submit queued learners to the NSDC_SIDH portal and track delivery status.
+                    See who was sent, who is waiting and who has a problem.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -2965,7 +2950,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                     }
                     className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-sky-300"
                   >
-                    <option value="">All statuses</option>
+                    <option value="">Everyone</option>
                     {syncJobStatusOptions.map((status) => (
                       <option key={status} value={status}>
                         {formatStatusLabel(status)}
@@ -2979,7 +2964,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                   >
                     {[1, 5, 10, 25].map((limit) => (
                       <option key={limit} value={limit}>
-                        Process {limit}
+                        Send up to {limit}
                       </option>
                     ))}
                   </select>
@@ -2994,15 +2979,15 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                     ) : (
                       <IconPlayerPlay className="h-4 w-4" />
                     )}
-                    Run sync
+                    Send now
                   </button>
                 </div>
               </div>
 
               <div className="grid grid-cols-3 gap-2">
-                <ImportStat label="In progress" value={queuedJobs} />
-                <ImportStat label="Needs review" value={flaggedJobs} tone={flaggedJobs > 0 ? "danger" : undefined} />
-                <ImportStat label="Total jobs" value={totalJobs} />
+                <ImportStat label="Waiting to be sent" value={queuedJobs} />
+                <ImportStat label="Please check" value={flaggedJobs} tone={flaggedJobs > 0 ? "danger" : undefined} />
+                <ImportStat label="All together" value={totalJobs} />
               </div>
 
               {loadState.isInitialLoading ? (
@@ -3010,7 +2995,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                   <IconLoader2 className="h-6 w-6 animate-spin" />
                 </div>
               ) : syncJobs.length === 0 ? (
-                <EmptyState message="No sync jobs yet. Queue learners from the All learners tab." />
+                <EmptyState message="Nobody was sent yet. Open All learners to send someone." />
               ) : (
                 <div className="space-y-2">
                   {syncJobs.map((job) => (
@@ -3020,13 +3005,14 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                     >
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-medium text-slate-900">{job.candidateId}</span>
+                          <span className="text-sm font-medium text-slate-900">{job.learnerName ?? job.candidateId}</span>
                           <StatusPill status={job.status} />
                         </div>
                         <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-slate-500">
-                          <span>Retries: {job.retryCount}</span>
-                          {job.latestRemoteCandidateId ? <span>ID: {job.latestRemoteCandidateId}</span> : null}
-                          {job.nextRunAt ? <span>Next: {formatDateTime(job.nextRunAt)}</span> : null}
+                          {job.learnerMobile ? <span>Mobile: {job.learnerMobile}</span> : null}
+                          {job.retryCount > 0 ? <span>Times tried again: {job.retryCount}</span> : null}
+                          {job.latestRemoteCandidateId ? <span>SIDH ID: {job.latestRemoteCandidateId}</span> : null}
+                          {job.nextRunAt ? <span>Next try: {formatDateTime(job.nextRunAt)}</span> : null}
                         </div>
                         {["failed", "manual_review", "dead_letter", "queued"].includes(job.status) ? (
                           <LatestJobProblem job={job} />
@@ -3039,17 +3025,19 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                           className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                         >
                           <IconEye className="h-3.5 w-3.5" />
-                          History
+                          Details
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleRetrySyncJob(job.syncJobId)}
-                          disabled={job.status === "processing"}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                        >
-                          <IconRotateClockwise className="h-3.5 w-3.5" />
-                          Retry
-                        </button>
+                        {job.status === "succeeded" ? null : (
+                          <button
+                            type="button"
+                            onClick={() => void handleRetrySyncJob(job.syncJobId)}
+                            disabled={job.status === "processing"}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            <IconRotateClockwise className="h-3.5 w-3.5" />
+                            Send again
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -3081,11 +3069,11 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
         <Modal
           icon={editingCandidateId ? <IconPencil className="h-5 w-5 text-sky-600" /> : <IconUserPlus className="h-5 w-5 text-sky-600" />}
           iconBg="bg-sky-50"
-          title={editingCandidateId ? "Edit learner" : "Register learner"}
+          title={editingCandidateId ? "Edit learner" : "Add learner"}
           subtitle={
             editingCandidateId
-              ? "Update learner details before sending to the NSDC_SIDH portal."
-              : "Add one learner with the same fields used for NSDC_SIDH portal registration."
+              ? "Correct the details before you send the learner to SIDH."
+              : "Fill in the details as on the learner's ID proof."
           }
           onClose={closeLearnerFormModal}
         >
@@ -3093,7 +3081,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
             <div>
               <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-400">Personal details</p>
               <div className="grid gap-3 sm:grid-cols-2">
-                <FormField label="Name prefix *">
+                <FormField label="Title (Mr, Mrs, Ms) *">
                   <select
                     value={individualCandidateForm.namePrefix}
                     onChange={(event) =>
@@ -3102,7 +3090,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                     className={inputClassName}
                     required
                   >
-                    <option value="">Select prefix</option>
+                    <option value="">Choose</option>
                     {CANDIDATE_NAME_PREFIX_OPTIONS.map((option) => (
                       <option key={option} value={option}>
                         {option}
@@ -3130,7 +3118,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                     className={inputClassName}
                     required
                   >
-                    <option value="">Select gender</option>
+                    <option value="">Choose</option>
                     {CANDIDATE_GENDER_OPTIONS.map((option) => (
                       <option key={option} value={option}>
                         {option}
@@ -3173,7 +3161,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
             <div>
               <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-400">Contact</p>
               <div className="grid gap-3 sm:grid-cols-2">
-                <FormField label="Phone *">
+                <FormField label="Mobile *">
                   <input
                     value={individualCandidateForm.phone}
                     onChange={(event) =>
@@ -3230,7 +3218,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                     }}
                     className={inputClassName}
                   >
-                    <option value="">Select state</option>
+                    <option value="">Choose the state</option>
                     {CANDIDATE_STATE_OPTIONS.map((state) => (
                       <option key={state} value={state}>
                         {state}
@@ -3248,7 +3236,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                     disabled={!individualCandidateForm.state}
                   >
                     <option value="">
-                      {individualCandidateForm.state ? "Select district" : "Select state first"}
+                      {individualCandidateForm.state ? "Choose the district" : "Choose the state first"}
                     </option>
                     {candidateDistrictOptions.map((district) => (
                       <option key={district} value={district}>
@@ -3266,7 +3254,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                     className={inputClassName}
                     required
                   >
-                    <option value="">Select program</option>
+                    <option value="">Choose the program</option>
                     {learnerPrograms.map((option) => (
                       <option key={option} value={option}>
                         {option}
@@ -3283,7 +3271,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                     className={inputClassName}
                     required
                   >
-                    <option value="">{centers.length > 0 ? "Select training center" : "No training centers available"}</option>
+                    <option value="">{centers.length > 0 ? "Choose the training center" : "No training center found"}</option>
                     {centers.map((center) => (
                       <option key={center.centerId} value={center.centerId}>
                         {center.centerName}
@@ -3291,7 +3279,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                     ))}
                   </select>
                 </FormField>
-                <FormField label="Course (reference only)" className="sm:col-span-2">
+                <FormField label="Course (for your record only)" className="sm:col-span-2">
                   <select
                     value={individualCandidateForm.courseId}
                     onChange={(event) =>
@@ -3300,7 +3288,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                     className={inputClassName}
                   >
                     <option value="">
-                      {sortedCourses.length > 0 ? "Select course (optional)" : "No courses available"}
+                      {sortedCourses.length > 0 ? "Choose the course, or leave empty" : "No course found"}
                     </option>
                     {sortedCourses.map((course) => (
                       <option key={course.courseId} value={course.courseId}>
@@ -3344,7 +3332,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
           icon={<IconUsers className="h-5 w-5 text-sky-600" />}
           iconBg="bg-sky-50"
           title={detailCandidate?.personalDetails.fullName ?? "Learner details"}
-          subtitle={detailCandidate?.candidateId ?? "Loading learner record…"}
+          subtitle={detailCandidate?.candidateId ?? "Loading…"}
           onClose={() => {
             setShowDetailModal(false);
             setDetailCandidate(null);
@@ -3369,58 +3357,58 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                     <DetailMeta label="Mobile" value={detailCandidate.contactDetails.mobileNumber} />
                     <DetailMeta
                       label="Email"
-                      value={detailCandidate.contactDetails.email ?? "Not provided"}
+                      value={detailCandidate.contactDetails.email ?? "Not filled in"}
                     />
                     <DetailMeta
-                      label="NSDC_SIDH ID"
-                      value={detailCandidate.sidhCandidateId ?? "Not assigned yet"}
+                      label="SIDH ID"
+                      value={detailCandidate.sidhCandidateId ?? "Not on SIDH yet"}
                     />
                     <DetailMeta
                       label="Date of birth"
-                      value={detailCandidate.personalDetails.dateOfBirth ?? "Not provided"}
+                      value={detailCandidate.personalDetails.dateOfBirth ?? "Not filled in"}
                     />
                     <DetailMeta label="Gender" value={detailCandidate.personalDetails.gender ?? "—"} />
                     <DetailMeta
                       label="Program"
                       value={
                         detailCandidate.program ??
-                        (getCandidateProgramLabel(detailCandidate.programId) || "Not provided")
+                        (getCandidateProgramLabel(detailCandidate.programId) || "Not filled in")
                       }
                     />
                     <DetailMeta
-                      label="Sector (reference)"
-                      value={detailCandidate.referenceDetails?.sectorName ?? "Not selected"}
+                      label="Sector"
+                      value={detailCandidate.referenceDetails?.sectorName ?? "Not filled in"}
                     />
                     <DetailMeta
-                      label="Course (reference)"
-                      value={detailCandidate.referenceDetails?.courseName ?? "Not selected"}
+                      label="Course"
+                      value={detailCandidate.referenceDetails?.courseName ?? "Not filled in"}
                     />
                     <DetailMeta
                       label="State"
                       value={
                         detailCandidate.locationDetails?.state ??
                         detailCandidate.permanentAddress?.state ??
-                        "Not provided"
+                        "Not filled in"
                       }
                     />
                     <DetailMeta
                       label="Training center"
-                      value={detailCandidate.locationDetails?.centerName ?? "Not provided"}
+                      value={detailCandidate.locationDetails?.centerName ?? "Not filled in"}
                     />
                     <DetailMeta
-                      label="Registration"
+                      label="How the learner was added"
                       value={
                         detailCandidate.registrationMode === "existing_sidh_link"
-                          ? "Linked from portal"
-                          : "Registered locally"
+                          ? "Was already on SIDH"
+                          : "Added here"
                       }
                     />
                     <DetailMeta
-                      label="Last sync attempt"
+                      label="Last time sent to SIDH"
                       value={formatDateTime(detailCandidate.syncState?.lastAttemptAt)}
                     />
                     <DetailMeta
-                      label="Last successful sync"
+                      label="Reached SIDH on"
                       value={formatDateTime(detailCandidate.syncState?.lastSuccessAt)}
                     />
                   </div>
@@ -3452,7 +3440,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                     {actionState.canQueue ? (
                       <LearnerActionButton
                         icon={<IconSend className="h-3.5 w-3.5" />}
-                        label="Add to NSDC_SIDH queue"
+                        label="Send to SIDH"
                         onClick={() => void handleQueueSync(detailCandidate.candidateId)}
                         tone="primary"
                       />
@@ -3460,7 +3448,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                     {actionState.canViewQueue ? (
                       <LearnerActionButton
                         icon={<IconArrowRight className="h-3.5 w-3.5" />}
-                        label="Open sync queue"
+                        label="See sending status"
                         onClick={() => {
                           setShowDetailModal(false);
                           switchTab("skill_india_queue");
@@ -3470,7 +3458,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                     {!detailCandidate.sidhCandidateId && detailCandidate.registrationMode !== "existing_sidh_link" ? (
                       <LearnerActionButton
                         icon={<IconLink className="h-3.5 w-3.5" />}
-                        label="Link existing NSDC_SIDH ID"
+                        label="Add a learner who is already on SIDH"
                         onClick={() => {
                           setShowDetailModal(false);
                           openLinkModal(detailCandidate);
@@ -3489,15 +3477,15 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
         <Modal
           icon={<IconLink className="h-5 w-5 text-sky-600" />}
           iconBg="bg-sky-50"
-          title="Link existing NSDC_SIDH ID"
-          subtitle="Connect learners who are already registered on the NSDC_SIDH portal."
+          title="Add a learner who is already on SIDH"
+          subtitle="Use this when the learner already has a SIDH ID (CAN_...)."
           onClose={() => setShowLinkModal(false)}
         >
           <div className="mb-4 flex gap-1 rounded-xl bg-slate-100 p-1">
             {(
               [
-                { id: "single", label: "Single" },
-                { id: "bulk", label: "Bulk (Excel)" },
+                { id: "single", label: "One learner" },
+                { id: "bulk", label: "Many (Excel)" },
               ] as const
             ).map((option) => (
               <button
@@ -3521,12 +3509,12 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                 {linkError}
               </div>
             ) : null}
-            <FormField label="NSDC_SIDH candidate ID *">
+            <FormField label="SIDH ID (CAN_...) *">
               <input
                 value={linkForm.sidhCandidateId}
                 onChange={(event) => setLinkForm((current) => ({ ...current, sidhCandidateId: event.target.value }))}
                 className={inputClassName}
-                placeholder="Existing portal ID"
+                placeholder="For example CAN_12345678"
                 required
               />
             </FormField>
@@ -3566,7 +3554,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                 className={inputClassName}
                 required
               >
-                <option value="">Select program</option>
+                <option value="">Choose the program</option>
                 {learnerPrograms.map((program) => (
                   <option key={program} value={program}>
                     {program}
@@ -3581,7 +3569,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                 className={inputClassName}
                 required
               >
-                <option value="">Select center</option>
+                <option value="">Choose the center</option>
                 {centers.map((center) => (
                   <option key={center.centerId} value={center.centerId}>
                     {center.centerName}
@@ -3603,7 +3591,7 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
                 className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
               >
                 {isLinkingCandidate ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconLink className="h-4 w-4" />}
-                Link learner
+                Save learner
               </button>
             </div>
           </form>
@@ -3614,8 +3602,8 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
         <Modal
           icon={<IconSend className="h-5 w-5 text-sky-600" />}
           iconBg="bg-sky-50"
-          title="Sync job history"
-          subtitle={selectedSyncJob ? `Candidate ${selectedSyncJob.candidateId}` : "Loading…"}
+          title="Sending details"
+          subtitle={selectedSyncJob ? extractSyncPayloadSummary(selectedSyncJob.learner ?? selectedSyncJob.payloadSnapshot).fullName : "Loading…"}
           onClose={() => {
             setShowSyncDetailModal(false);
             setSelectedSyncJob(null);
@@ -3630,25 +3618,25 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
             <div className="space-y-4">
               <div className="flex items-start justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
                 <div>
-                  <div className="text-sm font-semibold text-slate-900">{selectedSyncJob.syncJobId}</div>
+                  <div className="text-sm font-semibold text-slate-900">{selectedSyncJob.latestRemoteCandidateId ? `SIDH ID: ${selectedSyncJob.latestRemoteCandidateId}` : "No SIDH ID yet"}</div>
                   <div className="mt-1 text-xs text-slate-500">
-                    Created {formatDateTime(selectedSyncJob.createdAt)} · Retries {selectedSyncJob.retryCount}
+                    Send to SIDH was pressed on {formatDateTime(selectedSyncJob.createdAt)}
                   </div>
                 </div>
                 <StatusPill status={selectedSyncJob.status} />
               </div>
 
               <div>
-                <h4 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">Attempts</h4>
+                <h4 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">Every try</h4>
                 {selectedSyncJob.attempts.length === 0 ? (
-                  <EmptyState message="No attempts recorded yet." />
+                  <EmptyState message="Not tried yet." />
                 ) : (
                   <div className="space-y-2">
                     {selectedSyncJob.attempts.map((attempt, index) => (
                       <div key={attempt.attemptId ?? `${selectedSyncJob.syncJobId}-${index}`} className="rounded-xl border border-slate-200 p-3">
                         <div className="flex items-start justify-between gap-2">
                           <div className="text-sm font-medium text-slate-900">
-                            {attempt.attemptId ?? `Attempt ${index + 1}`}
+                            {`Try ${index + 1}`}
                           </div>
                           <StatusPill status={attempt.status ?? "processing"} />
                         </div>
@@ -3673,18 +3661,18 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
               {(selectedSyncJob.transactions ?? []).length > 0 ? (
                 <div>
                   <h4 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                    Portal transactions
+                    Answers from SIDH
                   </h4>
                   <div className="space-y-2">
                     {(selectedSyncJob.transactions ?? []).map((transaction) => (
                       <div key={transaction.transactionId} className="flex items-center justify-between rounded-xl border border-slate-200 px-3 py-2">
                         <div>
-                          <div className="text-sm font-medium text-slate-900">{transaction.operation}</div>
+                          <div className="text-sm font-medium text-slate-900">{transaction.operation === "candidate.register" ? "Learner sent to SIDH" : "Login to SIDH"}</div>
                           <div className="text-xs text-slate-500">{formatDateTime(transaction.createdAt)}</div>
                         </div>
                         <StatusPill
                           status={transaction.success ? "succeeded" : "failed"}
-                          label={transaction.responseStatus ? String(transaction.responseStatus) : undefined}
+                          label={transaction.success ? "Accepted" : "Not accepted"}
                         />
                       </div>
                     ))}
@@ -3694,10 +3682,10 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
 
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
                 <h4 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  Learner sent to portal
+                  Details sent to SIDH
                 </h4>
                 {(() => {
-                  const summary = extractSyncPayloadSummary(selectedSyncJob.payloadSnapshot);
+                  const summary = extractSyncPayloadSummary(selectedSyncJob.learner ?? selectedSyncJob.payloadSnapshot);
                   return (
                     <div className="grid gap-3 sm:grid-cols-2">
                       <DetailMeta label="Name" value={summary.fullName} />
@@ -3722,9 +3710,9 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
 
 function WorkflowBanner({ onGoToSync }: { onGoToSync: () => void }) {
   const steps = [
-    { label: "Register", detail: "Add one learner or import from Excel" },
-    { label: "Select & queue", detail: "Tick ready learners and add to NSDC_SIDH queue" },
-    { label: "Run sync", detail: "Submit queued learners to the NSDC_SIDH portal" },
+    { label: "Add", detail: "One learner, or many from Excel" },
+    { label: "Send", detail: "Tick the learners and press Send to SIDH" },
+    { label: "Wait a little", detail: "They are sent by themselves and get their SIDH ID" },
   ];
 
   return (
@@ -3736,7 +3724,7 @@ function WorkflowBanner({ onGoToSync }: { onGoToSync: () => void }) {
           onClick={onGoToSync}
           className="text-xs font-medium text-sky-700 hover:underline"
         >
-          Go to sync queue →
+          See sending status →
         </button>
       </div>
       <div className="grid gap-3 sm:grid-cols-3">
@@ -3928,7 +3916,7 @@ function PaginationControls({ onPageChange, page, pageSize, total }: { onPageCha
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
       <div className="text-sm text-slate-600">
-        Page {page} of {totalPages} · {total} records
+        Page {page} of {totalPages} · {total} learners
       </div>
       <div className="flex items-center gap-2">
         <button
@@ -3955,7 +3943,7 @@ function PaginationControls({ onPageChange, page, pageSize, total }: { onPageCha
 }
 
 function StatusPill({ label, status }: { label?: string; status?: string | null }) {
-  return <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${getStatusPillClass(status)}`}>{label ?? formatStatusLabel(status)}</span>;
+  return <span className={`inline-block whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-medium ${getStatusPillClass(status)}`}>{label ?? formatStatusLabel(status)}</span>;
 }
 
 function DetailMeta({ label, value }: { label: string; value: string }) {
@@ -3977,7 +3965,7 @@ function ImportRowViewModal({ onClose, row }: { onClose: () => void; row: Import
       icon={<IconEye className="h-5 w-5 text-sky-600" />}
       iconBg="bg-sky-50"
       title={`Excel row ${row.rowNumber} · ${details.fullName}`}
-      subtitle="Full learner details from your spreadsheet"
+      subtitle="All details from your Excel file"
       onClose={onClose}
     >
       <div className="space-y-5">
@@ -3985,13 +3973,13 @@ function ImportRowViewModal({ onClose, row }: { onClose: () => void; row: Import
           <ImportStatusPill status={row.status} />
           {row.candidateId ? (
             <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-medium text-emerald-700">
-              Saved as {row.candidateId}
+              Saved as learner {row.candidateId}
             </span>
           ) : null}
         </div>
 
         <ImportDetailSection title="Personal details">
-          <ImportDetailField label="Name prefix" value={details.namePrefix} />
+          <ImportDetailField label="Title (Mr, Mrs, Ms)" value={details.namePrefix} />
           <ImportDetailField label="Full name" value={details.fullName} />
           <ImportDetailField label="Gender" value={details.gender} />
           <ImportDetailField label="Date of birth" value={details.dob} />
@@ -4000,23 +3988,23 @@ function ImportRowViewModal({ onClose, row }: { onClose: () => void; row: Import
         </ImportDetailSection>
 
         <ImportDetailSection title="Contact details">
-          <ImportDetailField label="Phone" value={details.mobile} />
+          <ImportDetailField label="Mobile" value={details.mobile} />
           <ImportDetailField label="Country code" value={details.countryCode} />
           <ImportDetailField label="Email" value={details.email} className="sm:col-span-2" />
         </ImportDetailSection>
 
-        <ImportDetailSection title="Location & reference">
+        <ImportDetailSection title="Place and course">
           <ImportDetailField label="State" value={details.state} />
           <ImportDetailField label="District" value={details.district} />
           <ImportDetailField label="Program" value={details.program} />
           <ImportDetailField label="Training center" value={details.centerName} />
-          <ImportDetailField label="Sector (reference only)" value={details.sectorName} />
-          <ImportDetailField label="Course (reference only)" value={details.courseName} />
+          <ImportDetailField label="Sector" value={details.sectorName} />
+          <ImportDetailField label="Course" value={details.courseName} />
         </ImportDetailSection>
 
         {row.errors.length > 0 ? (
           <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-3">
-            <p className="text-xs font-semibold uppercase tracking-wider text-rose-800">Issues to fix</p>
+            <p className="text-xs font-semibold uppercase tracking-wider text-rose-800">To correct</p>
             <ul className="mt-2 space-y-1.5 text-sm text-rose-700">
               {row.errors.map((error, index) => (
                 <li key={`${row.rowId}-modal-issue-${index}`}>{formatImportError(error)}</li>
@@ -4025,11 +4013,11 @@ function ImportRowViewModal({ onClose, row }: { onClose: () => void; row: Import
           </div>
         ) : row.status === "duplicate" && row.duplicateOfCandidateId ? (
           <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-3 text-sm text-amber-800">
-            Matches existing learner <strong>{row.duplicateOfCandidateId}</strong>
+            Same as learner <strong>{row.duplicateOfCandidateId}</strong>
           </div>
         ) : (
           <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-3 text-sm text-emerald-800">
-            No issues found — this row is ready to save.
+            This row is correct and can be saved.
           </div>
         )}
       </div>
@@ -4081,7 +4069,7 @@ const ImportRowListItem = memo(function ImportRowListItem({
     row.errors.length > 0
       ? [...new Set(row.errors.map(formatImportError))]
       : row.status === "duplicate" && row.duplicateOfCandidateId
-        ? [`Duplicate of ${row.duplicateOfCandidateId}`]
+        ? [`Same as learner ${row.duplicateOfCandidateId}`]
         : [];
   const issueList = issues.map((issue) => (
     <p key={issue} className="break-words text-xs text-rose-700">
@@ -4189,7 +4177,7 @@ function ImportRowsList({
               <th className="w-[7.5rem] px-3 py-2.5">Mobile</th>
               <th className="w-[18%] px-3 py-2.5">Location</th>
               <th className="w-36 shrink-0 px-3 py-2.5">Status</th>
-              <th className="w-[30%] px-3 py-2.5">Issue</th>
+              <th className="w-[30%] px-3 py-2.5">What to correct</th>
               <th className="w-20 px-3 py-2.5 text-right"> </th>
             </tr>
           </thead>
@@ -4243,7 +4231,7 @@ function SharedSidhIdNote({ learner }: { learner: Pick<CandidateRecord, "sharedS
       {others
         .map((other) => (other.mobileNumber ? `${other.fullName} (mobile ${other.mobileNumber})` : other.fullName))
         .join(", ")}
-      . NSDC_SIDH sees them as one person; keep only one in a batch.
+      . SIDH sees them as one person, so put only one of them in a batch.
     </p>
   );
 }

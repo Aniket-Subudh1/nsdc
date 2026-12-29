@@ -17,12 +17,12 @@ export const BATCH_ENROLLMENT_STATUSES = ["synced", "queued", "processing", "fai
 export type BatchEnrollmentStatus = (typeof BATCH_ENROLLMENT_STATUSES)[number];
 
 export const BATCH_ENROLLMENT_STATUS_LABELS: Record<BatchEnrollmentStatus, string> = {
-  synced: "Enrolled on portal",
-  queued: "Waiting to enroll",
-  processing: "Enrollment in progress",
-  failed: "Enrollment failed",
-  manual_review: "Needs review",
-  not_enrolled: "Not enrolled yet",
+  synced: "On SIDH",
+  queued: "Waiting to be sent",
+  processing: "Sending now",
+  failed: "Sending failed",
+  manual_review: "Please check",
+  not_enrolled: "Not on SIDH yet",
 };
 
 export const BATCH_SYNC_FILTERS = ["attention", "pending", "synced"] as const;
@@ -216,18 +216,18 @@ export function getClosedToLearnersReason(
   }
   if (getEnrollmentCount(batch, "synced") > 0) {
     return {
-      label: "enrolled on SIDH",
-      text: "NSDC_SIDH has enrolled this batch. It takes one enrollment per batch, so no more learners can be added to it.",
+      label: "learners on SIDH",
+      text: "The learners of this batch are already on SIDH. No more learners can be added.",
     };
   }
   const enrollment = batch.syncState.enrollmentSync;
   if (enrollment.status === "processing" || (enrollment.status === "queued" && enrollment.nextRunAt)) {
-    return { label: "being sent to SIDH", text: "The learners of this batch are being enrolled on NSDC_SIDH right now. The list cannot change until that ends." };
+    return { label: "being sent to SIDH", text: "The learners are being sent to SIDH now. Please wait until it is finished." };
   }
   if (enrollment.mayBeOnSidh) {
     return {
       label: "waiting for SIDH's answer",
-      text: "NSDC_SIDH gave no clear answer when this list was sent, so it may already hold these learners. Open the batch and push the enrollment again; that settles it.",
+      text: "SIDH gave no clear answer. Open the batch and press Send learners to SIDH again. Nobody is added twice.",
     };
   }
   if (batch.candidateCount >= batch.batchSize) {
@@ -242,23 +242,23 @@ export function describeEnrollmentProgress(batch: Pick<BatchListFilterable, "enr
   if (problems > 0) {
     const review = getEnrollmentCount(batch, "manual_review");
     return {
-      label: review > 0 ? `${problems} need review` : `${problems} failed`,
+      label: review > 0 ? `${problems} to check` : `${problems} failed`,
       tone: "rose" as const,
     };
   }
 
   if (hasEnrollmentProblem(batch)) {
-    return { label: "Enrollment needs review", tone: "rose" as const };
+    return { label: "Please check the learners", tone: "rose" as const };
   }
 
   const inProgress = getEnrollmentCount(batch, "queued") + getEnrollmentCount(batch, "processing");
   if (inProgress > 0) {
-    return { label: `${inProgress} waiting to enroll`, tone: "sky" as const };
+    return { label: `${inProgress} waiting to be sent`, tone: "sky" as const };
   }
 
   const notEnrolled = getEnrollmentCount(batch, "not_enrolled");
   if (notEnrolled > 0) {
-    return { label: `${notEnrolled} not enrolled yet`, tone: "slate" as const };
+    return { label: `${notEnrolled} not on SIDH yet`, tone: "slate" as const };
   }
 
   return null;

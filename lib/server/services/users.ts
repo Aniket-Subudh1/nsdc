@@ -40,26 +40,26 @@ type UpdateUserInput = {
 
 function ensureCanReadUsers(actor: AuthSession) {
   if (!getPermissionsForRoles(actor.user.roles).includes("users:read")) {
-    throw new ApiError(403, "FORBIDDEN", "You do not have access to users");
+    throw new ApiError(403, "FORBIDDEN", "You are not allowed to see users");
   }
 }
 
 function ensureCanManageUsers(actor: AuthSession) {
   if (!canManageUsers(actor.user.roles)) {
-    throw new ApiError(403, "FORBIDDEN", "You do not have access to manage users");
+    throw new ApiError(403, "FORBIDDEN", "You are not allowed to change users");
   }
 }
 
 function ensureAssignableRoles(actor: AuthSession, roles: RoleKey[]) {
   if (!actor.user.roles.includes("platform_admin") && roles.includes("platform_admin")) {
-    throw new ApiError(403, "FORBIDDEN", "Only platform admins can assign platform_admin role");
+    throw new ApiError(403, "FORBIDDEN", "Only an admin can make someone an admin");
   }
 }
 
 const ROLE_CENTER_MESSAGES: Record<RoleCenterValidationCode, string> = {
-  CENTER_REQUIRED: "Training center users must be assigned to a center",
-  CENTER_COUNT_INVALID: "Training center users must be assigned to exactly one center",
-  CENTER_NOT_ALLOWED: "Admins cannot be assigned to specific training centers",
+  CENTER_REQUIRED: "Choose a center for this person",
+  CENTER_COUNT_INVALID: "Choose only one center for this person",
+  CENTER_NOT_ALLOWED: "An admin does not need a training center",
 };
 
 function throwRoleCenterValidationError(code: RoleCenterValidationCode) {
@@ -116,13 +116,13 @@ export async function createUser(actor: AuthSession, input: CreateUserInput) {
   ensureAssignableRoles(actor, input.roles);
 
   if (!canAccessCenters(actor.user.roles, actor.user.centerIds, input.centerIds)) {
-    throw new ApiError(403, "FORBIDDEN", "You cannot assign users outside your center scope");
+    throw new ApiError(403, "FORBIDDEN", "You can only choose your own training centers");
   }
 
   const existingUser = await UserModel.findOne({ email: input.email.trim().toLowerCase() });
 
   if (existingUser) {
-    throw new ApiError(409, "USER_EXISTS", "A user with this email already exists");
+    throw new ApiError(409, "USER_EXISTS", "Another person already has this email");
   }
 
   ensureFinalRoleCenterState(input.roles, input.centerIds);
@@ -194,7 +194,7 @@ export async function updateUser(actor: AuthSession, userId: string, input: Upda
     const existingUser = await UserModel.findOne({ email: input.email.trim().toLowerCase() });
 
     if (existingUser) {
-      throw new ApiError(409, "USER_EXISTS", "A user with this email already exists");
+      throw new ApiError(409, "USER_EXISTS", "Another person already has this email");
     }
   }
 
@@ -273,7 +273,7 @@ export async function assignUserCenters(
   ensureCanManageUsers(actor);
 
   if (!canAccessCenters(actor.user.roles, actor.user.centerIds, centerIds)) {
-    throw new ApiError(403, "FORBIDDEN", "You cannot assign users outside your center scope");
+    throw new ApiError(403, "FORBIDDEN", "You can only choose your own training centers");
   }
 
   await ensureCenterIdsExist(centerIds);

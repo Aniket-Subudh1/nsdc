@@ -21,6 +21,7 @@ import { TablePager, usePagedRows } from "@/components/management/table-pager";
 import { usePortalOptions } from "@/lib/client/use-portal-options";
 import { MAX_CERTIFICATES_PER_ZIP, unpackCertificateFailures } from "@/lib/certificate-zip";
 import { forEachPooled } from "@/lib/for-each-pooled";
+import { plainStatus } from "@/lib/status-labels";
 import { cn } from "@/lib/utils";
 
 type CertificateGenerationManagerProps = {
@@ -77,20 +78,20 @@ type CandidateCertificateRow = {
 const portalContent = {
   admin: {
     description:
-      "Generate SIDH certificates for assessed learners and download issued mark sheets or external certificates.",
-    heading: "Certificate Generation",
+      "Make the certificates of a batch and download them.",
+    heading: "Certificates",
   },
   training_partner: {
     description:
-      "Request certificates from SIDH for your batch learners and download the generated documents.",
-    heading: "Certificate Generation",
+      "Make the certificates of your batch and download them.",
+    heading: "Certificates",
   },
 } as const;
 
 const CERTIFICATES_AT_ONCE = 5;
 
 const CERTIFICATE_TYPES = [
-  { label: "External certificate", value: "externalcertificate" },
+  { label: "Certificate", value: "externalcertificate" },
   { label: "Mark sheet", value: "marksheet" },
 ] as const;
 
@@ -131,11 +132,11 @@ function StatusBadge({ tone = "slate", value }: { tone?: "emerald" | "slate" | "
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold capitalize",
+        "inline-flex shrink-0 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold",
         tones[tone],
       )}
     >
-      {value.replaceAll("_", " ")}
+      {plainStatus(value)}
     </span>
   );
 }
@@ -168,7 +169,7 @@ async function downloadCertificateFile(batchId: string, candidateId: string, typ
 
   if (!response.ok) {
     const payload = (await response.json().catch(() => null)) as { message?: string } | null;
-    throw new ClientApiError(payload?.message ?? "Unable to download certificate", response.status);
+    throw new ClientApiError(payload?.message ?? "Could not download certificate", response.status);
   }
 
   triggerBrowserDownload(await response.blob(), fileNameFromDisposition(response, "certificate.pdf"));
@@ -184,7 +185,7 @@ async function downloadCertificatesZip(batchId: string, type: string, candidateI
 
   if (!response.ok) {
     const payload = (await response.json().catch(() => null)) as { errorCode?: string; message?: string } | null;
-    throw new ClientApiError(payload?.message ?? "Unable to download certificates", response.status, payload?.errorCode);
+    throw new ClientApiError(payload?.message ?? "Could not download certificates", response.status, payload?.errorCode);
   }
 
   const fileName = fileNameFromDisposition(response, "certificates.zip").replace(/\.zip$/, `${partLabel}.zip`);
@@ -248,7 +249,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
       const batchPage = await fetchAllPages<PagedBatches["items"][number]>("/api/v1/batches");
       setBatches(batchPage.items);
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to load batches");
+      toast.error(error instanceof ClientApiError ? error.message : "Could not load batches");
     } finally {
       loadState.end();
     }
@@ -277,7 +278,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
         })),
       );
     } catch (error) {
-      toast.error(error instanceof ClientApiError ? error.message : "Unable to load batch learners");
+      toast.error(error instanceof ClientApiError ? error.message : "Could not load batch learners");
       setRows([]);
     } finally {
       setIsLoadingCandidates(false);
@@ -302,12 +303,12 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
 
   async function handleGenerate(candidate: CandidateCertificateRow) {
     if (!selectedBatchId || !candidate.sidhCandidateId) {
-      toast.error("This learner does not have a SIDH candidate ID");
+      toast.error("This learner does not have a SIDH ID");
       return;
     }
 
     if (!selectedBatch?.sidhBatchId) {
-      toast.error("Push the batch to SIDH before generating certificates");
+      toast.error("Send the batch to SIDH first");
       return;
     }
 
@@ -321,9 +322,9 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
       setRows((current) =>
         current.map((row) => (row.candidateId === candidate.candidateId ? { ...row, generated: true, problem: null } : row)),
       );
-      toast.success(`Certificate generation requested for ${candidate.candidateName ?? candidate.sidhCandidateId}`);
+      toast.success(`SIDH is making the certificate of ${candidate.candidateName ?? candidate.sidhCandidateId}`);
     } catch (error) {
-      toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to generate certificate", "certificate");
+      toastSyncProblem(error instanceof ClientApiError ? error.message : "Could not make the certificate", "certificate");
     } finally {
       setGeneratingId(null);
     }
@@ -331,12 +332,12 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
 
   async function handleDownload(candidate: CandidateCertificateRow) {
     if (!selectedBatchId || !candidate.sidhCandidateId) {
-      toast.error("This learner does not have a SIDH candidate ID");
+      toast.error("This learner does not have a SIDH ID");
       return;
     }
 
     if (!selectedBatch?.sidhBatchId) {
-      toast.error("Push the batch to SIDH before downloading certificates");
+      toast.error("Send the batch to SIDH first");
       return;
     }
 
@@ -347,7 +348,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
       noteProblems(new Map([[candidate.candidateId, null]]));
       toast.success(`Download started for ${candidate.candidateName ?? candidate.sidhCandidateId}`);
     } catch (error) {
-      toastSyncProblem(error instanceof ClientApiError ? error.message : "Unable to download certificate", "certificate");
+      toastSyncProblem(error instanceof ClientApiError ? error.message : "Could not download certificate", "certificate");
     } finally {
       setDownloadingId(null);
     }
@@ -355,7 +356,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
 
   async function handleBulkGenerate() {
     if (selectedRows.length === 0) {
-      toast.error("Select at least one learner with a SIDH candidate ID");
+      toast.error("Tick at least one learner who has a SIDH ID");
       return;
     }
 
@@ -373,7 +374,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
           current.map((row) => (row.candidateId === candidate.candidateId ? { ...row, generated: true, problem: null } : row)),
         );
       } catch (error) {
-        const message = error instanceof ClientApiError ? error.message : "Unable to generate certificate";
+        const message = error instanceof ClientApiError ? error.message : "Could not make the certificate";
         failures.set(candidate.candidateId, message);
         noteProblems(new Map([[candidate.candidateId, message]]));
       }
@@ -405,12 +406,12 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
     }
 
     if (!selectedBatch?.sidhBatchId) {
-      toast.error("Push the batch to SIDH before downloading certificates");
+      toast.error("Send the batch to SIDH first");
       return;
     }
 
     if (downloadableRows.length === 0) {
-      toast.error("No learners with a SIDH candidate ID are available for download");
+      toast.error("No learner of this batch has a SIDH ID");
       return;
     }
 
@@ -434,7 +435,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
           reasonBySidhId.set(failure.sidhCandidateId, failure.message);
         }
       } catch (error) {
-        const message = error instanceof ClientApiError ? error.message : "Unable to download certificates";
+        const message = error instanceof ClientApiError ? error.message : "Could not download certificates";
         // "None of these learners has one" says nothing about the next hundred; anything else would only repeat itself.
         const stops = !(error instanceof ClientApiError && error.code === "CERTIFICATE_ZIP_EMPTY");
         const affected = stops ? downloadableRows.slice(part * MAX_CERTIFICATES_PER_ZIP) : learners;
@@ -465,7 +466,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
     <div className="flex flex-1 flex-col gap-5 bg-slate-100 px-4 py-4 md:gap-6 md:px-8 md:py-8">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-sky-600">Operations</p>
+          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-sky-600">Daily work</p>
           <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">{content.heading}</h1>
           <p className="mt-1 max-w-2xl text-sm text-slate-600">{content.description}</p>
         </div>
@@ -481,18 +482,18 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
       </div>
 
       <section className="rounded-3xl border border-sky-100 bg-sky-50/70 px-4 py-4 text-sm text-sky-950 sm:px-5">
-        <p className="font-medium">Recommended workflow</p>
+        <p className="font-medium">How it works</p>
         <ol className="mt-2 list-decimal space-y-1 pl-5 text-xs sm:text-sm">
-          <li>Submit assessment data from the Assessment Update page.</li>
-          <li>Generate certificates here once SIDH accepts the assessment records.</li>
-          <li>Download one PDF, or all certificates as ZIP files.</li>
+          <li>Send the results on the Assessment page.</li>
+          <li>Come back here, choose the batch and press Make certificates.</li>
+          <li>Download one certificate, or all of them together.</li>
         </ol>
       </section>
 
       <section className="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
           <div className="space-y-2">
-            <Label htmlFor="batchId">Training batch</Label>
+            <Label htmlFor="batchId">Batch</Label>
             <FieldSelect
               id="batchId"
               disabled={isWorking}
@@ -503,21 +504,21 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
                 paging.setPage(1);
               }}
             >
-              <option value="">Select a batch with enrolled learners</option>
+              <option value="">Choose a batch</option>
               {batches.map((batch) => {
                 const course = courseMap.get(batch.courseId);
                 return (
                   <option key={batch.batchId} value={batch.batchId}>
                     {batch.batchName ?? batch.batchCode}
                     {course ? ` · ${course.courseName}` : ""} · {batch.candidateCount} learners
-                    {batch.sidhBatchId ? ` · SIDH ${batch.sidhBatchId}` : " · not synced"}
+                    {batch.sidhBatchId ? ` · SIDH ${batch.sidhBatchId}` : " · not on SIDH"}
                   </option>
                 );
               })}
             </FieldSelect>
           </div>
           <div className="space-y-2">
-            <Label htmlFor="certificateType">Download document type</Label>
+            <Label htmlFor="certificateType">What to download</Label>
             <FieldSelect
               id="certificateType"
               disabled={isWorking}
@@ -536,7 +537,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
         {selectedBatch && !selectedBatch.sidhBatchId ? (
           <div className="mt-4 flex items-start gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
             <IconAlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            <p>This batch is not synced to SIDH yet. Certificate generation works best after batch sync and assessment submission.</p>
+            <p>This batch is not on SIDH yet. First send the batch and its results.</p>
           </div>
         ) : null}
       </section>
@@ -547,10 +548,9 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
             <div>
               <h2 className="text-sm font-semibold text-slate-900">Batch learners</h2>
               <p className="text-xs text-slate-500">
-                Generate certificates, then download one PDF or every issued file in a ZIP named like
-                Aniket_Can_41422.
+                First make the certificates, then download one or all.
                 {downloadableRows.length > MAX_CERTIFICATES_PER_ZIP
-                  ? ` This batch comes as ${Math.ceil(downloadableRows.length / MAX_CERTIFICATES_PER_ZIP)} ZIP files of up to ${MAX_CERTIFICATES_PER_ZIP} certificates. Allow several downloads if the browser asks, and keep this page open.`
+                  ? ` You get ${Math.ceil(downloadableRows.length / MAX_CERTIFICATES_PER_ZIP)} files with up to ${MAX_CERTIFICATES_PER_ZIP} certificates each. If the browser asks, press Allow. Keep this page open.`
                   : ""}
               </p>
             </div>
@@ -562,7 +562,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
                 className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60 sm:w-auto"
               >
                 {isDownloadingZip ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconDownload className="h-4 w-4" />}
-                {isDownloadingZip && progress ? `Downloading ${progress}` : `Download all (ZIP)${downloadableRows.length > 0 ? ` (${downloadableRows.length})` : ""}`}
+                {isDownloadingZip && progress ? `Downloading ${progress}` : `Download all${downloadableRows.length > 0 ? ` (${downloadableRows.length})` : ""}`}
               </button>
               <button
                 type="button"
@@ -571,7 +571,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
                 className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60 sm:w-auto"
               >
                 {isBulkGenerating ? <IconLoader2 className="h-4 w-4 animate-spin" /> : <IconSparkles className="h-4 w-4" />}
-                {isBulkGenerating && progress ? `Generating ${progress}` : `Generate ${selectedRows.length > 0 ? selectedRows.length : ""} certificate(s)`}
+                {isBulkGenerating && progress ? `Making ${progress}` : `Make ${selectedRows.length > 0 ? selectedRows.length : ""} certificates`}
               </button>
             </div>
           </div>
@@ -603,7 +603,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
               <IconLoader2 className="h-6 w-6 animate-spin" />
             </div>
           ) : rows.length === 0 ? (
-            <div className="px-4 py-16 text-center text-sm text-slate-500 sm:px-5">No learners enrolled in this batch yet.</div>
+            <div className="px-4 py-16 text-center text-sm text-slate-500 sm:px-5">No learners in this batch yet.</div>
           ) : (
             <>
               <div className="hidden overflow-x-auto xl:block">
@@ -615,14 +615,14 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
                           type="checkbox"
                           checked={rows.filter((row) => row.sidhCandidateId).every((row) => row.selected)}
                           onChange={(event) => toggleAll(event.target.checked)}
-                          aria-label="Select all learners"
+                          aria-label="Tick all learners"
                         />
                       </th>
                       <th className="px-4 py-3">Learner</th>
                       <th className="px-4 py-3">SIDH ID</th>
-                      <th className="px-4 py-3">Enrollment</th>
+                      <th className="px-4 py-3">Status</th>
                       <th className="px-4 py-3">Training</th>
-                      <th className="px-4 py-3 text-right">Actions</th>
+                      <th className="px-4 py-3 text-right">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -640,13 +640,13 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
                                 ),
                               )
                             }
-                            aria-label={`Select ${row.candidateName ?? row.candidateId}`}
+                            aria-label={`Tick ${row.candidateName ?? row.candidateId}`}
                           />
                         </td>
                         <td className="px-4 py-3">
-                          <p className="font-medium text-slate-900">{row.candidateName ?? "Unnamed learner"}</p>
+                          <p className="font-medium text-slate-900">{row.candidateName ?? "Learner without a name"}</p>
                           {row.generated ? (
-                            <p className="text-xs font-medium text-emerald-700">Generation requested</p>
+                            <p className="text-xs font-medium text-emerald-700">SIDH is making it</p>
                           ) : null}
                           {row.problem ? <SyncProblemNotice area="certificate" className="mt-1" message={row.problem} variant="inline" /> : null}
                         </td>
@@ -668,7 +668,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
                               ) : (
                                 <IconCertificate className="h-3.5 w-3.5" />
                               )}
-                              Generate
+                              Make certificate
                             </button>
                             <button
                               type="button"
@@ -696,7 +696,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
                   <div key={row.candidateId} className="rounded-2xl border border-slate-200 bg-white p-3">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <p className="font-medium text-slate-900">{row.candidateName ?? "Unnamed learner"}</p>
+                        <p className="font-medium text-slate-900">{row.candidateName ?? "Learner without a name"}</p>
                         <p className="text-xs text-slate-500">{row.sidhCandidateId ?? "No SIDH ID"}</p>
                       </div>
                       <StatusBadge tone={enrollmentTone(row.enrollmentStatus)} value={row.enrollmentStatus} />
@@ -709,7 +709,7 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
                         onClick={() => void handleGenerate(row)}
                         className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-sky-200 bg-sky-600 px-3 py-1.5 text-xs font-medium text-white"
                       >
-                        Generate
+                        Make certificate
                       </button>
                       <button
                         type="button"
@@ -732,9 +732,9 @@ export default function CertificateGenerationManager({ portal }: CertificateGene
           <span className="mx-auto inline-flex rounded-2xl bg-sky-50 p-3 text-sky-600">
             <IconCertificate className="h-6 w-6" />
           </span>
-          <h2 className="mt-4 text-lg font-semibold text-slate-900">Choose a batch to begin</h2>
+          <h2 className="mt-4 text-lg font-semibold text-slate-900">Choose a batch</h2>
           <p className="mx-auto mt-2 max-w-md text-sm text-slate-500">
-            Select a batch with enrolled learners to generate SIDH certificates and download issued documents.
+            Choose a batch to make and download its certificates.
           </p>
         </section>
       )}

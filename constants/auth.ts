@@ -1,7 +1,7 @@
 export const AUTH_CONTENT = {
     admin:{
         heading:"Welcome back, Admin!",
-        subHeading:"Sign in with your email and password, then verify with the code sent to your registered email.",
+        subHeading:"Type your email and password. Then type the code we send to your email.",
         SubmitButtonText:"Login as Admin",
         PlaceholderMail:"admin@example.com",
         portal:"admin",
@@ -11,7 +11,7 @@ export const AUTH_CONTENT = {
     },
     trainingPartner:{
         heading:"Welcome back, Training Center!",
-        subHeading:"Login as a training center to manage your courses and trainees",
+        subHeading:"Log in to work with your learners and batches",
         SubmitButtonText:"Login as Training Center",
         PlaceholderMail:"center@example.com",
         portal:"training_partner",

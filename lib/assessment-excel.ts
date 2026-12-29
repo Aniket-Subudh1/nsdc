@@ -63,7 +63,7 @@ export function extractSidhResponseMessage(responseBody: unknown) {
 export function formatSidhLifecycleLabel(remoteStatus?: string | null) {
   const normalized = remoteStatus?.trim().toLowerCase() ?? "";
   if (normalized === "assessed") {
-    return "Assessed / Placement-ready";
+    return "Results sent";
   }
   if (normalized === "certified") {
     return "Certified";
@@ -72,7 +72,7 @@ export function formatSidhLifecycleLabel(remoteStatus?: string | null) {
     return "Cancelled on SIDH";
   }
   if (normalized === "active") {
-    return "Active on SIDH";
+    return "Results not sent yet";
   }
   return remoteStatus?.trim() || null;
 }
@@ -156,12 +156,12 @@ export function applyAssessmentExcelRows<T extends AssessmentExcelLearner>(learn
     const learner = byId ?? bySidh;
 
     if (!learner) {
-      problems.push(`${label}: this learner is not enrolled in this batch, so the row was not used`);
+      problems.push(`${label}: this learner is not in this batch. The row was not used`);
       continue;
     }
     // Both IDs are given but belong to different people, or one of them to nobody here.
     if ((row.candidateId && row.sidhCandidateId && byId !== bySidh)) {
-      problems.push(`${label}: Candidate ID and SIDH Candidate ID do not belong to the same learner, so the row was not used`);
+      problems.push(`${label}: the two IDs belong to different learners. The row was not used`);
       continue;
     }
     if (updates.has(learner.candidateId)) {

@@ -526,7 +526,7 @@ describe("batch services", () => {
         syncEnabled: true,
         trainingHoursPerDay: 8,
       }),
-    ).rejects.toThrow("Selected course mapping is not valid for the requested batch dates");
+    ).rejects.toThrow("The course is not open on the dates of the batch");
   });
 
   it("rejects sync-enabled batch creation without an assigned center", async () => {
@@ -552,7 +552,7 @@ describe("batch services", () => {
         syncEnabled: true,
         trainingHoursPerDay: 8,
       }),
-    ).rejects.toThrow("Select a training center before enabling SIDH sync");
+    ).rejects.toThrow("Choose the training center first");
 
     expect(mocks.batchCreate).not.toHaveBeenCalled();
     expect(mocks.batchSyncStateCreate).not.toHaveBeenCalled();
@@ -619,7 +619,7 @@ describe("batch services", () => {
         syncEnabled: true,
         trainingHoursPerDay: 8,
       }),
-    ).rejects.toThrow("Asha: Learner is assigned to a different training center");
+    ).rejects.toThrow("Asha: This learner belongs to another training center");
 
     expect(mocks.batchCreate).not.toHaveBeenCalled();
     expect(mocks.batchCandidateInsertMany).not.toHaveBeenCalled();
@@ -1205,7 +1205,7 @@ describe("batch services", () => {
     expect(result.manualReviewCount).toBe(1);
     expect(result.succeededCount).toBe(0);
     expect(result.jobs[0]?.status).toBe("manual_review");
-    expect(result.jobs[0]?.message).toBe("Select a training center before enabling SIDH sync");
+    expect(result.jobs[0]?.message).toBe("Choose the training center first");
     expect(connector.createBatch).not.toHaveBeenCalled();
   });
 
@@ -1423,7 +1423,7 @@ describe("evaluateCandidateBatchAssignment", () => {
     expect(result.errors).toEqual([
       expect.objectContaining({
         field: "sidhCandidateId",
-        message: expect.stringContaining("same NSDC_SIDH ID (CAN_42095131) as Rajarao Sabar (mobile 8260417646)"),
+        message: expect.stringContaining("same SIDH ID (CAN_42095131) as Rajarao Sabar (mobile 8260417646)"),
       }),
     ]);
   });
@@ -2115,8 +2115,8 @@ describe("enrollment sync worker", () => {
     expect(result.jobs[0]?.status).toBe("manual_review");
     expect(claimedState.enrollmentSync).toMatchObject({ lastFailureCode: "ENROLLMENT_DUPLICATE_SIDH_ID", status: "manual_review" });
     const batchMessage = (claimedState.enrollmentSync as { lastFailureMessage?: string }).lastFailureMessage;
-    expect(batchMessage).toContain("Rajarao Sabar (mobile 8260417646) and Rajarao Sabar (mobile 9860179000) share CAN_42095131");
-    expect(batchMessage).toContain("count 79 learners instead of 80");
+    expect(batchMessage).toContain("Rajarao Sabar (mobile 8260417646) and Rajarao Sabar (mobile 9860179000) have the same ID CAN_42095131");
+    expect(batchMessage).toContain("count 79 learners, not 80");
     // The two learners are flagged and each names the other; the rest wait.
     expect(memberships[0]).toMatchObject({ enrollmentStatus: "manual_review", lastEnrollmentFailureCode: "ENROLLMENT_DUPLICATE_SIDH_ID" });
     expect((memberships[0] as { lastEnrollmentFailureMessage?: string }).lastEnrollmentFailureMessage).toContain("9860179000");
@@ -2127,6 +2127,6 @@ describe("enrollment sync worker", () => {
 
 describe("describeEnrollmentRosterWait", () => {
   it("explains a short roster without marking SIDH IDs missing", () => {
-    expect(describeEnrollmentRosterWait(80, 30)).toBe("SIDH requires exactly 80 learners in one enrollment. This batch has 30.");
+    expect(describeEnrollmentRosterWait(80, 30)).toBe("SIDH needs exactly 80 learners. This batch has 30.");
   });
 });

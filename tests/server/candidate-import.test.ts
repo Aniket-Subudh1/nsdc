@@ -61,8 +61,8 @@ describe("checking an uploaded list", () => {
     await upload([person(11, { "Center Name": "Centre Two" })]);
     await upload([person(12, { "Center Name": "Center Two" })], partner);
     expect(rows().map((row) => row.status)).toEqual(["invalid", "invalid"]);
-    expect(reasons(rows()[0])).toContain('"Centre Two" is not in the list');
-    expect(reasons(rows()[1])).toContain("do not have access");
+    expect(reasons(rows()[0])).toContain('"Centre Two" is not known');
+    expect(reasons(rows()[1])).toContain("not allowed to use the training center");
   });
 
   it("refuses values that cannot be right instead of saving or dropping them", async () => {
@@ -73,7 +73,7 @@ describe("checking an uploaded list", () => {
       [{ Phone: "1234567890" }, /start with 6, 7, 8 or 9/],
       [{ State: "Nowhere" }, /State "Nowhere" is not in the SIDH list/],
       [{ District: "Nowhere" }, /District "Nowhere" is not in the SIDH list for ODISHA/],
-      [{ State: "" }, /State is required when district is provided/],
+      [{ State: "" }, /Choose the state too/],
       [{ "Country Code": "abc" }, /Country code must be a number/],
       [{ "Full Name": "" }, /Enter the full name/],
       [{ Email: "nope" }, /full email address/],

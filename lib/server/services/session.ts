@@ -107,7 +107,7 @@ export function assertPortalAccess(roles: RoleKey[], portal?: "admin" | "trainin
       : hasAnyRole(roles, TRAINING_PARTNER_PORTAL_ROLES);
 
   if (!isAllowed) {
-    throw new ApiError(403, "PORTAL_ACCESS_DENIED", "This user cannot access the selected portal");
+    throw new ApiError(403, "PORTAL_ACCESS_DENIED", "Please use the other login page");
   }
 }
 
@@ -199,7 +199,7 @@ export async function loginUser(input: LoginInput) {
       metadata: { email: normalizedEmail, reason: "inactive_user" },
       requestId: input.requestId,
     });
-    throw new ApiError(403, "USER_INACTIVE", "User account is inactive");
+    throw new ApiError(403, "USER_INACTIVE", "This person is not allowed to log in");
   }
 
   assertPortalAccess(user.roles, input.portal);
@@ -266,7 +266,7 @@ async function resolveSessionToken(token: string): Promise<AuthSession> {
   try {
     verifiedToken = await verifyAccessToken(token);
   } catch {
-    throw new ApiError(401, "UNAUTHORIZED", "Authentication required");
+    throw new ApiError(401, "UNAUTHORIZED", "Please log in");
   }
 
   const session = await SessionModel.findOne({
@@ -277,13 +277,13 @@ async function resolveSessionToken(token: string): Promise<AuthSession> {
   });
 
   if (!session) {
-    throw new ApiError(401, "UNAUTHORIZED", "Authentication required");
+    throw new ApiError(401, "UNAUTHORIZED", "Please log in");
   }
 
   const user = await UserModel.findOne({ userId: verifiedToken.userId });
 
   if (!user || user.status !== "active") {
-    throw new ApiError(401, "UNAUTHORIZED", "Authentication required");
+    throw new ApiError(401, "UNAUTHORIZED", "Please log in");
   }
 
   return {
@@ -297,7 +297,7 @@ export async function requireAuth(request: Request) {
   const token = getTokenFromRequest(request);
 
   if (!token) {
-    throw new ApiError(401, "UNAUTHORIZED", "Authentication required");
+    throw new ApiError(401, "UNAUTHORIZED", "Please log in");
   }
 
   return resolveSessionToken(token);
@@ -322,7 +322,7 @@ export async function logoutUser(request: Request, requestId?: string) {
   const token = getTokenFromRequest(request);
 
   if (!token) {
-    throw new ApiError(401, "UNAUTHORIZED", "Authentication required");
+    throw new ApiError(401, "UNAUTHORIZED", "Please log in");
   }
 
   const session = await resolveSessionToken(token);

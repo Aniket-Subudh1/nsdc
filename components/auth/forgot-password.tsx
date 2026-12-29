@@ -60,7 +60,7 @@ export default function ForgotPasswordForm({
       const payload = (await response.json()) as { message?: string; success: boolean };
 
       if (!response.ok || !payload.success) {
-        setErrorMessage(payload.message ?? "Unable to send OTP");
+        setErrorMessage(payload.message ?? "Could not send OTP");
         return false;
       }
 
@@ -68,7 +68,7 @@ export default function ForgotPasswordForm({
       setStatusMessage(payload.message ?? "OTP sent to your email");
       return true;
     } catch {
-      setErrorMessage("Unable to send OTP. Please try again.");
+      setErrorMessage("Could not send OTP. Please try again.");
       return false;
     } finally {
       setIsPending(false);
@@ -122,7 +122,7 @@ export default function ForgotPasswordForm({
       };
 
       if (!response.ok || !payload.success) {
-        setErrorMessage(payload.message ?? "Unable to reset password");
+        setErrorMessage(payload.message ?? "Could not reset password");
         return;
       }
 
@@ -133,7 +133,7 @@ export default function ForgotPasswordForm({
         router.replace(payload.data?.redirectPath ?? loginUrl);
       }, 1500);
     } catch {
-      setErrorMessage("Unable to reset password. Please try again.");
+      setErrorMessage("Could not reset password. Please try again.");
     } finally {
       setIsPending(false);
     }

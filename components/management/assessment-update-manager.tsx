@@ -20,6 +20,7 @@ import { Label } from "@/components/ui/label";
 import {
   type AssessmentEntry,
   EMPTY_ASSESSMENT_ENTRY,
+  fillEmptyAssessmentFields,
   gradeFromPercentage,
   listAssessmentEntryProblems,
   readWholePercentage,
@@ -118,6 +119,26 @@ const MAX_LISTED_PROBLEMS = 200;
 
 function todayIsoDate() {
   return new Date().toISOString().slice(0, 10);
+}
+
+const ASSESSOR_STORAGE_KEY = "assessment-assessor-details";
+
+/** The assessor and agencies of the last assessment sent from this browser. The dates always start as today. */
+function readLastAssessor(): Partial<SharedValues> {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(ASSESSOR_STORAGE_KEY) ?? "{}") as Record<string, unknown>;
+    return Object.fromEntries(["assessmentAgency", "assessorID", "assessorName", "certifyingAgency"].flatMap((name) => (typeof saved[name] === "string" ? [[name, saved[name]]] : [])));
+  } catch {
+    return {};
+  }
+}
+
+function rememberAssessor({ assessmentAgency, assessorID, assessorName, certifyingAgency }: SharedValues) {
+  try {
+    window.localStorage.setItem(ASSESSOR_STORAGE_KEY, JSON.stringify({ assessmentAgency, assessorID, assessorName, certifyingAgency }));
+  } catch {
+    // Only a convenience: without storage the details are typed again.
+  }
 }
 
 const isClosedStage = (stage?: string | null) => ["assessed", "certified", "cancelled"].includes(stage ?? "");
@@ -285,14 +306,15 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
   const [selectedBatchId, setSelectedBatchId] = useState("");
   const [batchPage, setBatchPage] = useState<AssessmentPage | null>(null);
   const [rows, setRows] = useState<LearnerRow[]>([]);
-  const [shared, setShared] = useState<SharedValues>({
+  const [shared, setShared] = useState<SharedValues>(() => ({
     assessmentAgency: "Self",
     assessmentDate: todayIsoDate(),
     assessorID: "",
     assessorName: "",
     certificationDate: todayIsoDate(),
     certifyingAgency: "Self",
-  });
+    ...readLastAssessor(),
+  }));
   const [fill, setFill] = useState<AssessmentEntry>(EMPTY_ASSESSMENT_ENTRY);
   const [excelProblems, setExcelProblems] = useState<string[]>([]);
   /**
@@ -398,10 +420,22 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
     setRows((current) => current.map((row) => (row.candidateId === candidateId ? { ...row, entry: updateAssessmentEntry(row.entry, change) } : row)));
   }
 
-  function fillSelected() {
+  /** Ticked learners get exactly these values. With nobody ticked, everyone gets them where a box is still empty. */
+  function fillLearners() {
     const change = Object.fromEntries(Object.entries(fill).filter(([, value]) => value.trim() !== "")) as Partial<AssessmentEntry>;
     if (Object.keys(change).length === 0) {
       toast.error("Enter at least one value to fill in");
+      return;
+    }
+    if (selectedCount === 0) {
+      const filled = rows.map((row) => ({ ...row, entry: fillEmptyAssessmentFields(row.entry, change) }));
+      const changedCount = filled.filter((row, index) => row.entry !== rows[index]!.entry).length;
+      setRows(filled);
+      if (changedCount === 0) {
+        toast.info("Nothing to fill in. Enter a value here first, or tick learners to replace what they have.");
+      } else {
+        toast.success(`Filled in the empty boxes of ${changedCount} learner${changedCount === 1 ? "" : "s"}`);
+      }
       return;
     }
     setRows((current) => current.map((row) => (row.selected ? { ...row, entry: updateAssessmentEntry(row.entry, change) } : row)));
@@ -452,6 +486,7 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
       return;
     }
 
+    rememberAssessor(shared);
     setIsSubmitting(true);
     try {
       const result = await apiFetch<{ learnerCount: number; message: string }>(`/api/v1/batches/${selectedBatch.batchId}/assessment`, {
@@ -700,7 +735,7 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
           <section className="rounded-3xl border border-slate-200 bg-white shadow-sm">
             <div className="border-b border-slate-100 px-4 py-4 sm:px-5">
               <h2 className="text-sm font-semibold text-slate-900">Fill in several learners at once</h2>
-              <p className="text-xs text-slate-500">Tick learners in the list below, enter the values they share, then fill them in. Boxes left blank here change nothing.</p>
+              <p className="text-xs text-slate-500">Enter the values learners share. With nobody ticked, they go into the empty boxes of every learner; what is already filled in stays. Tick learners below to set or replace the values of only those.</p>
             </div>
             <div className="grid gap-3 p-4 sm:grid-cols-3 sm:p-5 lg:grid-cols-7">
               <EntryFields entry={fill} idPrefix="fill" onChange={(change) => setFill((current) => ({ ...current, ...change }))} />
@@ -708,11 +743,10 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
             <div className="border-t border-slate-100 px-4 py-4 sm:px-5">
               <button
                 type="button"
-                disabled={selectedCount === 0}
-                onClick={fillSelected}
-                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:border-sky-300 disabled:opacity-60"
+                onClick={fillLearners}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:border-sky-300"
               >
-                {selectedCount === 0 ? "Tick learners below first" : `Fill in ${selectedCount} ticked learner${selectedCount === 1 ? "" : "s"}`}
+                {selectedCount === 0 ? `Fill in the empty boxes of all ${rows.length} learners` : `Fill in ${selectedCount} ticked learner${selectedCount === 1 ? "" : "s"}`}
               </button>
             </div>
           </section>

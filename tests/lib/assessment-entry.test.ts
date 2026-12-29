@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  fillEmptyAssessmentFields,
   type AssessmentEntry,
   EMPTY_ASSESSMENT_ENTRY,
   gradeFromPercentage,
@@ -62,6 +63,18 @@ describe("assessment entry", () => {
     const entry = updateAssessmentEntry({ ...complete, certified: "no" }, { result: "Pass" });
     expect(entry.certified).toBe("no");
     expect(updateAssessmentEntry(complete, { certified: "no" }).certified).toBe("no");
+  });
+
+  it("fills only empty boxes when it fills everyone", () => {
+    const shared = { attendance: "90", result: "Pass", score: "70", trainingStatus: "completed" } as const;
+    const typed = { ...EMPTY_ASSESSMENT_ENTRY, attendance: "62", certified: "no", score: "41" } as const;
+    expect(fillEmptyAssessmentFields(typed, shared)).toMatchObject({ attendance: "62", certified: "no", result: "Pass", score: "41", trainingStatus: "completed" });
+    const dropout = updateAssessmentEntry(EMPTY_ASSESSMENT_ENTRY, { trainingStatus: "dropout" });
+    expect(fillEmptyAssessmentFields(dropout, shared)).toMatchObject({ certified: "no", result: "Fail", trainingStatus: "dropout" });
+    // A contradiction is left for the person to see, not settled for them.
+    const passed = { ...EMPTY_ASSESSMENT_ENTRY, result: "Pass" } as const;
+    expect(listAssessmentEntryProblems(fillEmptyAssessmentFields(passed, { trainingStatus: "dropout" }))).toContain("a dropout cannot have the result Pass");
+    expect(fillEmptyAssessmentFields(typed, { score: "99" })).toBe(typed);
   });
 
   it("grades and sums up", () => {

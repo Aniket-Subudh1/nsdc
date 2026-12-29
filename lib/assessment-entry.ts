@@ -89,6 +89,13 @@ export function updateAssessmentEntry(entry: AssessmentEntry, change: Partial<As
   return next;
 }
 
+/** Puts the shared values into the boxes that are still empty. What someone typed or uploaded for one learner stays. */
+export function fillEmptyAssessmentFields(entry: AssessmentEntry, values: Partial<AssessmentEntry>): AssessmentEntry {
+  const isFilled = ([name]: [string, string]) => entry[name as keyof AssessmentEntry].trim() !== "";
+  const change = Object.fromEntries(Object.entries(values).filter((value) => !isFilled(value)));
+  return Object.keys(change).length > 0 ? { ...updateAssessmentEntry(entry, change), ...Object.fromEntries(Object.entries(entry).filter(isFilled)) } : entry;
+}
+
 export type AssessmentTotals = { certified: number; dropout: number; fail: number; highestAttendance: number; lowestAttendance: number; pass: number };
 
 /** The numbers a person confirms before sending. Only call it with complete entries. */

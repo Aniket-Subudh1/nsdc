@@ -1307,7 +1307,8 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
   const tabCounts: Record<CandidateWorkspaceTab, number | string> = {
     all_candidates: candidatePagination.total,
     bulk_upload: currentImportJob?.totalRows ?? 0,
-    skill_india_queue: syncPagination.total,
+    // Finished registrations stay in the list as history; only those still waiting are a queue.
+    skill_india_queue: queuedJobs,
   };
 
   const readyToSendTotal = showingReadyToSend ? candidatePagination.total : (readyToSendCountPage?.total ?? null);
@@ -1935,8 +1936,8 @@ export default function CandidatesManager({ portal }: CandidatesManagerProps) {
         <StatCard
           active={activeTab === "skill_india_queue"}
           icon={<IconSend className="h-5 w-5" />}
-          label="Sync queue"
-          value={loadState.isInitialLoading ? null : syncPagination.total}
+          label="Waiting in sync queue"
+          value={loadState.isInitialLoading ? null : queuedJobs}
           onClick={() => switchTab("skill_india_queue")}
         />
       </div>

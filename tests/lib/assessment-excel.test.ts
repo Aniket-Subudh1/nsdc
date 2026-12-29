@@ -1,7 +1,7 @@
 import ExcelJS from "exceljs";
 import { describe, expect, it } from "vitest";
 
-import { type AssessmentEntry, EMPTY_ASSESSMENT_ENTRY } from "@/lib/assessment-entry";
+import { type AssessmentEntry, EMPTY_ASSESSMENT_ENTRY, USUAL_ASSESSMENT_ENTRY } from "@/lib/assessment-entry";
 import {
   applyAssessmentExcelRows,
   type AssessmentExcelLearner,
@@ -90,6 +90,22 @@ describe("assessment excel", () => {
     const { Result: _result, ...withoutResult } = row(1);
     expect(_result).toBe("Pass");
     expect(() => parseAssessmentExcelObjects([withoutResult])).toThrow(/no column "Result"/);
+  });
+
+  it("exports the draft defaults and lets Excel edits replace them", () => {
+    const draft = { ...USUAL_ASSESSMENT_ENTRY, certificateName: "Mushroom Farming" };
+    const learners = [learner(1, draft), learner(2, draft)];
+    const workbook = buildAssessmentExcelWorkbook(new ExcelJS.Workbook(), learners);
+    const sheet = workbook.getWorksheet("Assessment")!;
+    expect([sheet.getCell("E2").value, sheet.getCell("G2").value, sheet.getCell("H2").value]).toEqual([100, 100, "A"]);
+    sheet.getCell("E2").value = 85;
+    sheet.getCell("G2").value = 65;
+    sheet.getCell("H2").value = "B";
+
+    const { rows, problems } = applyAssessmentExcelRows(learners, readAssessmentWorksheet(workbook));
+    expect(problems).toEqual([]);
+    expect(rows[0]!.entry).toMatchObject({ attendance: "85", score: "65", grade: "B" });
+    expect(rows[1]!.entry).toMatchObject({ attendance: "100", score: "100", grade: "A" });
   });
 
   it("survives a round trip through Excel, including percentage cells, formulas and cleared rows", async () => {

@@ -1,16 +1,12 @@
 /**
  * One learner's assessment as a person fills it in, and the rules it must meet before it may go to
  * NSDC_SIDH. The screen, the Excel upload and the server all use these, so they cannot disagree.
- *
- * The usual outcome is filled in for the person to change. Attendance and score are measured, so the
- * app never makes them up: SIDH closes the batch after the first accepted assessment, and a guessed
- * number could never be taken back.
  */
 export type AssessmentEntry = {
   attendance: string;
   certificateName: string;
   certified: "" | "no" | "yes";
-  /** Left blank, it follows from the score. */
+  /** Follows the score until someone enters another one. Left blank, the score decides when it is sent. */
   grade: string;
   result: "" | "Fail" | "Pass";
   score: string;
@@ -28,8 +24,16 @@ export const EMPTY_ASSESSMENT_ENTRY: AssessmentEntry = {
   trainingStatus: "",
 };
 
-/** What most learners have. The person changes it for those who differ. */
-export const USUAL_ASSESSMENT_ENTRY: AssessmentEntry = { ...EMPTY_ASSESSMENT_ENTRY, certified: "yes", result: "Pass", trainingStatus: "completed" };
+/** Editable starting values for a new assessment entry. */
+export const USUAL_ASSESSMENT_ENTRY: AssessmentEntry = {
+  ...EMPTY_ASSESSMENT_ENTRY,
+  attendance: "100",
+  certified: "yes",
+  grade: "A",
+  result: "Pass",
+  score: "100",
+  trainingStatus: "completed",
+};
 
 export function gradeFromPercentage(percentage: number) {
   if (percentage >= 80) return "A";
@@ -55,6 +59,11 @@ function describePercentageProblem(label: string, value: string) {
   return readWholePercentage(value) === null ? `${label} "${value.trim()}" must be a whole number from 0 to 100` : null;
 }
 
+const gradeOfScore = (score: string) => {
+  const percentage = readWholePercentage(score);
+  return percentage === null ? "" : gradeFromPercentage(percentage);
+};
+
 /** What still has to be filled in or corrected for this learner. Empty when it can be sent. */
 export function listAssessmentEntryProblems(entry: AssessmentEntry): string[] {
   const problems: Array<string | null> = [
@@ -78,6 +87,7 @@ export function listAssessmentEntryProblems(entry: AssessmentEntry): string[] {
 /**
  * Applies a change and what follows from it by definition: a dropout has not passed, and someone who
  * has not passed is not certified. Choosing Pass suggests Certified, but only while it is blank.
+ * The grade follows the score unless someone gave another grade.
  */
 export function updateAssessmentEntry(entry: AssessmentEntry, change: Partial<AssessmentEntry>): AssessmentEntry {
   const next = { ...entry, ...change };
@@ -90,6 +100,9 @@ export function updateAssessmentEntry(entry: AssessmentEntry, change: Partial<As
   if (change.result === "Pass" && !entry.certified && change.certified === undefined) {
     next.certified = "yes";
   }
+  if (change.score !== undefined && change.grade === undefined && entry.grade.trim() === gradeOfScore(entry.score)) {
+    next.grade = gradeOfScore(next.score);
+  }
   return next;
 }
 
@@ -97,7 +110,7 @@ export function updateAssessmentEntry(entry: AssessmentEntry, change: Partial<As
 export type WithOwnNumbers = { entry: AssessmentEntry; own: { attendance: boolean; score: boolean } };
 
 export function applyBatchNumber<T extends WithOwnNumbers>(rows: T[], name: "attendance" | "score", value: string): T[] {
-  return rows.map((row) => (row.own[name] ? row : { ...row, entry: { ...row.entry, [name]: value } }));
+  return rows.map((row) => (row.own[name] ? row : { ...row, entry: updateAssessmentEntry(row.entry, { [name]: value }) }));
 }
 
 /** Notes which numbers now belong to this learner alone. An emptied box follows the batch's number again. */

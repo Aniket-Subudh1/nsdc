@@ -67,9 +67,10 @@ describe("assessment entry", () => {
     expect(updateAssessmentEntry(complete, { certified: "no" }).certified).toBe("no");
   });
 
-  it("starts with the usual outcome but never with a made-up number", () => {
-    expect(USUAL_ASSESSMENT_ENTRY).toMatchObject({ attendance: "", certified: "yes", result: "Pass", score: "", trainingStatus: "completed" });
-    expect(listAssessmentEntryProblems({ ...USUAL_ASSESSMENT_ENTRY, certificateName: "Rice" })).toEqual(["attendance is missing", "score is missing"]);
+  it("prefills a new draft with 100% attendance, 100% score and grade A", () => {
+    const draft = { ...USUAL_ASSESSMENT_ENTRY, certificateName: "Rice" };
+    expect(draft).toEqual({ attendance: "100", certificateName: "Rice", certified: "yes", grade: "A", result: "Pass", score: "100", trainingStatus: "completed" });
+    expect(listAssessmentEntryProblems(draft)).toEqual([]);
     expect(updateAssessmentEntry(USUAL_ASSESSMENT_ENTRY, { trainingStatus: "dropout" })).toMatchObject({ certified: "no", result: "Fail" });
   });
 
@@ -83,6 +84,20 @@ describe("assessment entry", () => {
     expect(markOwnNumbers(typed, { result: "Fail" }).own.attendance).toBe(true);
     expect(numbers(applyBatchNumber([markOwnNumbers(typed, { attendance: " " })], "attendance", "90"))).toEqual(["90"]);
     expect(applyBatchNumber([typed], "score", "70")[0]!.entry).toMatchObject({ attendance: "62", score: "70" });
+    const scoreChange = { score: "0" };
+    const ownScore = markOwnNumbers({ ...typed, entry: updateAssessmentEntry(typed.entry, scoreChange) }, scoreChange);
+    expect(applyBatchNumber([row, ownScore], "score", "74").map(({ entry }) => [entry.score, entry.grade])).toEqual([["74", "B"], ["0", "D"]]);
+  });
+
+  it("fills in the grade from the score, and keeps a grade someone chose", () => {
+    const scored = updateAssessmentEntry(USUAL_ASSESSMENT_ENTRY, { score: "66" });
+    expect(scored.grade).toBe("B");
+    expect(updateAssessmentEntry(scored, { score: "85" }).grade).toBe("A");
+    expect(updateAssessmentEntry(scored, { score: "" }).grade).toBe("");
+    const chosen = updateAssessmentEntry(scored, { grade: "A+" });
+    expect(updateAssessmentEntry(chosen, { score: "45" }).grade).toBe("A+");
+    expect(updateAssessmentEntry(scored, { grade: "C", score: "90" }).grade).toBe("C");
+    expect(applyBatchNumber([{ entry: USUAL_ASSESSMENT_ENTRY, own: { attendance: false, score: false } }], "score", "72")[0]!.entry.grade).toBe("B");
   });
 
   it("grades and sums up", () => {

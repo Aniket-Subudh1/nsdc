@@ -118,6 +118,10 @@ const portalContent = {
 } as const;
 
 const MAX_LISTED_PROBLEMS = 200;
+const DEFAULT_BATCH_NUMBERS = {
+  attendance: USUAL_ASSESSMENT_ENTRY.attendance,
+  score: USUAL_ASSESSMENT_ENTRY.score,
+};
 
 function todayIsoDate() {
   return new Date().toISOString().slice(0, 10);
@@ -159,27 +163,23 @@ function toEntry(learner: SentLearner): AssessmentEntry {
   };
 }
 
-/** The usual outcome with what is really known: attendance uploaded for this batch, and an earlier try that was not accepted. */
+/** Start new rows with editable defaults and keep the values from any earlier attempt. */
 function buildRows(page: AssessmentPage, courseName: string): LearnerRow[] {
   const sent = new Map((page.assessment?.learners ?? []).map((learner) => [learner.candidateId, learner]));
   return page.candidates
     .filter((candidate) => candidate.enrolledOnSidh)
     .map((candidate) => {
       const earlier = sent.get(candidate.candidateId);
-      const recordedStatus = candidate.recordedTrainingStatus;
-      const attendance = candidate.recordedAttendance === null ? "" : String(candidate.recordedAttendance);
-      // With too little attendance, passing is not the usual outcome: a person decides.
-      const isBelowThreshold = candidate.recordedAttendance !== null && candidate.recordedAttendance < page.assessmentEligibilityThreshold;
       return {
         candidateId: candidate.candidateId,
         candidateName: candidate.candidateName,
         entry: earlier
           ? toEntry(earlier)
           : updateAssessmentEntry(
-              { ...USUAL_ASSESSMENT_ENTRY, certificateName: courseName, ...(isBelowThreshold ? { certified: "", result: "" } : {}) },
-              { attendance, ...(recordedStatus === "dropout" ? { trainingStatus: recordedStatus } : {}) },
+              { ...USUAL_ASSESSMENT_ENTRY, certificateName: courseName },
+              candidate.recordedTrainingStatus === "dropout" ? { trainingStatus: "dropout" } : {},
             ),
-        own: { attendance: Boolean(earlier) || attendance !== "", score: Boolean(earlier) },
+        own: { attendance: Boolean(earlier), score: Boolean(earlier) },
         selected: false,
         sidhCandidateId: candidate.sidhCandidateId,
       };
@@ -320,7 +320,7 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
     certifyingAgency: "Self",
     ...readLastAssessor(),
   }));
-  const [batchNumbers, setBatchNumbers] = useState({ attendance: "", score: "" });
+  const [batchNumbers, setBatchNumbers] = useState(DEFAULT_BATCH_NUMBERS);
   const [hasUnsentChanges, setHasUnsentChanges] = useState(false);
   const [fill, setFill] = useState<AssessmentEntry>(EMPTY_ASSESSMENT_ENTRY);
   const [excelProblems, setExcelProblems] = useState<string[]>([]);
@@ -346,6 +346,10 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
     [batches],
   );
 
+  const recordedAttendanceByLearner = useMemo(
+    () => new Map(batchPage?.candidates.map(({ candidateId, recordedAttendance }) => [candidateId, recordedAttendance])),
+    [batchPage],
+  );
   const problemsByLearner = useMemo(() => new Map(rows.map((row) => [row.candidateId, listAssessmentEntryProblems(row.entry)])), [rows]);
   const incompleteCount = rows.filter((row) => problemsByLearner.get(row.candidateId)!.length > 0).length;
   const matchingRows = incompleteIds ? rows.filter((row) => incompleteIds.has(row.candidateId)) : rows;
@@ -375,7 +379,7 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
       setBatchPage(null);
       setRows([]);
       setExcelProblems([]);
-      setBatchNumbers({ attendance: "", score: "" });
+      setBatchNumbers(DEFAULT_BATCH_NUMBERS);
       setHasUnsentChanges(false);
       setFill({ ...EMPTY_ASSESSMENT_ENTRY, certificateName: courseName });
       setIncompleteIds(null);
@@ -623,7 +627,7 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
             {formatSidhLifecycleLabel(batchPage.sidhStage) ?? "Not on SIDH yet"} · {rows.length} learners enrolled on SIDH
             {leftOutCount > 0 ? ` · ${leftOutCount} in this batch are not enrolled there, so they are not part of the assessment` : ""}
             {batchPage.totalSessions > 0
-              ? ` · attendance filled in from ${batchPage.totalSessions} uploaded session${batchPage.totalSessions === 1 ? "" : "s"}`
+              ? ` · attendance recorded for ${batchPage.totalSessions} uploaded session${batchPage.totalSessions === 1 ? "" : "s"}`
               : " · no attendance uploaded for this batch"}
           </p>
         ) : null}
@@ -716,9 +720,9 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
         <>
           <section className="rounded-3xl border border-slate-200 bg-white shadow-sm">
             <div className="border-b border-slate-100 px-4 py-4 sm:px-5">
-              <h2 className="text-sm font-semibold text-slate-900">Same for every learner</h2>
+              <h2 className="text-sm font-semibold text-slate-900">Batch defaults and shared details</h2>
               <p className="text-xs text-slate-500">
-                Everyone starts as Completed, Pass and Certified. Type the attendance and score here and every learner has them at once; then change only the learners who differ.
+                New entries start with 100% attendance, 100% score and grade A. Change the batch defaults here or edit individual learners below.
               </p>
             </div>
             <div className="grid gap-4 p-4 sm:grid-cols-2 sm:p-5 lg:grid-cols-4">
@@ -850,6 +854,7 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
                   {matchingRows.slice(paging.start, paging.end).map((row) => {
                     const problems = problemsByLearner.get(row.candidateId)!;
                     const attendance = readWholePercentage(row.entry.attendance);
+                    const recordedAttendance = recordedAttendanceByLearner.get(row.candidateId) ?? null;
                     return (
                       <li key={row.candidateId} className="px-4 py-3 sm:px-5">
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -868,6 +873,9 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
                           ) : (
                             <p className="text-xs text-emerald-700">Complete</p>
                           )}
+                          {recordedAttendance !== null && recordedAttendance !== attendance ? (
+                            <p className="text-xs text-slate-500">Recorded attendance: {recordedAttendance}%</p>
+                          ) : null}
                           {attendance !== null && attendance < batchPage.assessmentEligibilityThreshold ? (
                             <p className="text-xs text-amber-700">Attendance is below {batchPage.assessmentEligibilityThreshold}%</p>
                           ) : null}

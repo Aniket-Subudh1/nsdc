@@ -1,14 +1,16 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  fillEmptyAssessmentFields,
+  applyBatchNumber,
   type AssessmentEntry,
   EMPTY_ASSESSMENT_ENTRY,
   gradeFromPercentage,
   listAssessmentEntryProblems,
+  markOwnNumbers,
   readWholePercentage,
   summarizeAssessmentEntries,
   updateAssessmentEntry,
+  USUAL_ASSESSMENT_ENTRY,
 } from "@/lib/assessment-entry";
 
 const complete: AssessmentEntry = {
@@ -65,16 +67,22 @@ describe("assessment entry", () => {
     expect(updateAssessmentEntry(complete, { certified: "no" }).certified).toBe("no");
   });
 
-  it("fills only empty boxes when it fills everyone", () => {
-    const shared = { attendance: "90", result: "Pass", score: "70", trainingStatus: "completed" } as const;
-    const typed = { ...EMPTY_ASSESSMENT_ENTRY, attendance: "62", certified: "no", score: "41" } as const;
-    expect(fillEmptyAssessmentFields(typed, shared)).toMatchObject({ attendance: "62", certified: "no", result: "Pass", score: "41", trainingStatus: "completed" });
-    const dropout = updateAssessmentEntry(EMPTY_ASSESSMENT_ENTRY, { trainingStatus: "dropout" });
-    expect(fillEmptyAssessmentFields(dropout, shared)).toMatchObject({ certified: "no", result: "Fail", trainingStatus: "dropout" });
-    // A contradiction is left for the person to see, not settled for them.
-    const passed = { ...EMPTY_ASSESSMENT_ENTRY, result: "Pass" } as const;
-    expect(listAssessmentEntryProblems(fillEmptyAssessmentFields(passed, { trainingStatus: "dropout" }))).toContain("a dropout cannot have the result Pass");
-    expect(fillEmptyAssessmentFields(typed, { score: "99" })).toBe(typed);
+  it("starts with the usual outcome but never with a made-up number", () => {
+    expect(USUAL_ASSESSMENT_ENTRY).toMatchObject({ attendance: "", certified: "yes", result: "Pass", score: "", trainingStatus: "completed" });
+    expect(listAssessmentEntryProblems({ ...USUAL_ASSESSMENT_ENTRY, certificateName: "Rice" })).toEqual(["attendance is missing", "score is missing"]);
+    expect(updateAssessmentEntry(USUAL_ASSESSMENT_ENTRY, { trainingStatus: "dropout" })).toMatchObject({ certified: "no", result: "Fail" });
+  });
+
+  it("gives everyone the batch's number except learners who have their own", () => {
+    const row = { entry: USUAL_ASSESSMENT_ENTRY, own: { attendance: false, score: false } };
+    const typed = markOwnNumbers({ ...row, entry: { ...row.entry, attendance: "62" } }, { attendance: "62" });
+    const numbers = (rows: Array<typeof row>) => rows.map(({ entry }) => entry.attendance);
+    const first = applyBatchNumber([row, typed], "attendance", "9");
+    expect(numbers(applyBatchNumber(first, "attendance", "91"))).toEqual(["91", "62"]);
+    // Another change leaves it theirs; emptying the box gives it back.
+    expect(markOwnNumbers(typed, { result: "Fail" }).own.attendance).toBe(true);
+    expect(numbers(applyBatchNumber([markOwnNumbers(typed, { attendance: " " })], "attendance", "90"))).toEqual(["90"]);
+    expect(applyBatchNumber([typed], "score", "70")[0]!.entry).toMatchObject({ attendance: "62", score: "70" });
   });
 
   it("grades and sums up", () => {

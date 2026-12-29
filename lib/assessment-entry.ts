@@ -2,8 +2,9 @@
  * One learner's assessment as a person fills it in, and the rules it must meet before it may go to
  * NSDC_SIDH. The screen, the Excel upload and the server all use these, so they cannot disagree.
  *
- * Nothing is ever filled in or corrected silently: SIDH closes the batch after the first accepted
- * assessment, so a guessed value could never be taken back.
+ * The usual outcome is filled in for the person to change. Attendance and score are measured, so the
+ * app never makes them up: SIDH closes the batch after the first accepted assessment, and a guessed
+ * number could never be taken back.
  */
 export type AssessmentEntry = {
   attendance: string;
@@ -26,6 +27,9 @@ export const EMPTY_ASSESSMENT_ENTRY: AssessmentEntry = {
   score: "",
   trainingStatus: "",
 };
+
+/** What most learners have. The person changes it for those who differ. */
+export const USUAL_ASSESSMENT_ENTRY: AssessmentEntry = { ...EMPTY_ASSESSMENT_ENTRY, certified: "yes", result: "Pass", trainingStatus: "completed" };
 
 export function gradeFromPercentage(percentage: number) {
   if (percentage >= 80) return "A";
@@ -89,11 +93,22 @@ export function updateAssessmentEntry(entry: AssessmentEntry, change: Partial<As
   return next;
 }
 
-/** Puts the shared values into the boxes that are still empty. What someone typed or uploaded for one learner stays. */
-export function fillEmptyAssessmentFields(entry: AssessmentEntry, values: Partial<AssessmentEntry>): AssessmentEntry {
-  const isFilled = ([name]: [string, string]) => entry[name as keyof AssessmentEntry].trim() !== "";
-  const change = Object.fromEntries(Object.entries(values).filter((value) => !isFilled(value)));
-  return Object.keys(change).length > 0 ? { ...updateAssessmentEntry(entry, change), ...Object.fromEntries(Object.entries(entry).filter(isFilled)) } : entry;
+/** A learner whose attendance or score was entered for them alone keeps it; everyone else has the batch's number. */
+export type WithOwnNumbers = { entry: AssessmentEntry; own: { attendance: boolean; score: boolean } };
+
+export function applyBatchNumber<T extends WithOwnNumbers>(rows: T[], name: "attendance" | "score", value: string): T[] {
+  return rows.map((row) => (row.own[name] ? row : { ...row, entry: { ...row.entry, [name]: value } }));
+}
+
+/** Notes which numbers now belong to this learner alone. An emptied box follows the batch's number again. */
+export function markOwnNumbers<T extends WithOwnNumbers>(row: T, change: Partial<AssessmentEntry>): T {
+  const own = { ...row.own };
+  for (const name of ["attendance", "score"] as const) {
+    if (change[name] !== undefined) {
+      own[name] = change[name].trim() !== "";
+    }
+  }
+  return { ...row, own };
 }
 
 export type AssessmentTotals = { certified: number; dropout: number; fail: number; highestAttendance: number; lowestAttendance: number; pass: number };

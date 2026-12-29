@@ -18,14 +18,17 @@ import { TablePager, usePagedRows } from "@/components/management/table-pager";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
+  applyBatchNumber,
   type AssessmentEntry,
   EMPTY_ASSESSMENT_ENTRY,
-  fillEmptyAssessmentFields,
   gradeFromPercentage,
   listAssessmentEntryProblems,
+  markOwnNumbers,
   readWholePercentage,
   summarizeAssessmentEntries,
   updateAssessmentEntry,
+  USUAL_ASSESSMENT_ENTRY,
+  type WithOwnNumbers,
 } from "@/lib/assessment-entry";
 import { applyAssessmentExcelRows, formatSidhLifecycleLabel } from "@/lib/assessment-excel";
 import { downloadAssessmentExcelWorkbook, parseAssessmentExcelFile } from "@/lib/assessment-excel-workbook";
@@ -96,10 +99,9 @@ type SharedValues = {
   certifyingAgency: string;
 };
 
-type LearnerRow = {
+type LearnerRow = WithOwnNumbers & {
   candidateId: string;
   candidateName: string | null;
-  entry: AssessmentEntry;
   selected: boolean;
   sidhCandidateId: string | null;
 };
@@ -157,7 +159,7 @@ function toEntry(learner: SentLearner): AssessmentEntry {
   };
 }
 
-/** Blank, except what is really known: attendance uploaded for this batch, and an earlier try that was not accepted. */
+/** The usual outcome with what is really known: attendance uploaded for this batch, and an earlier try that was not accepted. */
 function buildRows(page: AssessmentPage, courseName: string): LearnerRow[] {
   const sent = new Map((page.assessment?.learners ?? []).map((learner) => [learner.candidateId, learner]));
   return page.candidates
@@ -165,23 +167,26 @@ function buildRows(page: AssessmentPage, courseName: string): LearnerRow[] {
     .map((candidate) => {
       const earlier = sent.get(candidate.candidateId);
       const recordedStatus = candidate.recordedTrainingStatus;
+      const attendance = candidate.recordedAttendance === null ? "" : String(candidate.recordedAttendance);
+      // With too little attendance, passing is not the usual outcome: a person decides.
+      const isBelowThreshold = candidate.recordedAttendance !== null && candidate.recordedAttendance < page.assessmentEligibilityThreshold;
       return {
         candidateId: candidate.candidateId,
         candidateName: candidate.candidateName,
         entry: earlier
           ? toEntry(earlier)
           : updateAssessmentEntry(
-              { ...EMPTY_ASSESSMENT_ENTRY, certificateName: courseName },
-              {
-                attendance: candidate.recordedAttendance === null ? "" : String(candidate.recordedAttendance),
-                ...(recordedStatus === "completed" || recordedStatus === "dropout" ? { trainingStatus: recordedStatus } : {}),
-              },
+              { ...USUAL_ASSESSMENT_ENTRY, certificateName: courseName, ...(isBelowThreshold ? { certified: "", result: "" } : {}) },
+              { attendance, ...(recordedStatus === "dropout" ? { trainingStatus: recordedStatus } : {}) },
             ),
+        own: { attendance: Boolean(earlier) || attendance !== "", score: Boolean(earlier) },
         selected: false,
         sidhCandidateId: candidate.sidhCandidateId,
       };
     });
 }
+
+const changeRow = (row: LearnerRow, change: Partial<AssessmentEntry>): LearnerRow => markOwnNumbers({ ...row, entry: updateAssessmentEntry(row.entry, change) }, change);
 
 const selectClassName =
   "h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-sm text-slate-900 outline-none transition focus:border-sky-300 focus:bg-white focus:ring-2 focus:ring-sky-100 disabled:opacity-60";
@@ -315,6 +320,8 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
     certifyingAgency: "Self",
     ...readLastAssessor(),
   }));
+  const [batchNumbers, setBatchNumbers] = useState({ attendance: "", score: "" });
+  const [hasUnsentChanges, setHasUnsentChanges] = useState(false);
   const [fill, setFill] = useState<AssessmentEntry>(EMPTY_ASSESSMENT_ENTRY);
   const [excelProblems, setExcelProblems] = useState<string[]>([]);
   /**
@@ -368,6 +375,8 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
       setBatchPage(null);
       setRows([]);
       setExcelProblems([]);
+      setBatchNumbers({ attendance: "", score: "" });
+      setHasUnsentChanges(false);
       setFill({ ...EMPTY_ASSESSMENT_ENTRY, certificateName: courseName });
       setIncompleteIds(null);
       setTablePage(1);
@@ -408,8 +417,7 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
   }
 
   function selectBatch(batchId: string) {
-    const hasEntries = !closed && rows.some((row) => row.entry.result || row.entry.score);
-    if (hasEntries && !window.confirm("The values you entered for this batch are not sent yet and will be lost. Open another batch?")) {
+    if (hasUnsentChanges && !closed && !window.confirm("The values you entered for this batch are not sent yet and will be lost. Open another batch?")) {
       return;
     }
     setSelectedBatchId(batchId);
@@ -417,29 +425,25 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
   }
 
   function updateRow(candidateId: string, change: Partial<AssessmentEntry>) {
-    setRows((current) => current.map((row) => (row.candidateId === candidateId ? { ...row, entry: updateAssessmentEntry(row.entry, change) } : row)));
+    setHasUnsentChanges(true);
+    setRows((current) => current.map((row) => (row.candidateId === candidateId ? changeRow(row, change) : row)));
   }
 
-  /** Ticked learners get exactly these values. With nobody ticked, everyone gets them where a box is still empty. */
-  function fillLearners() {
+  function setBatchNumber(name: "attendance" | "score", value: string) {
+    setHasUnsentChanges(true);
+    setBatchNumbers((current) => ({ ...current, [name]: value }));
+    setRows((current) => applyBatchNumber(current, name, value));
+  }
+
+  function fillTicked() {
     const change = Object.fromEntries(Object.entries(fill).filter(([, value]) => value.trim() !== "")) as Partial<AssessmentEntry>;
     if (Object.keys(change).length === 0) {
       toast.error("Enter at least one value to fill in");
       return;
     }
-    if (selectedCount === 0) {
-      const filled = rows.map((row) => ({ ...row, entry: fillEmptyAssessmentFields(row.entry, change) }));
-      const changedCount = filled.filter((row, index) => row.entry !== rows[index]!.entry).length;
-      setRows(filled);
-      if (changedCount === 0) {
-        toast.info("Nothing to fill in. Enter a value here first, or tick learners to replace what they have.");
-      } else {
-        toast.success(`Filled in the empty boxes of ${changedCount} learner${changedCount === 1 ? "" : "s"}`);
-      }
-      return;
-    }
-    setRows((current) => current.map((row) => (row.selected ? { ...row, entry: updateAssessmentEntry(row.entry, change) } : row)));
-    toast.success(`Filled in ${selectedCount} learner${selectedCount === 1 ? "" : "s"}`);
+    setHasUnsentChanges(true);
+    setRows((current) => current.map((row) => (row.selected ? changeRow(row, change) : row)));
+    toast.success(`Changed ${selectedCount} learner${selectedCount === 1 ? "" : "s"}`);
   }
 
   function showOnlyIncomplete(on: boolean) {
@@ -543,7 +547,9 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
         return;
       }
       const result = applyAssessmentExcelRows(rows, excelRows);
-      setRows(result.rows);
+      setHasUnsentChanges(true);
+      // A learner named in the file has the file's numbers; the others are as they were.
+      setRows(result.rows.map((row, index) => (row === rows[index] ? row : markOwnNumbers(row, row.entry))));
       setExcelProblems(result.problems);
       const applied = `${result.applied} of ${rows.length} learners filled in from the file`;
       if (result.problems.length > 0) {
@@ -711,9 +717,22 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
           <section className="rounded-3xl border border-slate-200 bg-white shadow-sm">
             <div className="border-b border-slate-100 px-4 py-4 sm:px-5">
               <h2 className="text-sm font-semibold text-slate-900">Same for every learner</h2>
-              <p className="text-xs text-slate-500">These are sent with each learner of the batch.</p>
+              <p className="text-xs text-slate-500">
+                Everyone starts as Completed, Pass and Certified. Type the attendance and score here and every learner has them at once; then change only the learners who differ.
+              </p>
             </div>
-            <div className="grid gap-4 p-4 sm:grid-cols-2 sm:p-5 lg:grid-cols-3">
+            <div className="grid gap-4 p-4 sm:grid-cols-2 sm:p-5 lg:grid-cols-4">
+              {(
+                [
+                  ["attendance", "Attendance % of the learners"],
+                  ["score", "Score % of the learners"],
+                ] as const
+              ).map(([name, label]) => (
+                <div key={name} className="space-y-2">
+                  <Label htmlFor={`batch-${name}`}>{label}</Label>
+                  <Input id={`batch-${name}`} inputMode="numeric" placeholder="0–100" value={batchNumbers[name]} onChange={(event) => setBatchNumber(name, event.target.value)} />
+                </div>
+              ))}
               {(
                 [
                   ["assessorID", "Assessor ID", "text", "ASSR_001"],
@@ -734,8 +753,8 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
 
           <section className="rounded-3xl border border-slate-200 bg-white shadow-sm">
             <div className="border-b border-slate-100 px-4 py-4 sm:px-5">
-              <h2 className="text-sm font-semibold text-slate-900">Fill in several learners at once</h2>
-              <p className="text-xs text-slate-500">Enter the values learners share. With nobody ticked, they go into the empty boxes of every learner; what is already filled in stays. Tick learners below to set or replace the values of only those.</p>
+              <h2 className="text-sm font-semibold text-slate-900">Change several learners at once</h2>
+              <p className="text-xs text-slate-500">For a group that differs from the rest: tick them in the list below, enter their values, then change them. Boxes left blank here change nothing.</p>
             </div>
             <div className="grid gap-3 p-4 sm:grid-cols-3 sm:p-5 lg:grid-cols-7">
               <EntryFields entry={fill} idPrefix="fill" onChange={(change) => setFill((current) => ({ ...current, ...change }))} />
@@ -743,10 +762,11 @@ export default function AssessmentUpdateManager({ portal }: AssessmentUpdateMana
             <div className="border-t border-slate-100 px-4 py-4 sm:px-5">
               <button
                 type="button"
-                onClick={fillLearners}
-                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:border-sky-300"
+                disabled={selectedCount === 0}
+                onClick={fillTicked}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:border-sky-300 disabled:opacity-60"
               >
-                {selectedCount === 0 ? `Fill in the empty boxes of all ${rows.length} learners` : `Fill in ${selectedCount} ticked learner${selectedCount === 1 ? "" : "s"}`}
+                {selectedCount === 0 ? "Tick learners below first" : `Change ${selectedCount} ticked learner${selectedCount === 1 ? "" : "s"}`}
               </button>
             </div>
           </section>
